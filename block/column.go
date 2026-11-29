@@ -69,6 +69,9 @@ type Column struct {
 	// float64) are blockable — the metric ts/value/sf columns. The zero value keeps the prior
 	// single-stream layout. See blockcolumn.go.
 	Block bool
+	// RawFallback keeps a framed byte column seekable when no granule can use the shared dictionary.
+	// Applies to dictionary byte columns supplied as rows or a blob.
+	RawFallback bool
 	// Observer, when set, is told the values the writer encodes. Valid only on a block-framed
 	// [KindBytes] [chunk.CodecDict] column.
 	Observer BytesObserver
@@ -1191,6 +1194,10 @@ func buildDictColumn(c Column, desc ColumnDesc, comp *compress.Compressor, l col
 	if !ok {
 		if c.Observer != nil {
 			c.Observer.Dictionary(nil, nil)
+		}
+		if c.RawFallback && !c.bytesSplitForm() {
+			desc.Codec = chunk.CodecBytesRaw
+			return buildFramedColumn(c, desc, desc.Codec, 0, comp, l)
 		}
 
 		stream, err := encodeStream(c, chunk.CodecDict)

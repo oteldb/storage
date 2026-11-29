@@ -1,11 +1,34 @@
 package block
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/oteldb/storage/encoding/chunk"
 )
+
+func TestRawFallbackKeepsUniqueValuesSeekable(t *testing.T) {
+	t.Parallel()
+	values := make([][]byte, 16)
+	for i := range values {
+		values[i] = fmt.Appendf(nil, "event %d", i)
+	}
+	c := Column{Name: "body", Bytes: values, Kind: KindBytes, Codec: chunk.CodecDict, Block: true, RawFallback: true}
+	comp := noneComp()
+	desc, obj, err := buildColumn(c, comp, 4, 16)
+	require.NoError(t, err)
+	assert.True(t, desc.Framed)
+	assert.False(t, desc.SharedDict)
+	assert.Equal(t, chunk.CodecBytesRaw, desc.Codec)
+	col, err := newColumnReader(desc, obj, comp, len(values)).Bytes()
+	require.NoError(t, err)
+	for i, value := range values {
+		assert.Equal(t, value, col.At(i))
+	}
+}
 
 // TestColumnFrames pins the row→frame map a caller attributing compressed bytes to a row subset
 // depends on: the extents tile [0, rows) in order, and their count follows the frame packing.

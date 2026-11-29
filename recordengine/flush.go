@@ -294,7 +294,24 @@ func writePart(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, f *flushColumns,
 	idents identitySet, comp compress.Algorithm, level compress.Level, bb *bloomBuilder, extra ...block.PartOption,
 ) error {
-	opts := append([]block.PartOption{block.WithSortKey(colTs), block.WithSizingStats()}, extra...)
+	opts := []block.PartOption{block.WithSortKey(colTs), block.WithSizingStats()}
+	const largeBodyBytes = 8 << 20
+	const granulePayloadBytes = 2 << 20
+	largest := 0
+	for k := range schema.byteCols {
+		col, bc := schema.byteColumn(k), &f.cols.bytes[k]
+		if col.Bloom != BloomFullText || col.Codec != chunk.CodecDict || len(bc.data) <= largeBodyBytes {
+			continue
+		}
+		for i := 1; i < len(bc.offsets); i++ {
+			largest = max(largest, int(bc.offsets[i]-bc.offsets[i-1]))
+		}
+	}
+	if largest > 0 {
+		// Keep each raw granule byte-bounded, allowing an oversized body to form its own granule.
+		opts = append(opts, block.WithGranuleSize(max(1, min(4096, granulePayloadBytes/(largest+10)))))
+	}
+	opts = append(opts, extra...)
 	if comp != compress.AlgorithmNone {
 		opts = append(opts, block.WithCompression(comp), block.WithCompressionLevel(level))
 	}
@@ -331,6 +348,7 @@ func writePart(
 		if err := w.AddColumn(block.Column{
 			Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true,
 			BytesBlob: bc.data, BytesOffsets: bc.offsets,
+			RawFallback: col.Bloom == BloomFullText && len(bc.data) > largeBodyBytes,
 		}); err != nil {
 			return err
 		}
