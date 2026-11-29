@@ -138,10 +138,13 @@ type bloomAccum struct {
 
 // addValue adds a value not seen before and returns its token count.
 func (a *bloomAccum) addValue(v []byte) int32 {
-	n := a.tok.count(a.mode, v)
-	a.tok.tokens(a.mode, v, a.token)
+	var n int32
+	a.tok.tokens(a.mode, v, func(token []byte) {
+		n++
+		a.token(token)
+	})
 
-	return int32(n)
+	return n
 }
 
 func (a *bloomAccum) token(t []byte) {
