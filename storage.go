@@ -171,11 +171,7 @@ func Open(ctx context.Context, o Options, opts ...Option) (*Storage, error) {
 	}
 
 	s.maxQueryBytes = readbudget.ProcessShare(o.MaxQueryBytes)
-	recordReadBytes := o.MaxRecordReadBytes
-	if recordReadBytes == 0 && s.maxQueryBytes > 0 {
-		recordReadBytes = 2 * readbudget.ProcessShare(0)
-	}
-	s.recordReadAdmission = readbudget.New(recordReadBytes)
+	s.recordReadAdmission = newRecordReadAdmission(o.MaxRecordReadBytes, s.maxQueryBytes)
 	// An opted-out budget (MergeMemoryBytes < 0) is unbounded, and an unbounded pool is not the same
 	// thing as a very large one: each merge would ask for the whole of it and they would run one at a
 	// time. Install no pool instead.

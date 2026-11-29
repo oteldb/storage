@@ -1255,9 +1255,6 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		r.Conditions = fetch.NormalizeConditions(r.Conditions)
 		p.conds = r.Conditions
 		p.condSel = conditionSel(e.cfg.Schema, r.Conditions)
-		if memory == nil {
-			p.headRows = make(map[signal.SeriesID]int, len(ids))
-		}
 		p.memoScratch = make([][]uint8, len(r.Conditions))
 	}
 
@@ -1301,6 +1298,10 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	if p.memory != nil {
 		err := p.seedBudgetedHead()
 		return p, err
+	}
+
+	if len(p.conds) > 0 {
+		p.headRows = make(map[signal.SeriesID]int, len(ids))
 	}
 
 	for k, id := range p.sortedIDs {

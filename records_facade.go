@@ -11,10 +11,18 @@ import (
 	"github.com/oteldb/storage/encoding/compress"
 	"github.com/oteldb/storage/internal/parallel"
 	"github.com/oteldb/storage/query/fetch"
+	"github.com/oteldb/storage/readbudget"
 	"github.com/oteldb/storage/recordengine"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/tenant"
 )
+
+func newRecordReadAdmission(configured, perQuery int64) *readbudget.Budget {
+	if configured == 0 && perQuery > 0 {
+		configured = 2 * readbudget.ProcessShare(0)
+	}
+	return readbudget.New(configured)
+}
 
 // fetchByEquality fetches every record whose byte column equals value from f, pruned by that
 // column's per-part equality bloom. It is the shared body of the by-id lookups ([Storage.Trace],
