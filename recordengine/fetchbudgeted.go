@@ -110,6 +110,9 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
 		temporary = fetchAdd(temporary, n)
 		return nil
 	}
+	if handled, err := p.readFixedEqualityPart(ctx, part, reserve); handled || err != nil {
+		return err
+	}
 	first, err := p.fetchDecodeBytes(part, p.condSel, true)
 	if err != nil {
 		return err

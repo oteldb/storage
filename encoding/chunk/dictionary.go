@@ -529,16 +529,16 @@ func decodeFlatGather(r *bitstream.Reader, dst [][]byte, rows, avail int) ([][]b
 	return dst, nil
 }
 
-// errNotFixedWidth is returned by [DecodeBytesRawBlob] for a stream that was not written by
+// ErrNotFixedWidth is returned by [DecodeBytesRawBlob] for a stream that was not written by
 // [EncodeBytesRaw]/[EncodeBytesRawBlob] (dictionary or flat-fallback streams have no flat blob to
 // hand back — callers of those must use [DecodeBytesDict]/[DecodeBytes] instead).
-var errNotFixedWidth = errors.New("chunk: not a fixed-width (flagFixed) bytes stream")
+var ErrNotFixedWidth = errors.New("chunk: not a fixed-width (flagFixed) bytes stream")
 
 // DecodeBytesRawBlob decodes a flagFixed-encoded column (as written by [EncodeBytesRaw]/
 // [EncodeBytesRawBlob]) into its flat form: the contiguous rows×width backing blob, width, and row
 // count — with no per-row [][]byte slice headers built over it, unlike [DecodeBytes]/
 // [DecodeBytesDict]. This is the shape a stride/SIMD equality scan operates on directly. The
-// returned blob aliases src. It returns [errNotFixedWidth] if the stream is not flagFixed (e.g. a
+// returned blob aliases src. It returns [ErrNotFixedWidth] if the stream is not flagFixed (e.g. a
 // dictionary or flat-fallback stream from a low- or mixed-width column).
 func DecodeBytesRawBlob(src []byte) (blob []byte, width, rows int, err error) {
 	var r bitstream.Reader
@@ -562,7 +562,7 @@ func DecodeBytesRawBlob(src []byte) (blob []byte, width, rows int, err error) {
 	}
 
 	if flag != flagFixed {
-		return nil, 0, 0, errNotFixedWidth
+		return nil, 0, 0, ErrNotFixedWidth
 	}
 
 	w, err := r.ReadUvarint()

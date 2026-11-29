@@ -317,7 +317,7 @@ func TestBudgetedPregrowRefusesColumnOverflow(t *testing.T) {
 	withByteColCap(t, 48)
 	acc := capTestCols(t, strings.Repeat("a", 40))
 	budget := readbudget.New(1 << 20)
-	p := &fetchPlan{sel: acc.sel, memory: newFetchMemory(readbudget.With(t.Context(), budget))}
+	p := &fetchPlan{sel: acc.sel, memory: newFetchMemory(readbudget.With(t.Context(), budget), nil)}
 	oldCap := cap(acc.bytes[0].data)
 	err := p.prepareRows(acc, 1, []int64{40})
 	require.ErrorContains(t, err, "fetch result too large")

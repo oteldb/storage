@@ -159,6 +159,10 @@ type Options struct {
 	// Zero ⇒ a share of the detected process budget (GOMEMLIMIT, else the cgroup limit, else host
 	// memory); negative ⇒ unbounded, for an embedder that bounds reads itself.
 	MaxQueryBytes int64
+	// MaxRecordReadBytes bounds read reservations across all record engines opened by this Storage.
+	// Zero uses half the detected memory limit (512 MiB without one) when MaxQueryBytes enables
+	// read budgeting. Negative disables the shared cap.
+	MaxRecordReadBytes int64
 
 	// MergeMemoryBytes budgets maintenance workspace independently of stored part size. Merges
 	// use at most three quarters of this admission pool; flushes can use the remaining reservation.

@@ -147,7 +147,10 @@ The read path has its own bound, on the same principle. `Options.MaxQueryBytes` 
 may hold, refusing it with `readbudget.ErrExceeded` rather than letting an unselective read — every
 span in a wide window to answer one tag lookup — take the process down.
 
-It is a single budget (`readbudget`) carried on the query context, charged before allocation.
+A per-query budget (`readbudget`) is carried on the context and charged before allocation.
+Record engines on one Storage instance also charge a shared `Options.MaxRecordReadBytes` budget.
+Its default leaves half the detected memory cap for other work. A reservation fails immediately
+if either allowance would be exceeded, so readers release their partial charges on error.
 Budgeted record reads reserve selected-column decoder bounds from manifests one part at a time,
 then projected output as matching in-window rows accumulate. They retain dictionary views rather
 than expanding whole byte columns. Temporary decode/match reservations return between parts;

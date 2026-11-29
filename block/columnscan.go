@@ -310,3 +310,32 @@ func (d *Decoder) DecodeBytesBlock(blk int) (DecodedGranule, error) {
 func (d *Decoder) granule(dc *chunk.DictColumn, table DictGen) DecodedGranule {
 	return DecodedGranule{dc: dc, table: table, lease: lease{g: d.granules.token(), dc: dc}}
 }
+
+// DecodeFixedBytesBlock returns a fixed-width raw granule without constructing byte views.
+// The blob aliases the current frame and expires on the next decode. A variable-width granule
+// returns a zero width, and can be read with [Decoder.DecodeBytesBlock].
+func (d *Decoder) DecodeFixedBytesBlock(blk int) ([]byte, int, error) {
+	if d.codec != chunk.CodecBytesRaw || d.shared.on {
+		return nil, 0, errors.Errorf("block: column is %s, not raw bytes", d.codec)
+	}
+	if blk < 0 || blk >= d.streams.dir.nBlocks() {
+		return nil, 0, errors.Errorf("block: block %d out of range", blk)
+	}
+	d.granules.retire()
+	stream, err := d.streams.granule(blk)
+	if err != nil {
+		return nil, 0, err
+	}
+	blob, width, rows, err := chunk.DecodeBytesRawBlob(stream)
+	if errors.Is(err, chunk.ErrNotFixedWidth) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	lo, hi := d.BlockSpan(blk)
+	if rows != hi-lo {
+		return nil, 0, errors.Wrapf(ErrCorrupt, "block %d decoded %d rows, want %d", blk, rows, hi-lo)
+	}
+	return blob, width, nil
+}
