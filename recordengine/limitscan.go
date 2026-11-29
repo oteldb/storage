@@ -4,51 +4,30 @@ import (
 	"cmp"
 	"container/heap"
 	"slices"
-
-	"github.com/oteldb/storage/signal"
 )
 
-// A top-N request (fetch.Request.Limit with Reverse) only ever returns rows at one end of the time
-// range, but a part scan in engine order has no way to know it is already past that end — so it
-// decodes every matching row of every live part and throws almost all of them away in limitTrim.
-//
-// Reading the live parts in time order fixes that: newest-first for a Reverse request, oldest-first
-// otherwise. Once Limit rows are collected, the Limit-th of them is a watermark — a part whose whole
-// time range lies beyond it cannot contribute, and since the parts are time-ordered, neither can any
-// part after it. The scan stops there.
-//
-// Two properties keep this exact rather than approximate:
-//
-//   - The comparison is strict, so a part that merely *touches* the watermark is still read. limitTrim
-//     keeps boundary ties (its result is a correct superset), and skipping a tied part would drop
-//     rows it is entitled to return.
-//   - It applies only when the request carries no conditions. With conditions a part's contribution
-//     is not known until its rows are filtered, so a collected-row count is an upper bound on
-//     survivors and stopping on it could return fewer than Limit rows.
+// A top-N fetch visits immutable parts in timestamp order and maintains a cutoff from their
+// timestamps before opening payload columns. Whole parts strictly beyond the cutoff can be
+// skipped. Parts touching it still contribute ties. The timestamp-only pass applies to
+// unfiltered requests, where every in-window row is eligible.
 
 // orderPartsForLimit sorts the plan's live parts so the rows a top-N request wants come first:
 // descending by maxTime when reverse (newest first), ascending by minTime otherwise. Ties break on
 // the opposite bound, then on prefix, so the order is deterministic.
 func (p *fetchPlan) orderPartsForLimit(reverse bool) {
-	// leadKey is the part's leading bound in scan order (maxTime newest-first, minTime oldest-first),
-	// negated when reverse so a plain ascending sort puts the wanted end first; tailKey is the other
-	// bound, breaking ties in the same direction.
-	leadKey := func(pt *part) int64 { return pt.minTime }
-	tailKey := func(pt *part) int64 { return pt.maxTime }
-	if reverse {
-		leadKey = func(pt *part) int64 { return -pt.maxTime }
-		tailKey = func(pt *part) int64 { return -pt.minTime }
-	}
-
 	slices.SortFunc(p.liveParts, func(a, b *part) int {
-		if c := cmp.Compare(leadKey(a), leadKey(b)); c != 0 {
+		leadA, leadB := a.minTime, b.minTime
+		tailA, tailB := a.maxTime, b.maxTime
+		if reverse {
+			leadA, leadB = b.maxTime, a.maxTime
+			tailA, tailB = b.minTime, a.minTime
+		}
+		if c := cmp.Compare(leadA, leadB); c != 0 {
 			return c
 		}
-
-		if c := cmp.Compare(tailKey(a), tailKey(b)); c != 0 {
+		if c := cmp.Compare(tailA, tailB); c != 0 {
 			return c
 		}
-
 		return cmp.Compare(len(a.prefix), len(b.prefix))
 	})
 }
@@ -69,26 +48,6 @@ type tsHeap struct {
 	ts      []int64
 	limit   int
 	reverse bool
-}
-
-// newLimitWatermark returns a watermark tracker for a limit-row top-N in the given direction, seeded
-// with the rows the plan already holds (head + in-flight flush buffers).
-//
-// The tracker is kept for the whole scan and fed only the rows each part appends: rows are never
-// removed from an accumulator during the scan, so a bounded top-limit heap can be maintained
-// incrementally. Rebuilding it per part would re-scan every row accumulated so far, making the scan
-// quadratic in the number of parts. Feed order does not matter — the limit best timestamps, and so
-// the watermark, are the same set either way.
-func newLimitWatermark(accs map[signal.SeriesID]*recordCols, ids []signal.SeriesID, limit int, reverse bool) *tsHeap {
-	h := &tsHeap{reverse: reverse, limit: limit, ts: make([]int64, 0, max(limit, 0))}
-
-	for _, id := range ids {
-		if acc := accs[id]; acc != nil {
-			h.add(acc.ts)
-		}
-	}
-
-	return h
 }
 
 func (h *tsHeap) Len() int           { return len(h.ts) }

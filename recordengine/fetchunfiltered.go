@@ -96,11 +96,7 @@ func (p *fetchPlan) gatherUnfilteredRanges(lz *lazyCols) error {
 		if err := p.prepareRows(acc, sr.end-sr.start, p.rangeCellBytes(lz, sr.start, sr.end)); err != nil {
 			return err
 		}
-		n := acc.len()
 		acc.appendLazyRange(lz, sr.start, sr.end)
-		if p.wm != nil {
-			p.wm.add(acc.ts[n:])
-		}
 	}
 	return nil
 }

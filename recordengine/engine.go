@@ -715,7 +715,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 
 	// Limit pushdown: trim the survivors to the global top-N records by timestamp (newest when
 	// Reverse, else oldest), keeping boundary ties so the result is a correct superset.
-	if r.Limit > 0 && total > r.Limit {
+	if plan.limit <= 0 && r.Limit > 0 && total > r.Limit {
 		limitTrim(survivors, r.Limit, r.Reverse, plan.memory == nil)
 	}
 
@@ -1210,9 +1210,9 @@ type fetchPlan struct {
 	limit             int
 	reverse           bool
 	partsSkippedLimit int
-	// wm is the top-N watermark heap, maintained incrementally across the part scan (nil until
-	// readParts starts a limited scan).
-	wm *tsHeap
+	// The heap spans the head snapshot and the immutable timestamp-only pass.
+	wm           *tsHeap
+	watermarkMem int64
 }
 
 // planFetch builds the fetch plan: it selects and acquires the live parts that may hold a requested
@@ -1271,6 +1271,11 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	p.sortedIDs = slices.Clone(ids)
 	slices.SortFunc(p.sortedIDs, signal.SeriesID.Compare)
 	partRows := p.selectParts(e.readablePartsLocked(), r)
+
+	if p.limit > 0 {
+		err := p.seedLimitedHead()
+		return p, err
+	}
 
 	if p.memory != nil {
 		err := p.seedBudgetedHead()
@@ -1392,6 +1397,9 @@ func (p *fetchPlan) sizeStreams(part *part, rows []int) bool {
 // readParts decodes each acquired part (only the referenced columns — lazy decode) and appends its
 // in-window rows to the per-stream accumulators. Runs lock-free: the parts are immutable and ref-held.
 func (p *fetchPlan) readParts(ctx context.Context) error {
+	if p.limit > 0 {
+		return p.readLimitedParts(ctx)
+	}
 	if p.memory != nil {
 		return p.readBudgetedParts(ctx)
 	}
@@ -1399,43 +1407,14 @@ func (p *fetchPlan) readParts(ctx context.Context) error {
 		return p.readPartsLazy(ctx) // filtered path: materialize only matching rows (fetchlazy.go)
 	}
 
-	if p.limit > 0 {
-		p.orderPartsForLimit(p.reverse) // newest-first (or oldest-first), so the scan can stop early
-		// Seeded from the head rows planFetch already accumulated; each part then feeds it just the
-		// rows it appends, so the watermark costs O(rows · log limit) over the whole scan.
-		p.wm = newLimitWatermark(p.accs, p.ids, p.limit, p.reverse)
-	}
-
-	for i, part := range p.liveParts {
+	for _, part := range p.liveParts {
 		p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
 		if err := p.readUnfilteredPart(ctx, part, p.memory.reserve); err != nil {
 			return err
 		}
-
-		if p.stopAfter(i) {
-			p.partsSkippedLimit = len(p.liveParts) - i - 1
-
-			break
-		}
 	}
 
 	return nil
-}
-
-// stopAfter reports whether, having read liveParts[i], the remaining parts are all beyond the top-N
-// watermark and can be skipped. The parts are time-ordered, so the next one bounds every one after
-// it (see limitscan.go).
-func (p *fetchPlan) stopAfter(i int) bool {
-	if p.wm == nil || i+1 >= len(p.liveParts) {
-		return false
-	}
-
-	watermark, ok := p.wm.watermark()
-	if !ok {
-		return false
-	}
-
-	return beyondWatermark(p.liveParts[i+1], watermark, p.reverse)
 }
 
 // releaseParts releases the fetch's hold on its acquired parts, letting a retired part be reclaimed.
