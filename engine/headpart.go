@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -189,17 +190,18 @@ func (b *headPartBuilder) prepareWriter() error {
 	if b.writer != nil {
 		return nil
 	}
-	var err error
+	var prefix string
 	if b.input != nil {
 		id, ok := b.input.names.Next()
 		if !ok {
 			return errors.New("engine: pressure generation part ID space exhausted")
 		}
-		b.writer, err = newPartStreamWriterAt(b.ctx, b.e, b.e.cfg.Prefix+"/"+id.String(),
-			compressProfile{}, 0, true, b.e.cfg.AggregateStats, &block.Rollup{})
-	} else {
-		b.writer, err = newPartStreamWriter(b.ctx, b.e, compressProfile{}, 0, true, b.e.cfg.AggregateStats, &block.Rollup{})
+		prefix = b.e.cfg.Prefix + "/" + id.String()
 	}
+	indexOnly := b.e.cfg.DiskSeries && b.e.cfg.SeparateSeries
+	var err error
+	b.writer, err = newPartStreamWriterMode(b.ctx, b.e, prefix, compressProfile{}, 0, true,
+		b.e.cfg.AggregateStats, &block.Rollup{}, indexOnly)
 	if err != nil {
 		return err
 	}
@@ -215,6 +217,13 @@ func (b *headPartBuilder) prepareWriter() error {
 
 func (b *headPartBuilder) partRows() int {
 	rows := maxRowsPerPart(b.e.cfg.MaxPartBytes)
+	if b.e.cfg.DiskSeries && b.e.cfg.SeparateSeries {
+		// The required series index uses 32-bit row offsets.
+		limit := int(min(uint64(math.MaxInt), uint64(math.MaxUint32)))
+		if rows == 0 || rows > limit {
+			rows = limit
+		}
+	}
 	if backend.StreamsWrites(b.e.cfg.Backend) {
 		return rows
 	}
@@ -429,7 +438,7 @@ func (b *headPartBuilder) append(id chunk.U128, ref uint32, ts []int64, values, 
 		limit := b.writerRows
 		hi := min(lo+chunkRows, len(ts))
 		if limit > 0 {
-			hi = min(hi, lo+limit-b.writer.rows)
+			hi = lo + min(hi-lo, limit-b.writer.rows)
 		}
 		var weights []float64
 		if sf != nil {

@@ -566,7 +566,9 @@ func openPrimarySeriesIndex(ctx context.Context, b backend.Backend, prefix strin
 	}
 	digest := bindOrdinalMetadata(r.ManifestDigest(), paged.crc)
 	if err := readSeriesReference(ctx, r, b, prefix, digest); err != nil {
-		return partIndex{}, err
+		// The identity binding is required metadata. Preserve its fatal load classification
+		// when it is checked here before prepareSharedPart can run.
+		return partIndex{}, errors.Join(errSharedSeriesReference, err)
 	}
 	if readerpool.Supported(b) {
 		paged.readContext = r.ReaderContext
