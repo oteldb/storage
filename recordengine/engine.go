@@ -349,7 +349,7 @@ func New(cfg Config) *Engine {
 	}
 
 	e := &Engine{
-		cfg: cfg, head: newHead(cfg.Schema), mergeReadWindow: defaultMergeReadWindow, mergeGranule: mergeGranuleRows,
+		cfg: cfg, head: newEngineHead(cfg), mergeReadWindow: defaultMergeReadWindow, mergeGranule: mergeGranuleRows,
 		readCompressors: block.NewReadCompressors(),
 	}
 	e.space = diskguard.New(diskguard.Reserve{Bytes: cfg.MinFreeBytes, Inodes: cfg.MinFreeInodes})
@@ -950,7 +950,7 @@ func (e *Engine) Reset(ctx context.Context) error {
 		}
 	}
 	e.mergeFeedback.prune(nil)
-	e.head = newHead(e.cfg.Schema)
+	e.head = newEngineHead(e.cfg)
 	e.flushing = nil // discarded with the head: Reset drops the records, it does not flush them
 	e.flushingSide = nil
 

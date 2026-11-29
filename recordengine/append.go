@@ -49,6 +49,20 @@ func (a *streamAppender) applyBatchRange(b *Batch, lo, hi int) {
 			a.buf.bytes[k].appendCell(cell)
 		}
 	}
+	if h := a.h; h.traceCol != 0 && !h.trace.incomplete {
+		var previous traceKey
+		var havePrevious bool
+		for _, cell := range b.Bytes[h.traceCol-1][lo:hi] {
+			if len(cell) != len(traceKey{}) {
+				continue
+			}
+			key := traceKey(cell)
+			if !havePrevious || key != previous {
+				h.trace.add(key, a.id)
+				previous, havePrevious = key, true
+			}
+		}
+	}
 }
 
 // appendUnlogged admits rows in arrival order and applies contiguous accepted runs without staging

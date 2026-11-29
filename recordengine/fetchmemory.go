@@ -117,6 +117,14 @@ func (p *fetchPlan) reserveRows(rows, bytes int64) error {
 }
 
 func (p *fetchPlan) seedBudgetedHead() error {
+	if key, ok := p.headTraceKey(); ok {
+		h := p.e.head
+		if err := p.seedTraceHead(h.records, &h.trace, key); err != nil {
+			return err
+		}
+		return p.seedTraceHead(p.e.flushing, &h.detachedTrace, key)
+	}
+
 	for _, id := range p.sortedIDs {
 		if err := p.seedBudgeted(id, p.e.head.records[id]); err != nil {
 			return err

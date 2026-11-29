@@ -14,20 +14,29 @@ import (
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/readbudget"
 	"github.com/oteldb/storage/signal"
+	"github.com/oteldb/storage/wal"
 )
 
 func TestBudgetedFixedEquality(t *testing.T) {
 	t.Parallel()
-	for _, location := range []string{"part", "head", "flushing"} {
+	for _, location := range []string{"part", "head", "flushing", "reattached", "replayed"} {
 		t.Run(location, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			be, err := file.New(t.TempDir())
 			require.NoError(t, err)
-			e := New(Config{Schema: NewSchema(
-				Column{Name: "id", Kind: KindBytes, Codec: chunk.CodecBytesRaw, Bloom: BloomEquality},
+			cfg := Config{Schema: NewSchema(
+				Column{Name: traceColumnName, Kind: KindBytes, Codec: chunk.CodecBytesRaw, Bloom: BloomEquality},
 				Column{Name: "payload", Kind: KindBytes, Codec: chunk.CodecDict},
-			), Backend: be, Prefix: "test/equality"})
+			), Backend: be, Prefix: "test/equality", Signal: "trace"}
+			var walDir string
+			if location == "replayed" {
+				walDir = t.TempDir()
+				cfg.WAL, err = wal.Create(walDir, 0)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = cfg.WAL.Close() })
+			}
+			e := New(cfg)
 
 			var target [16]byte
 			target[15] = 100
@@ -61,10 +70,24 @@ func TestBudgetedFixedEquality(t *testing.T) {
 			case "part":
 				require.NoError(t, e.Flush(ctx))
 				require.Len(t, e.parts, 1)
-				desc, ok := e.parts[0].reader.ColumnDescByName("id")
+				desc, ok := e.parts[0].reader.ColumnDescByName(traceColumnName)
 				require.True(t, ok && desc.Framed && desc.HasSizing)
 			case "flushing":
-				e.flushing, e.head.records = e.head.records, nil
+				e.flushing, _ = e.head.detach()
+				require.NotEmpty(t, e.head.detachedTrace.first)
+			case "reattached":
+				detached, size := e.head.detach()
+				e.head.reattach(detached, size)
+				require.True(t, e.head.trace.incomplete)
+			case "head":
+				require.NotEmpty(t, e.head.trace.first)
+			case "replayed":
+				require.NoError(t, cfg.WAL.Close())
+				replayCfg := cfg
+				replayCfg.WAL = nil
+				e = New(replayCfg)
+				require.NoError(t, e.Replay(ctx, walDir))
+				require.NotEmpty(t, e.head.trace.first)
 			}
 
 			limit := int64(5 << 20)
@@ -73,7 +96,7 @@ func TestBudgetedFixedEquality(t *testing.T) {
 			r := fetch.Request{
 				Start: 100, End: rows - 2, AllConditions: true,
 				Conditions: []fetch.Condition{{
-					Column: "id", Equal: &fetch.EqualMatcher{Name: "id", Value: string(target[:])},
+					Column: traceColumnName, Equal: &fetch.EqualMatcher{Name: traceColumnName, Value: string(target[:])},
 					Match: func(v signal.Value) bool { return bytes.Equal(v.Str(), target[:]) },
 				}},
 			}

@@ -23,15 +23,17 @@ var (
 // over stream labels) plus per-stream full-column record buffers in arrival order (sorted on
 // read). Not safe for concurrent use; the [Engine] holds the lock.
 type head struct {
-	schema        *Schema
-	sym           *symbols.Table
-	series        *series.Index
-	post          *postings.MemPostings
-	records       map[signal.SeriesID]*recordCols
-	reusable      *recordCols
-	reusableBytes int64
-	reusableCount int
-	newest        int64 // newest record timestamp across every stream (reported as Inspect.MaxTime)
+	schema               *Schema
+	sym                  *symbols.Table
+	series               *series.Index
+	post                 *postings.MemPostings
+	records              map[signal.SeriesID]*recordCols
+	reusable             *recordCols
+	reusableBytes        int64
+	reusableCount        int
+	newest               int64 // newest record timestamp across every stream (reported as Inspect.MaxTime)
+	traceCol             int   // one-based, so zero disables buffered trace lookup.
+	trace, detachedTrace headTraceIndex
 
 	// streamNewest is each stream's own newest admitted timestamp: the OOO window is a per-stream
 	// lateness bound, not a cross-stream one, so a high-rate (or clock-skewed-ahead) stream cannot
@@ -291,6 +293,11 @@ func (a *streamAppender) apply(r rec) {
 	}
 
 	a.buf.appendClone(r)
+	if h.traceCol != 0 {
+		if cell := r.bytes[h.traceCol-1]; len(cell) == len(traceKey{}) {
+			h.trace.add(traceKey(cell), a.id)
+		}
+	}
 	h.grow(recByteSize(r))
 
 	if r.ts > h.newest {
@@ -575,7 +582,9 @@ func (h *head) byteCells(k int) iter.Seq[[]byte] {
 // detached but not yet published. It is what [AppendLimits.MaxInFlightBytes] and the flush-pressure
 // trigger meter — dropping the detached part would let a whole second head in on top of the one
 // still being written out.
-func (h *head) inFlightBytes() int64 { return h.bytes + h.detachedBytes }
+func (h *head) inFlightBytes() int64 {
+	return h.bytes + h.detachedBytes + h.trace.bytes() + h.detachedTrace.bytes()
+}
 
 // identityBytes is the resident footprint of the head's identity state — symbols, the stream
 // index, the postings lists and the per-stream OOO watermarks. It is deliberately **not** part of
