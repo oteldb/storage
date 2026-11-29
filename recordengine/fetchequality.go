@@ -62,13 +62,12 @@ func (p *fetchPlan) readFixedEqualityPart(
 	if err := p.projectHitColumns(ctx, part, lz, nil, []byte(cond.Equal.Value), reserve); err != nil {
 		return true, err
 	}
-	return true, p.gatherBudgetedHits(lz)
+	return true, p.gatherProjectedHits(lz)
 }
 
 func (p *fetchPlan) scanFixedEquality(
 	ctx context.Context, part *part, d *block.Decoder, cond *fetch.Condition, reserve func(int64) error,
 ) error {
-	p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
 	slices.SortFunc(p.matched, func(a, b streamRange) int { return a.start - b.start })
 	scan := fixedEqualityScan{
 		d: d, times: part.granuleTimes(ctx), last: -1, needle: [16]byte([]byte(cond.Equal.Value)),

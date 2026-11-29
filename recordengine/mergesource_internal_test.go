@@ -97,7 +97,7 @@ func TestMergeGathersDisorderedStream(t *testing.T) {
 	assert.False(t, good.tsDisorder.Load())
 	assert.Equal(t, partObjects(t, be, whole), partObjects(t, be, streamed))
 
-	merged, err := streamed[0].readCols(ctx, fullSel(headTestSchema), nil, nil)
+	merged, err := streamed[0].readCols(ctx, fullSel(headTestSchema), nil)
 	require.NoError(t, err)
 
 	got := map[byte][]string{}
@@ -195,7 +195,7 @@ func mergedRows(t *testing.T, parts []*part) []string {
 	var out []string
 
 	for _, p := range parts {
-		c, err := p.readCols(context.Background(), fullSel(p.schema), nil, nil)
+		c, err := p.readCols(context.Background(), fullSel(p.schema), nil)
 		require.NoError(t, err)
 
 		for i := range c.len() {

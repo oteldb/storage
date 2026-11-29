@@ -1202,6 +1202,8 @@ type fetchPlan struct {
 
 	// matched is shared by granule pruning and row gathering, reused across parts.
 	matched []streamRange
+	// windowed holds the timestamp-clipped ranges for the current unfiltered part.
+	windowed []streamRange
 
 	// Top-N scan (see limitscan.go): limit/reverse mirror the request, and partsSkippedLimit counts
 	// the live parts the watermark let the scan stop before reading.
@@ -1254,9 +1256,10 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		// the sets: an embedder that hands over an unsorted set then pays a sort, not wrong rows.
 		r.Conditions = fetch.NormalizeConditions(r.Conditions)
 		p.conds = r.Conditions
-		p.condSel = conditionSel(e.cfg.Schema, r.Conditions)
 		p.memoScratch = make([][]uint8, len(r.Conditions))
 	}
+
+	p.condSel = conditionSel(e.cfg.Schema, p.conds)
 
 	// The top-N scan needs to know a part's contribution the moment it is read, which conditions
 	// defer to the filter pass — so it applies only to unfiltered requests (see limitscan.go).
@@ -1264,36 +1267,10 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		p.limit, p.reverse = r.Limit, r.Reverse
 	}
 
-	readable := e.readablePartsLocked()
-	p.partsTotal = len(readable)
-
-	// Sorting once lets each part's planning join both establish liveness and size unbudgeted
-	// accumulators. Budgeted reads size only surviving rows during gathering.
+	// Sorting once lets each part's planning join establish liveness.
 	p.sortedIDs = slices.Clone(ids)
 	slices.SortFunc(p.sortedIDs, signal.SeriesID.Compare)
-
-	var partRows []int
-	if p.memory == nil {
-		partRows = make([]int, len(p.sortedIDs))
-	}
-
-	for _, part := range readable {
-		rows := int64(part.reader.RowCount()) // cached from the manifest at part-open; no extra I/O
-		p.rowsTotal += rows
-
-		switch {
-		case part.maxTime < r.Start || part.minTime > r.End: // time-prune
-			p.partsPrunedTime++
-		case r.AllConditions && !part.rangesMayMatch(r.Conditions):
-			p.partsPrunedRange++
-		case r.AllConditions && !part.mayContain(r.Conditions): // bloom-prune
-			p.partsPrunedBloom++
-		case p.sizeStreams(part, partRows):
-			part.acquire()
-			p.liveParts = append(p.liveParts, part)
-			p.rowsLive += rows
-		}
-	}
+	partRows := p.selectParts(e.readablePartsLocked(), r)
 
 	if p.memory != nil {
 		err := p.seedBudgetedHead()
@@ -1305,7 +1282,10 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	}
 
 	for k, id := range p.sortedIDs {
-		n := partRows[k] + e.head.recordCount(id)
+		n := e.head.recordCount(id)
+		if partRows != nil {
+			n += partRows[k]
+		}
 		if buf := e.flushing[id]; buf != nil {
 			n += buf.len()
 		}
@@ -1340,6 +1320,36 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	}
 
 	return p, nil
+}
+
+// selectParts holds the live parts while the engine state is locked. Unfiltered accumulators
+// grow from the actual ranges read, which can be much smaller than their streams' part rows.
+func (p *fetchPlan) selectParts(readable []*part, r fetch.Request) []int {
+	p.partsTotal = len(readable)
+	var partRows []int
+	if p.memory == nil && len(p.conds) != 0 {
+		partRows = make([]int, len(p.sortedIDs))
+	}
+
+	for _, part := range readable {
+		rows := int64(part.reader.RowCount()) // cached from the manifest at part-open; no extra I/O
+		p.rowsTotal += rows
+
+		switch {
+		case part.maxTime < r.Start || part.minTime > r.End: // time-prune
+			p.partsPrunedTime++
+		case r.AllConditions && !part.rangesMayMatch(r.Conditions):
+			p.partsPrunedRange++
+		case r.AllConditions && !part.mayContain(r.Conditions): // bloom-prune
+			p.partsPrunedBloom++
+		case p.sizeStreams(part, partRows):
+			part.acquire()
+			p.liveParts = append(p.liveParts, part)
+			p.rowsLive += rows
+		}
+	}
+
+	return partRows
 }
 
 // sizeStreams merge-joins the plan's sorted ids against part's stream list, adding each held
@@ -1398,28 +1408,9 @@ func (p *fetchPlan) readParts(ctx context.Context) error {
 
 	for i, part := range p.liveParts {
 		p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
-		cols, err := part.readCols(ctx, p.sel, p.e.getI64, part.windowGranules(ctx, p.matched, p.start, p.end))
-		if err != nil {
+		if err := p.readUnfilteredPart(ctx, part, p.memory.reserve); err != nil {
 			return err
 		}
-
-		for _, sr := range p.matched {
-			acc := p.accs[sr.id]
-			if acc == nil {
-				continue
-			}
-
-			n := acc.len()
-			if err := appendWindowRows(acc, cols, sr.rowRange, p.start, p.end); err != nil {
-				return err
-			}
-
-			if p.wm != nil {
-				p.wm.add(acc.ts[n:])
-			}
-		}
-
-		p.e.recycleDecodeInts(cols) // the int columns are copied into the accumulators; reuse them
 
 		if p.stopAfter(i) {
 			p.partsSkippedLimit = len(p.liveParts) - i - 1
@@ -1721,16 +1712,6 @@ func (e *Engine) getI64() []int64 {
 func (e *Engine) putI64(s []int64) {
 	if cap(s) > 0 {
 		e.i64Pool.Put(&s)
-	}
-}
-
-// recycleDecodeInts returns a distributed part's decoded int columns (timestamp + int values) to the
-// pool. Their values have already been copied into the per-stream accumulators, so they are dead. The
-// byte columns are left untouched — the accumulators alias them into the returned batches.
-func (e *Engine) recycleDecodeInts(c *recordCols) {
-	e.putI64(c.ts)
-	for k := range c.ints {
-		e.putI64(c.ints[k])
 	}
 }
 

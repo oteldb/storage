@@ -130,7 +130,7 @@ func rowsByStream(t *testing.T, parts []*part, start int64) map[signal.SeriesID]
 	ts := map[signal.SeriesID][]int64{}
 
 	for _, p := range parts {
-		c, err := p.readCols(context.Background(), fullSel(p.schema), nil, nil)
+		c, err := p.readCols(context.Background(), fullSel(p.schema), nil)
 		require.NoError(t, err)
 
 		for _, r := range p.ranges {
@@ -220,7 +220,7 @@ func checkStreamedMatchesBuffered(t *testing.T, s streamedShape) {
 func maxRowBytes(t *testing.T, p *part) int {
 	t.Helper()
 
-	c, err := p.readCols(context.Background(), fullSel(p.schema), nil, nil)
+	c, err := p.readCols(context.Background(), fullSel(p.schema), nil)
 	require.NoError(t, err)
 
 	n := 0
@@ -239,7 +239,7 @@ func checkPartMatchesBuffered(t *testing.T, e *Engine, p *part) {
 	ctx := context.Background()
 	be := e.cfg.Backend
 
-	c, err := p.readCols(ctx, fullSel(p.schema), nil, nil)
+	c, err := p.readCols(ctx, fullSel(p.schema), nil)
 	require.NoError(t, err)
 
 	f := &flushColumns{cols: c}
@@ -263,7 +263,7 @@ func checkPartMatchesBuffered(t *testing.T, e *Engine, p *part) {
 	assert.Equal(t, [2]int64{bm.MinTime, bm.MaxTime}, [2]int64{sm.MinTime, sm.MaxTime})
 	assert.Equal(t, q.ranges, p.ranges)
 
-	qc, err := q.readCols(ctx, fullSel(q.schema), nil, nil)
+	qc, err := q.readCols(ctx, fullSel(q.schema), nil)
 	require.NoError(t, err)
 	assert.Equal(t, qc.ts, c.ts)
 	assert.Equal(t, qc.ints, c.ints)
@@ -462,7 +462,7 @@ func TestPlanMergeBlocksSameStreamBothSides(t *testing.T) {
 	e2.mergeFrameBytes = 1
 
 	for _, p := range src {
-		c, err := p.readCols(ctx, fullSel(headTestSchema), nil, nil)
+		c, err := p.readCols(ctx, fullSel(headTestSchema), nil)
 		require.NoError(t, err)
 
 		b := &Batch{
@@ -498,7 +498,7 @@ func TestPlanMergeBlocksSameStreamBothSides(t *testing.T) {
 	var got []int64
 
 	for _, p := range e2.parts {
-		c, err := p.readCols(ctx, fullSel(headTestSchema), nil, nil)
+		c, err := p.readCols(ctx, fullSel(headTestSchema), nil)
 		require.NoError(t, err)
 
 		got = append(got, c.ts...)

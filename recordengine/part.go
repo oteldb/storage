@@ -320,59 +320,6 @@ func (p *part) heldStreams(dst []streamRange, ids []signal.SeriesID) []streamRan
 	return dst
 }
 
-// readCols decodes the part's timestamp column plus the schema columns selected by sel (unselected
-// stay nil — lazy decode). Returned byte slices are freshly decoded (owned by the caller). getI64,
-// when non-nil, supplies reusable int-column scratch from a pool (the fetch path, whose decoded int
-// columns are copied out and then recycled by [Engine.recycleDecodeInts]); pass nil to decode into
-// fresh slices (the merge path, which has no recycle point). blocks selects the granules to decode
-// (nil ⇒ all), so a windowed fetch reads only the granules its rows occupy.
-func (p *part) readCols(ctx context.Context, sel colSel, getI64 func() []int64, blocks []int) (*recordCols, error) {
-	c := &recordCols{schema: p.schema, sel: sel, ints: make([][]int64, p.schema.numInts()), bytes: make([]byteCol, p.schema.numBytes())}
-
-	dst := func() []int64 {
-		if getI64 != nil {
-			return getI64()
-		}
-
-		return nil
-	}
-
-	// The timestamp column is decoded whole, never pruned, however narrow the window.
-	//
-	// Pruning leaves the rows of unselected granules *unspecified* — that is the blocked decoder's
-	// contract, and it is what makes pruning cheap. Row selection reads the timestamps directly
-	// (binary search over each stream's ts-ascending range, see [tsWindow]), so unspecified
-	// timestamps would break the search's precondition and let it return rows the window never
-	// covered — with the value columns of those rows equally unspecified.
-	//
-	// Decoding it whole restores the invariant the rest of the pruning rests on: selection is driven
-	// by real timestamps, and every row that selection can reach lies in a granule overlapping the
-	// window, which is a granule pruning always keeps. The column is int64 delta-of-delta and tiny
-	// next to the bodies and attributes the pruning is actually there to skip.
-	var err error
-	if c.ts, err = p.readInt64(ctx, colTs, dst(), nil); err != nil {
-		return nil, err
-	}
-
-	for k := range c.ints {
-		if sel.ints[k] {
-			if c.ints[k], err = p.readInt64(ctx, p.schema.intColumn(k).Name, dst(), blocks); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	for k := range c.bytes {
-		if sel.bytes[k] {
-			if c.bytes[k], err = p.readBytes(ctx, p.schema.byteColumn(k).Name, blocks); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	return c, nil
-}
-
 // readInt64 decodes the named int column. blocks selects the granules to decode (nil ⇒ all); an
 // unblocked column ignores it and decodes whole, so a part written before framing still reads.
 // Decoded rows land at their part row offsets either way, so a caller's row indices stay valid.
@@ -398,63 +345,6 @@ func decodeDict(col *block.ColumnReader, blocks []int) (*chunk.DictColumn, error
 	}
 
 	return col.DecodeBlocksBytesIntoColumn(blocks)
-}
-
-// readBytes decodes the named byte column into the contiguous offsets+blob [byteCol] layout,
-// concatenating the per-row cells (which the dictionary decoder returns as views into its shared
-// entries) into one owned blob so the fetch/scan path reads cells with locality and the GC scans two
-// slice headers per column instead of one per row.
-func (p *part) readBytes(ctx context.Context, name string, blocks []int) (byteCol, error) {
-	col, err := p.reader.Column(ctx, name)
-	if err != nil {
-		return byteCol{}, err
-	}
-
-	dc, err := decodeDict(col, blocks)
-	if err != nil {
-		return byteCol{}, err
-	}
-
-	n := dc.Len()
-	out := byteCol{offsets: make([]int32, 1, n+1)}
-
-	if blocks == nil {
-		for i := range n {
-			out.appendCell(dc.At(i))
-		}
-
-		return out, nil
-	}
-
-	// Only the selected granules hold values this query will read. Unselected rows still get a cell
-	// — the blob is indexed by part row, and shifting it would invalidate the row ranges the fetch
-	// already resolved — but an empty one, so the copy costs what the selection covers rather than
-	// what the part holds. Without this the decode prunes and the materialization undoes it.
-	size := p.reader.Manifest().GranuleSize
-	if size <= 0 {
-		for i := range n {
-			out.appendCell(dc.At(i))
-		}
-
-		return out, nil
-	}
-
-	keep := make([]bool, (n+size-1)/size)
-	for _, g := range blocks {
-		if g >= 0 && g < len(keep) {
-			keep[g] = true
-		}
-	}
-
-	for i := range n {
-		if keep[i/size] {
-			out.appendCell(dc.At(i))
-		} else {
-			out.appendCell(nil)
-		}
-	}
-
-	return out, nil
 }
 
 func (p *part) closeReaders() {

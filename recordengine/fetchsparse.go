@@ -1,8 +1,8 @@
 package recordengine
 
 import (
-	"bytes"
 	"context"
+	"math"
 	"slices"
 
 	"github.com/go-faster/errors"
@@ -21,11 +21,17 @@ func (p *fetchPlan) projectSparseHits(
 	if len(hits) == 0 || len(hits) > part.reader.RowCount()/8 || !slices.IsSorted(hits) {
 		return false, nil
 	}
+	return true, p.projectTimestampHits(ctx, part, lz, blocks, reserve)
+}
+
+func (p *fetchPlan) projectTimestampHits(
+	ctx context.Context, part *part, lz *lazyCols, blocks []int, reserve func(int64) error,
+) error {
 	if err := p.reserveHitProjection(reserve); err != nil {
-		return false, err
+		return err
 	}
-	lz.ts = compactInts(lz.ts, hits)
-	return true, p.projectHitColumns(ctx, part, lz, blocks, nil, reserve)
+	lz.ts = compactInts(lz.ts, p.hits)
+	return p.projectHitColumns(ctx, part, lz, blocks, nil, reserve)
 }
 
 // projectHitColumns gathers projected payloads for matching rows. Timestamps are already in hit order.
@@ -167,13 +173,26 @@ func (p *fetchPlan) projectHitBytes(
 			return err
 		}
 		col := granule.Column()
+		var size int64
+		for _, row := range rows {
+			size = fetchAdd(size, int64(len(col.At(row-base))))
+		}
+		if size > math.MaxInt {
+			return errors.New("projected byte cells exceed platform slice capacity")
+		}
+		if err := reserve(fetchMul(2, size)); err != nil {
+			return err
+		}
+		// Frame views expire on the next decode. Copy hit cells into one slab per granule.
+		data := make([]byte, 0, int(size))
 		for i, row := range rows {
 			value := col.At(row - base)
-			if err := reserve(fetchMul(2, int64(len(value)))); err != nil {
-				return err
+			if value == nil {
+				continue
 			}
-			// Frame views expire on the next decode. Keep just the matching cells.
-			cells[at+i] = bytes.Clone(value)
+			start := len(data)
+			data = append(data, value...)
+			cells[at+i] = data[start:len(data):len(data)]
 		}
 		return nil
 	})

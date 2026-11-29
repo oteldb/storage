@@ -110,6 +110,10 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
 		temporary = fetchAdd(temporary, n)
 		return nil
 	}
+	p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
+	if len(p.conds) == 0 {
+		return p.readUnfilteredPart(ctx, part, reserve)
+	}
 	if handled, err := p.readFixedEqualityPart(ctx, part, reserve); handled || err != nil {
 		return err
 	}
@@ -125,8 +129,10 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
 	if err := reserve(fetchAdd(first, fetchMul(granules, 64))); err != nil {
 		return err
 	}
-	p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
 	blocks := part.windowGranules(ctx, p.matched, p.start, p.end)
+	if blocks != nil && len(blocks) == 0 {
+		return nil
+	}
 	// Fresh buffers make the reservation match this decode rather than a larger pooled buffer.
 	lz, err := part.readLazyConds(ctx, p.condSel, p.conds, nil, blocks)
 	if err != nil {
@@ -147,7 +153,7 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
 	if sparse, err := p.projectSparseHits(ctx, part, lz, blocks, reserve); err != nil {
 		return err
 	} else if sparse {
-		return p.gatherBudgetedHits(lz)
+		return p.gatherProjectedHits(lz)
 	}
 
 	remaining := p.remainingProjection()
@@ -161,10 +167,7 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
 	if err := part.decodeProjected(ctx, lz, p.sel, p.condSel, nil, blocks); err != nil {
 		return err
 	}
-	if len(p.conds) == 0 {
-		return p.gatherBudgetedRanges(lz)
-	}
-	return p.gatherBudgetedHits(lz)
+	return p.gatherProjectedHits(lz)
 }
 
 func (p *fetchPlan) remainingProjection() colSel {
@@ -178,7 +181,7 @@ func (p *fetchPlan) remainingProjection() colSel {
 	return remaining
 }
 
-func (p *fetchPlan) gatherBudgetedHits(lz *lazyCols) error {
+func (p *fetchPlan) gatherProjectedHits(lz *lazyCols) error {
 	for _, run := range p.hitRuns {
 		acc := p.accs[run.id]
 		indices := p.hits[run.lo:run.hi]
@@ -230,9 +233,6 @@ func (p *fetchPlan) conditionMemoBytes(lz *lazyCols) int64 {
 }
 
 func (p *fetchPlan) budgetedMatches(lz *lazyCols, candidates int64, reserve func(int64) error) (bool, error) {
-	if len(p.conds) == 0 {
-		return candidates > 0, nil
-	}
 	if err := reserve(fetchAdd(fetchMul(candidates, 16), p.conditionMemoBytes(lz))); err != nil {
 		return false, err
 	}
@@ -282,25 +282,6 @@ func (p *fetchPlan) hitCellBytes(lz *lazyCols, indices []int) []int64 {
 		}
 	}
 	return cells
-}
-
-func (p *fetchPlan) gatherBudgetedRanges(lz *lazyCols) error {
-	for _, sr := range p.matched {
-		w := tsWindow(lz.ts, sr.rowRange, p.start, p.end)
-		if w.start == w.end {
-			continue
-		}
-		acc := p.accs[sr.id]
-		if err := p.prepareRows(acc, w.end-w.start, p.rangeCellBytes(lz, w.start, w.end)); err != nil {
-			return err
-		}
-		n := acc.len()
-		acc.appendLazyRange(lz, w.start, w.end)
-		if p.wm != nil {
-			p.wm.add(acc.ts[n:])
-		}
-	}
-	return nil
 }
 
 func (c *recordCols) appendLazyByteRange(k int, lz *lazyCols, lo, hi int) {

@@ -176,7 +176,7 @@ func TestWindowGranulesWideIDSetMatchesStreamWalk(t *testing.T) {
 		selected[g] = true
 	}
 
-	full, err := p.readCols(ctx, fullSel(p.schema), nil, nil)
+	full, err := p.readCols(ctx, fullSel(p.schema), nil)
 	require.NoError(t, err)
 
 	size := p.reader.Manifest().GranuleSize
@@ -217,7 +217,7 @@ func TestPrunedDecodeMatchesFullDecode(t *testing.T) {
 
 	sel := fullSel(p.schema)
 
-	full, err := p.readCols(ctx, sel, nil, nil)
+	full, err := p.readCols(ctx, sel, nil)
 	require.NoError(t, err)
 
 	const lo, hi = 100, 900
@@ -225,7 +225,7 @@ func TestPrunedDecodeMatchesFullDecode(t *testing.T) {
 	blocks := p.windowGranules(ctx, p.heldStreams(nil, ids), lo, hi)
 	require.NotEmpty(t, blocks, "the window must prune to a real subset")
 
-	pruned, err := p.readCols(ctx, sel, nil, blocks)
+	pruned, err := p.readCols(ctx, sel, blocks)
 	require.NoError(t, err)
 
 	rng, ok := p.lookup(ids[0])
