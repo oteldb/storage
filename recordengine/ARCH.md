@@ -174,12 +174,15 @@ volume includes scratch that becomes garbage and is distinct from peak resident 
 
 ## Query memory admission
 
-Budgeted fetches use the same two-phase dictionary read seam as filtered reads: first timestamps
-and condition columns, then the remaining selected columns only for a part with surviving rows.
-Sparse filtered reads compact their projected columns to the matched rows. Sized fixed-row frames
-open through a bounded ranged decoder and only the granules containing hits are decoded. Byte cells
-borrowed from a frame are copied before the decoder advances. Unsized and unframed columns use bulk
-decode. Unbudgeted reads and dense results retain the existing decode path.
+Part reads resolve timestamp and predicate matches before opening projected payload columns.
+An empty, non-nil granule selection skips all column reads. A nil selection leaves every granule
+eligible, including on old parts without marks.
+
+Unfiltered fetches in both admission modes gather only their in-window rows. Sparse results use
+bounded decoders for sized, fixed-row payload frames. Dense results and legacy columns use bulk
+decode with dictionary views, then copy only the selected cells into the result. Sparse byte views
+are copied once per hit granule before the decoder advances. The unfiltered timestamp scan can
+still read the full timestamp column when any granule survives.
 
 The plan charges its owned/adopted part references and per-stream metadata before allocating them.
 Head and flushing rows are filtered under the read lock. Only matching in-window selected cells are
@@ -614,7 +617,7 @@ buffers would let a reattach restore ~2x the cap and the next flush write those 
 the second one. It merges the head, the in-flight flush buffer and every part the stream appears in,
 so neither `headByteCap` (one buffer) nor `MaxPartBytes` (one part) bounds it, and a wide window over
 a hot stream can exceed 2 GiB. The append paths do not check, so all three of its
-producers reject first: `appendColsWindow` and `appendWindowRows` on the bulk/window paths, and
+producers reject first: `appendColsWindow` on the head path and projected range gathers on part reads, plus
 `appendLazyRow` per row on the two-phase filtered scan (`gatherHits`), which appends out of a lazily
 decoded part and is otherwise bounded by nothing but the read budget, which may be off. An overflow is
 silent at the append and surfaces as a slice-bounds panic in `byteCol.at` once the accumulator is
@@ -679,8 +682,8 @@ Heavily tuned around decoding as little as possible.
 A part's stream index is a **slice of `{rowRange, id}` sorted by id**, not a map: rows are
 `(stream, ts)`-ordered so each part's stream set is already ascending and each stream one contiguous
 run, and `openPart` only sorts when a column arrives out of order. Planning merge-joins the query's
-once-sorted ids against it to select live parts and size unbudgeted accumulators. Budgeted plans
-need only liveness and stop at the first match. At read time, one reusable per-part match buffer
+once-sorted ids against it to select live parts. Only unbudgeted filtered reads pre-size their
+accumulators from part counts. Other reads stop at the first match during planning. At read time, one reusable per-part match buffer
 feeds both granule selection and row gathering, including filtered and budgeted reads. It holds at
 most the requested stream count rather than a parts × streams cache, covered by the plan's
 per-stream memory reservation. The joins cost `O(ids + streams)` sequential comparisons with no

@@ -196,7 +196,7 @@ func (p *part) readLazyConds(
 		lz.eqMask = make([][]byte, len(conds))
 	}
 
-	// The timestamp column is never pruned — see [part.readCols].
+	// Timestamp searches require a fully populated, sorted slice for each stream.
 	var err error
 	if lz.ts, err = p.readInt64(ctx, colTs, i64Scratch(getI64), nil); err != nil {
 		return nil, err
@@ -395,6 +395,9 @@ func (p *fetchPlan) readPartsLazy(ctx context.Context) error {
 		// nothing prunes, which keeps the whole-column decode on its simpler path.
 		p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
 		blocks := part.windowGranules(ctx, p.matched, p.start, p.end)
+		if blocks != nil && len(blocks) == 0 {
+			continue
+		}
 
 		lz, err := part.readLazyConds(ctx, p.condSel, p.conds, p.e.getI64, blocks)
 		if err != nil {

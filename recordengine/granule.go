@@ -62,9 +62,12 @@ func granuleInWindow(gran []block.Granule, g int, start, end int64) bool {
 // windowGranules returns the granules a fetch must decode: those the requested streams' row ranges
 // span whose bounds can hold a record in [start, end].
 //
-// nil means "decode everything" — either pruning is unavailable, or every granule survived, in which
-// case naming them all would only cost the caller a list to walk.
+// A nil result means every granule is a candidate, including when the marks are unavailable.
+// An empty, non-nil result means no granule can match.
 func (p *part) windowGranules(ctx context.Context, matched []streamRange, start, end int64) []int {
+	if len(matched) == 0 {
+		return []int{}
+	}
 	gran := p.granuleTimes(ctx)
 	if gran == nil || p.reader == nil {
 		return nil
@@ -97,7 +100,7 @@ func (p *part) windowGranules(ctx context.Context, matched []streamRange, start,
 	}
 
 	if len(out) == 0 {
-		return nil
+		return []int{}
 	}
 
 	// Streams are visited in the caller's id order, which need not be row order, and neighboring

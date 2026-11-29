@@ -66,7 +66,7 @@ func BenchmarkGranulePrunedFetch(b *testing.B) {
 		b.Run(fmt.Sprintf("%s_%dof%d", w.name, len(blocks), total), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := p.readCols(ctx, sel, nil, blocks); err != nil {
+				if _, err := p.readCols(ctx, sel, blocks); err != nil {
 					b.Fatal(err)
 				}
 			}

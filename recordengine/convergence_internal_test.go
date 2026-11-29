@@ -27,7 +27,7 @@ func recordDigest(t *testing.T, e *Engine) (uint64, [4]uint64) {
 	var digest [4]uint64
 	var buf []byte
 	for _, p := range e.parts {
-		c, err := p.readCols(t.Context(), fullSel(e.cfg.Schema), nil, nil)
+		c, err := p.readCols(t.Context(), fullSel(e.cfg.Schema), nil)
 		require.NoError(t, err)
 		for _, r := range p.ranges {
 			for i := r.start; i < r.end; i++ {

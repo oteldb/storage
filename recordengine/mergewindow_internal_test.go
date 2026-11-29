@@ -136,7 +136,7 @@ func TestMergeKeepsRowsOfUnsortedPart(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out, 1)
 
-	merged, err := out[0].readCols(ctx, fullSel(headTestSchema), nil, nil)
+	merged, err := out[0].readCols(ctx, fullSel(headTestSchema), nil)
 	require.NoError(t, err)
 
 	want := slices.DeleteFunc(slices.Clone(unsorted), func(ts int64) bool { return ts < retainFrom })

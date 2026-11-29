@@ -103,9 +103,6 @@ func (p *fetchPlan) reserveRows(rows, bytes int64) error {
 }
 
 func (p *fetchPlan) seedBudgetedHead() error {
-	if p.condSel.ints == nil {
-		p.condSel = colSel{ints: make([]bool, p.e.cfg.Schema.numInts()), bytes: make([]bool, p.e.cfg.Schema.numBytes())}
-	}
 	for _, id := range p.sortedIDs {
 		acc := newRecordCols(p.e.cfg.Schema, 0, p.sel)
 		if err := p.seedBudgeted(acc, p.e.head.records[id]); err != nil {
