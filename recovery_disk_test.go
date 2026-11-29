@@ -11,7 +11,6 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
-	"github.com/oteldb/storage/backend/faultbackend"
 	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/cluster"
 	"github.com/oteldb/storage/engine"
@@ -21,7 +20,7 @@ import (
 )
 
 type diskStartupFixture struct {
-	backend  backend.Backend
+	backend  *file.File
 	key      string
 	good     []byte
 	walRoot  string
@@ -76,7 +75,7 @@ func TestOpenDiskSeriesCorruptionCanRepair(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEmpty(t, before)
 			require.NotEqual(t, backend.VersionAbsent, version)
-			s, err := Open(ctx, Options{Backend: b, MetricDiskSeries: true, ReadOnly: readonly, FlushInterval: -1, OOOWindow: 10})
+			s, err := Open(ctx, Options{Backend: b, ReadOnly: readonly, FlushInterval: -1, OOOWindow: 10})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
 			eng, ok := s.lookupEngine("default")
@@ -109,11 +108,27 @@ func TestOpenDiskSeriesTransientIndexFailureIsFatal(t *testing.T) {
 	fixture := corruptDiskStartupFixture(t, false)
 	b, key := fixture.backend, fixture.key
 	injected := errors.New("index temporarily unavailable")
-	fault := faultbackend.Wrap(b).Add(faultbackend.Rule{Kind: faultbackend.Read, Match: func(op faultbackend.Op) bool { return op.Key == key }, Err: injected})
-	s, err := Open(t.Context(), Options{Backend: fault, MetricDiskSeries: true, FlushInterval: -1})
+	fault := &unavailableSeriesIndex{File: b, key: key, err: injected}
+	s, err := Open(t.Context(), Options{Backend: fault, FlushInterval: -1})
 	require.ErrorIs(t, err, injected)
 	require.Nil(t, s)
-	require.Equal(t, 1, fault.Count(func(op faultbackend.Op) bool { return op.Kind == faultbackend.Read && op.Key == key }), "transient I/O must not be retried as persistent corruption")
+	require.Equal(t, 1, fault.calls, "transient I/O must not be retried as persistent corruption")
+}
+
+type unavailableSeriesIndex struct {
+	*file.File
+
+	key   string
+	err   error
+	calls int
+}
+
+func (b *unavailableSeriesIndex) NativeSize(ctx context.Context, key string) (int64, bool, error) {
+	if key == b.key {
+		b.calls++
+		return 0, true, b.err
+	}
+	return b.File.NativeSize(ctx, key)
 }
 
 func TestOpenDiskSeriesCorruptionRestoresAuthoritativeWAL(t *testing.T) {
@@ -130,7 +145,7 @@ func TestOpenDiskSeriesCorruptionRestoresAuthoritativeWAL(t *testing.T) {
 		journal[name], err = os.ReadFile(name)
 		require.NoError(t, err)
 	}
-	s, err := Open(ctx, Options{Backend: b, MetricDiskSeries: true, WALDir: walRoot, FlushInterval: -1, OOOWindow: 10})
+	s, err := Open(ctx, Options{Backend: b, WALDir: walRoot, FlushInterval: -1, OOOWindow: 10})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
 	eng, ok := s.lookupEngine("default")

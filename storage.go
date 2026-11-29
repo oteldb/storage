@@ -454,7 +454,7 @@ func (s *Storage) WriteMetrics(ctx context.Context, md metric.Metrics) (acc Acce
 		metricAppendPool.Put(buffer)
 	}()
 	writer := metricWriter{store: s, buffer: buffer}
-	emitted := metric.Project(md, writer.write)
+	emitted := metric.Project(md, func(batch *metric.Batch) { writer.write(ctx, batch) })
 	if writer.err == nil {
 		writer.err = writer.flush()
 	}
@@ -1145,7 +1145,7 @@ func (s *Storage) recover(ctx context.Context) error {
 		switch {
 		case strings.HasSuffix(k, metricSuffix):
 			tid := signal.TenantID(strings.TrimSuffix(k, metricSuffix))
-			if err := load(s.engineFor(tid)); err != nil {
+			if err := load(s.metricEngineFor(ctx, tid)); err != nil {
 				return errors.Wrapf(err, "recover metrics tenant %q", tid)
 			}
 		case strings.HasSuffix(k, logSuffix):
@@ -1239,7 +1239,7 @@ func (s *Storage) walReplayerFor(name string) (func(context.Context, signal.Tena
 	switch "/" + name {
 	case metricsPrefix:
 		return func(ctx context.Context, tid signal.TenantID, dir string) error {
-			e, err := s.engineFor(tid)
+			e, err := s.metricEngineFor(ctx, tid)
 			if err != nil {
 				return err
 			}
@@ -1303,9 +1303,9 @@ func dirHasSegments(dir string) (bool, error) {
 	return false, nil
 }
 
-// engineFor returns the engine for a tenant, creating it (with a WAL when [Options.WALDir] is set)
+// metricEngineFor returns the engine for a tenant, creating it (with a WAL when [Options.WALDir] is set)
 // on first use.
-func (s *Storage) engineFor(tid signal.TenantID) (*engine.Engine, error) {
+func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*engine.Engine, error) {
 	s.tmu.Lock()
 	defer s.tmu.Unlock()
 
@@ -1318,6 +1318,18 @@ func (s *Storage) engineFor(tid signal.TenantID) (*engine.Engine, error) {
 		return nil, err
 	}
 
+	be := s.backendFor(tid)
+	diskSeries, separateSeries, err := s.selectMetricSeriesLayout(ctx, be, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if s.opts.MetricPackedWAL && !separateSeries {
+		return nil, errors.New("storage: MetricPackedWAL requires a separate-series catalog")
+	}
+	if s.opts.MetricAsyncPressureFlush && !diskSeries {
+		return nil, errors.New("storage: MetricAsyncPressureFlush requires bounded metadata reads")
+	}
+
 	w, err := s.walFor(prefix)
 	if err != nil {
 		return nil, err
@@ -1327,7 +1339,7 @@ func (s *Storage) engineFor(tid signal.TenantID) (*engine.Engine, error) {
 
 	e := engine.New(engine.Config{
 		OOOWindow:        s.opts.OOOWindow,
-		Backend:          s.backendFor(tid),
+		Backend:          be,
 		Prefix:           prefix,
 		Term:             s.termFor(tid),
 		WriterID:         s.writerID(),
@@ -1339,11 +1351,11 @@ func (s *Storage) engineFor(tid signal.TenantID) (*engine.Engine, error) {
 		DecodeBudget:        s.decodeBudget,
 		AggregateStats:      s.opts.AggregateStats,
 		MetricFloatGroups:   s.opts.MetricFloatGroups,
-		MetricSeriesChunks:  s.opts.MetricSeriesChunks,
-		DiskSeries:          s.opts.MetricDiskSeries,
+		MetricSeriesChunks:  separateSeries || s.opts.MetricSeriesChunks,
+		DiskSeries:          diskSeries,
 		AsyncPressureFlush:  s.opts.MetricAsyncPressureFlush,
 		PressureGenerations: s.opts.MetricPressureGenerations,
-		SeparateSeries:      s.opts.MetricSeparateSeries,
+		SeparateSeries:      separateSeries,
 		PackedWAL:           s.opts.MetricPackedWAL,
 		ResidentHeadBytes:   s.opts.MetricResidentHeadBytes,
 		HeadRotationBytes:   s.opts.MetricHeadRotationBytes,
@@ -2307,12 +2319,12 @@ type metricRun struct {
 	floor    writeTimeFloor
 }
 
-func (s *Storage) metricRunFor(run metricRun, tid signal.TenantID) (metricRun, error) {
+func (s *Storage) metricRunFor(ctx context.Context, run metricRun, tid signal.TenantID) (metricRun, error) {
 	if run.eng != nil && run.tenant == tid {
 		return run, nil
 	}
 
-	eng, err := s.engineFor(tid)
+	eng, err := s.metricEngineFor(ctx, tid)
 	if err != nil {
 		return metricRun{}, err
 	}

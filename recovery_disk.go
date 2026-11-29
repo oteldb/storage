@@ -26,7 +26,7 @@ func (s *Storage) loadRecoveredParts(ctx context.Context, e partLoader) error {
 	// Startup must reach that outcome before the process can join its peers and request repair.
 	for attempt := 0; ; attempt++ {
 		err := load()
-		if !metric || !s.opts.MetricDiskSeries || !errors.Is(err, seriesindex.ErrCorrupt) ||
+		if !metric || !errors.Is(err, seriesindex.ErrCorrupt) ||
 			errors.Is(err, seriesindex.ErrUnsupportedVersion) || attempt >= repair.HoleConfirmations {
 			return err
 		}

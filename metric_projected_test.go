@@ -86,7 +86,7 @@ func TestWriteProjectedMetricsLifecycle(t *testing.T) {
 	require.Zero(t, write(3))
 	eng := mustEngine(s.engineFor("default"))
 	require.NoError(t, eng.Flush(ctx))
-	require.Zero(t, write(5), "known identities relog from registry")
+	require.Equal(t, 3, write(5), "a new disk-backed head materializes its identities")
 	batches := queryEngine(t, eng, nameMatcher("m"))
 	require.Len(t, batches, 3)
 	for _, b := range batches {
@@ -95,10 +95,10 @@ func TestWriteProjectedMetricsLifecycle(t *testing.T) {
 	require.NoError(t, s.Close(ctx))
 	s, err = Open(ctx, options)
 	require.NoError(t, err)
-	require.Zero(t, write(7), "recovered registry avoids materialization")
+	require.Equal(t, 3, write(7), "reopening leaves flushed identities on disk")
 	require.Len(t, queryEngine(t, mustEngine(s.engineFor("default")), nameMatcher("m")), 3)
-	require.NoError(t, mustEngine(s.engineFor("default")).Reset(ctx))
-	require.Equal(t, 3, write(9), "reset registry resolves misses from current input")
+	require.ErrorIs(t, s.Reset(ctx), ErrNotEphemeral)
+	require.Zero(t, write(9), "the active head reuses its identities after the rejected reset")
 }
 
 func TestWriteProjectedMetricsPolicies(t *testing.T) {

@@ -292,3 +292,8 @@ func mustEngine[E any](e E, err error) E {
 
 	return e
 }
+
+// engineFor opens a metric engine in tests that do not pass a caller context.
+func (s *Storage) engineFor(tid signal.TenantID) (*engine.Engine, error) {
+	return s.metricEngineFor(context.Background(), tid)
+}

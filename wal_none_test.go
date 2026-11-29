@@ -91,7 +91,7 @@ func TestPackedWALRequiresJournal(t *testing.T) {
 	require.NoError(t, err)
 	opts := Options{
 		Backend: be, WALDir: t.TempDir(), WALSync: WALNone,
-		MetricDiskSeries: true, MetricSeriesChunks: true, MetricSeparateSeries: true,
+		MetricSeriesChunks:       true,
 		MetricAsyncPressureFlush: true, MetricPressureGenerations: 2, MetricHeadRotationBytes: 16 << 10,
 		MetricPackedWAL: true,
 	}

@@ -1500,14 +1500,14 @@ func (s *Storage) recordEngineFor(sig signal.Signal, tenant string) (*recordengi
 // it verbatim to the local tenant engine for the addressed signal — no OOO re-check, the primary
 // already decided. It deliberately does not tally admission: the primary already did, and a second
 // tally per replica would multiply the cluster-wide total by RF (see primaryWrite).
-func (s *Storage) applyReplicated(_ context.Context, payload []byte) error {
+func (s *Storage) applyReplicated(ctx context.Context, payload []byte) error {
 	sig, tenant, walBytes, err := cluster.DecodeWrite(payload)
 	if err != nil {
 		return err
 	}
 
 	if sig == signal.Metric {
-		eng, err := s.engineFor(signal.TenantID(tenant))
+		eng, err := s.metricEngineFor(ctx, signal.TenantID(tenant))
 		if err != nil {
 			return err
 		}
@@ -1725,7 +1725,7 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 
 	if sig == signal.Metric {
 		var eng *engine.Engine
-		if eng, err = s.engineFor(signal.TenantID(tenant)); err == nil {
+		if eng, err = s.metricEngineFor(ctx, signal.TenantID(tenant)); err == nil {
 			var res engine.AppendResult
 			accepted, res, err = eng.ApplyPrimary(walBytes, engine.AppendLimits{
 				MaxSeries: limits.MaxSeries, MaxInFlightBytes: limits.MaxInFlightBytes,

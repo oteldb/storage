@@ -196,7 +196,7 @@ func (s *Storage) bootstrapShard(ctx context.Context, tid signal.TenantID) bool 
 // rather than answering them short (cluster_completeness.go).
 func (s *Storage) bootstrapEngine(ctx context.Context, tid signal.TenantID, sig signal.Signal) error {
 	if sig == signal.Metric {
-		eng, err := s.engineFor(tid)
+		eng, err := s.metricEngineFor(ctx, tid)
 		if err != nil {
 			return err
 		}

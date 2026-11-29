@@ -36,7 +36,7 @@ func (s *Storage) writeProjectedMetrics(ctx context.Context, project func(emit f
 		metricAppendPool.Put(buffer)
 	}()
 	writer := metricWriter{store: s, buffer: buffer}
-	emitted := project(writer.write)
+	emitted := project(func(batch *metric.Batch) { writer.write(ctx, batch) })
 	if writer.err == nil {
 		writer.err = writer.flush()
 	}

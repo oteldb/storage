@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"context"
+
 	"github.com/oteldb/storage/engine"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/signal/metric"
@@ -32,7 +34,7 @@ func (w *metricWriter) flush() error {
 	return nil
 }
 
-func (w *metricWriter) write(b *metric.Batch) {
+func (w *metricWriter) write(ctx context.Context, b *metric.Batch) {
 	if w.err != nil {
 		return
 	}
@@ -46,7 +48,7 @@ func (w *metricWriter) write(b *metric.Batch) {
 		w.rejected.reserved += int64(b.Len())
 		return
 	}
-	w.run, w.err = w.store.metricRunFor(w.run, tid)
+	w.run, w.err = w.store.metricRunFor(ctx, w.run, tid)
 	if w.err != nil {
 		return
 	}

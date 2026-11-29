@@ -101,7 +101,11 @@ taking only a brief per-engine read lock to copy counters — safe to poll at da
   the page cache rather than on disk, so the interval's power-loss bound does not hold. The error is
   logged once when a failing run starts, and a recovery line once it ends.
 
-Opt-in metrics `Options.MetricDiskSeries` (`WithMetricDiskSeries`, or `engine.Config.DiskSeries`) keeps historical identities/postings in immutable parts.
+Durable metric stores keep historical identities and postings on disk. New standalone catalogs
+with native ranged reads use shared descriptor runs. Existing and clustered catalogs use their
+respective persisted or part-local layouts.
+Descriptor builds use the shared build pool. With a small pool, a flush can wait for workspace
+held by a merge. `BuildMemoryBytes` controls the total workspace available for concurrent builds.
 Its `MetricResidentHeadBytes` target defaults to 128 MiB; a write flushes an over-target head before
 admission, while one atomic batch may exceed the target. `MetricSeriesCacheBytes` separately bounds
 the historical ID/watermark cache per engine (512 MiB default, allocated on demand; negative disables).
