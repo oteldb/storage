@@ -732,20 +732,20 @@ decodes it.
 | lazy column decode | materialize only columns the conditions + projection reference |
 | one decode per part | rows distributed to per-stream accumulators, pre-sized from row-range counts |
 | bloom pruning | skip a part whose per-column bloom proves a required token or value absent |
-| top-N pushdown (`limitscan.go`) | stop an *unfiltered* limited request once the watermark clears unread parts |
+| top-N pushdown (`fetchtopn.go`) | find the timestamp cutoff for an unfiltered limit before decoding part payloads |
 | recycling | `Recycle` pools the per-stream accumulator via `Batch.SetReleaseState` |
 
 A body search projecting body touches just `ts`+`body`. Distribution bulk-appends in-window ranges,
 filters in place, and skips the sort when already ts-ordered. Bloom pruning re-checks per row after the
 skip ([`../index/ARCH.md`](../index/ARCH.md)).
 
-Top-N (`Limit`, at whichever end `Reverse` selects — newest-first when set, oldest-first otherwise)
-stops once it holds `Limit` rows whose watermark is strictly past every
-unread part's bounds; strict comparison keeps boundary ties, so the result is a correct **superset**
-for the caller's own exact ordering. It is disabled with conditions, whose per-part survivor count is
-unknown until the filter runs. The watermark heap is fed only the rows each part appends, and
-accumulators are append-only during a scan, so the bounded heap is exact incrementally and the scan
-stays linear in rows read.
+Top-N (`Limit`, newest-first with `Reverse` and oldest-first otherwise) first compares timestamps.
+The live and flushing heads share a timestamp cutoff under the snapshot lock, so the head copy
+contains their best N rows and ties. Ref-held immutable parts are visited in timestamp order
+outside that lock. The heap can stop once a part lies strictly past its cutoff. The payload pass
+clips the copied heads and projects only the qualifying ranges of the remaining parts. Strict
+cutoff comparisons preserve ties for the caller's exact ordering. Requests with row conditions
+continue to find survivors by evaluating their predicates before trimming.
 
 Beyond `Recycle`, part-decode int columns are **always** pooled: copied by value into accumulators,
 they are dead once a part is distributed. Conditions over a non-fixed column are per-record

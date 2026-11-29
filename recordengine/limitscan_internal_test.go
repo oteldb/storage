@@ -69,14 +69,17 @@ func TestLimitWatermarkIncrementalMatchesNaive(t *testing.T) {
 			accs[ids[i]] = &recordCols{}
 		}
 
-		// Seed as planFetch does, from the head rows already accumulated.
+		// Seed from head timestamps before considering immutable parts.
 		for _, id := range ids {
 			for range rng.IntN(5) {
 				accs[id].ts = append(accs[id].ts, int64(rng.IntN(50)))
 			}
 		}
 
-		h := newLimitWatermark(accs, ids, limit, reverse)
+		h := &tsHeap{limit: limit, reverse: reverse}
+		for _, id := range ids {
+			h.add(accs[id].ts)
+		}
 
 		gotTS, gotOK := h.watermark()
 		wantTS, wantOK := limitWatermarkNaive(accs, ids, limit, reverse)

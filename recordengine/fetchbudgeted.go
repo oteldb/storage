@@ -73,22 +73,9 @@ func (p *fetchPlan) fetchDecodeBytes(part *part, sel colSel, timestamps bool) (i
 }
 
 func (p *fetchPlan) readBudgetedParts(ctx context.Context) error {
-	if len(p.conds) == 0 && p.limit > 0 {
-		p.orderPartsForLimit(p.reverse)
-		p.wm = &tsHeap{limit: p.limit, reverse: p.reverse}
-		for _, id := range p.ids {
-			if acc := p.accs[id]; acc != nil {
-				p.wm.add(acc.ts)
-			}
-		}
-	}
-	for i, part := range p.liveParts {
+	for _, part := range p.liveParts {
 		if err := p.readBudgetedPart(ctx, part); err != nil {
 			return err
-		}
-		if p.stopAfter(i) {
-			p.partsSkippedLimit = len(p.liveParts) - i - 1
-			break
 		}
 	}
 	return nil
@@ -189,7 +176,6 @@ func (p *fetchPlan) gatherProjectedHits(lz *lazyCols) error {
 		if err := p.prepareRows(acc, len(indices), cells); err != nil {
 			return err
 		}
-		n := acc.len()
 		if indices[len(indices)-1]-indices[0]+1 == len(indices) {
 			acc.appendLazyRange(lz, indices[0], indices[len(indices)-1]+1)
 		} else {
@@ -198,9 +184,6 @@ func (p *fetchPlan) gatherProjectedHits(lz *lazyCols) error {
 					return err
 				}
 			}
-		}
-		if p.wm != nil {
-			p.wm.add(acc.ts[n:])
 		}
 	}
 	return nil
