@@ -92,7 +92,10 @@ func (p *fetchPlan) gatherSparseRanges(
 
 func (p *fetchPlan) gatherUnfilteredRanges(lz *lazyCols) error {
 	for _, sr := range p.windowed {
-		acc := p.accs[sr.id]
+		acc, err := p.accumulator(sr.id)
+		if err != nil {
+			return err
+		}
 		if err := p.prepareRows(acc, sr.end-sr.start, p.rangeCellBytes(lz, sr.start, sr.end)); err != nil {
 			return err
 		}

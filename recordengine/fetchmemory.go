@@ -10,6 +10,7 @@ import (
 
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/readbudget"
+	"github.com/oteldb/storage/signal"
 )
 
 type fetchMemory struct {
@@ -75,10 +76,23 @@ func fetchMul(a, b int64) int64 {
 	return a * b
 }
 
-func fetchPlanBytes(schema *Schema, streams, parts, conditions int) int64 {
-	// Per-stream accumulators, maps, selected-column headers and matched/hit-run metadata.
+func fetchPlanBytes(streams, parts, conditions int) int64 {
+	// Sorted stream IDs, identity references and stream-range scratch.
+	return fetchAdd(fetchMul(int64(streams), 192), fetchAdd(fetchMul(int64(parts), 32), fetchMul(int64(conditions), 256)))
+}
+
+func (p *fetchPlan) accumulator(id signal.SeriesID) (*recordCols, error) {
+	if acc := p.accs[id]; acc != nil {
+		return acc, nil
+	}
+	schema := p.e.cfg.Schema
 	perStream := int64(1024) + int64(schema.numInts())*memsize.Of[[]int64]() + int64(schema.numBytes())*memsize.Of[byteCol]()
-	return fetchAdd(fetchMul(int64(streams), perStream), fetchAdd(fetchMul(int64(parts), 32), fetchMul(int64(conditions), 256)))
+	if err := p.memory.reserve(perStream); err != nil {
+		return nil, err
+	}
+	acc := newRecordCols(schema, 0, p.sel)
+	p.accs[id] = acc
+	return acc, nil
 }
 
 // reserveRows covers selected output, append growth/copy, stable sorting, byte views and top-N
@@ -104,30 +118,26 @@ func (p *fetchPlan) reserveRows(rows, bytes int64) error {
 
 func (p *fetchPlan) seedBudgetedHead() error {
 	for _, id := range p.sortedIDs {
-		acc := newRecordCols(p.e.cfg.Schema, 0, p.sel)
-		if err := p.seedBudgeted(acc, p.e.head.records[id]); err != nil {
+		if err := p.seedBudgeted(id, p.e.head.records[id]); err != nil {
 			return err
 		}
-		if err := p.seedBudgeted(acc, p.e.flushing[id]); err != nil {
+		if err := p.seedBudgeted(id, p.e.flushing[id]); err != nil {
 			return err
-		}
-		p.accs[id] = acc
-		if series, ok := p.e.head.series.Get(id); ok {
-			p.series[id] = series
 		}
 	}
 	return nil
 }
 
-func (p *fetchPlan) seedBudgeted(acc, src *recordCols) error {
-	if src == nil {
+func (p *fetchPlan) seedBudgeted(id signal.SeriesID, src *recordCols) error {
+	if src == nil || src.len() == 0 || src.tsMax < p.start || src.tsMin > p.end {
 		return nil
 	}
 	if len(p.conds) != 0 {
-		return p.seedFilteredHead(acc, src)
+		return p.seedFilteredHead(id, src)
 	}
 	rows := 0
-	cells := make([]int64, len(p.sel.bytes))
+	cells := p.seedCells
+	clear(cells)
 	for i, ts := range src.ts {
 		if ts < p.start || ts > p.end {
 			continue
@@ -139,6 +149,13 @@ func (p *fetchPlan) seedBudgeted(acc, src *recordCols) error {
 			}
 		}
 	}
+	if rows == 0 {
+		return nil
+	}
+	acc, err := p.accumulator(id)
+	if err != nil {
+		return err
+	}
 	if err := p.prepareRows(acc, rows, cells); err != nil {
 		return err
 	}
@@ -146,11 +163,16 @@ func (p *fetchPlan) seedBudgeted(acc, src *recordCols) error {
 }
 
 // seedFilteredHead tests predicates under the head snapshot lock before copying payloads.
-func (p *fetchPlan) seedFilteredHead(acc, src *recordCols) error {
+func (p *fetchPlan) seedFilteredHead(id signal.SeriesID, src *recordCols) error {
 	var matched [128]int
 	hits := matched[:0]
-	cells := make([]int64, len(p.sel.bytes))
+	cells := p.seedCells
+	clear(cells)
 	appendHits := func() error {
+		acc, err := p.accumulator(id)
+		if err != nil {
+			return err
+		}
 		if err := p.prepareRows(acc, len(hits), cells); err != nil {
 			return err
 		}

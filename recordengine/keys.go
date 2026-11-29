@@ -54,7 +54,10 @@ func (e *Engine) KeysContext(ctx context.Context, start, end int64) []KeyInfo {
 	scopes := make(map[string]KeyScope)
 	add := func(key []byte, sc KeyScope) {
 		if len(key) > 0 {
-			scopes[string(key)] |= sc
+			prior := scopes[string(key)]
+			if prior&sc != sc {
+				scopes[string(key)] = prior | sc
+			}
 		}
 	}
 
@@ -65,14 +68,16 @@ func (e *Engine) KeysContext(ctx context.Context, start, end int64) []KeyInfo {
 	streams, matched, lookups := 0, 0, 0
 	// Stream-identity keys: resource/scope/series attributes of every in-window stream. The series index is
 	// authoritative (it survives flush and a stateless reload), so this is sound on all backends.
-	e.head.series.ForEach(func(id signal.SeriesID, s signal.Series) {
+	view := e.head.series.View()
+	for i := range view.Len() {
 		streams++
-		inRange, searched := e.streamInRangeLookupsLocked(id, start, end)
+		inRange, searched := e.streamInRangeLookupsLocked(view.ID(i), start, end)
 		lookups += searched
 		if !inRange {
-			return
+			continue
 		}
 		matched++
+		s := view.At(i, nil)
 
 		for i := range s.Resource.Attributes {
 			add(s.Resource.Attributes[i].Key, KeyScopeResource)
@@ -93,7 +98,7 @@ func (e *Engine) KeysContext(ctx context.Context, start, end int64) []KeyInfo {
 		if len(s.Scope.Version) > 0 {
 			add(labelScopeVersion, KeyScopeScope)
 		}
-	})
+	}
 	streamsSpan.SetAttributes(attribute.Int("storage.streams", streams), attribute.Int("storage.streams_matched", matched),
 		attribute.Int("storage.part_lookups", lookups))
 	streamsSpan.End()

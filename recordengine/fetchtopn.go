@@ -19,7 +19,7 @@ func (p *fetchPlan) seedLimitedHead() error {
 }
 
 func (p *fetchPlan) offerHeadTimes(src *recordCols) error {
-	if src == nil {
+	if src == nil || src.len() == 0 || src.tsMax < p.start || src.tsMin > p.end {
 		return nil
 	}
 	// Head timestamps can arrive out of order.
