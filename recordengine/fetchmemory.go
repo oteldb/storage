@@ -6,21 +6,28 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/go-faster/errors"
+
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/readbudget"
 )
 
 type fetchMemory struct {
 	budget *readbudget.Budget
+	shared *readbudget.Budget
 	held   int64
 	once   sync.Once
 }
 
-func newFetchMemory(ctx context.Context) *fetchMemory {
-	if b := readbudget.From(ctx); b != nil {
-		return &fetchMemory{budget: b}
+func newFetchMemory(ctx context.Context, shared *readbudget.Budget) *fetchMemory {
+	budget := readbudget.From(ctx)
+	if budget == shared {
+		shared = nil
 	}
-	return nil
+	if budget == nil && shared == nil {
+		return nil
+	}
+	return &fetchMemory{budget: budget, shared: shared}
 }
 
 func (m *fetchMemory) reserve(n int64) error {
@@ -30,6 +37,10 @@ func (m *fetchMemory) reserve(n int64) error {
 	if err := m.budget.Reserve(n); err != nil {
 		return err
 	}
+	if err := m.shared.Reserve(n); err != nil {
+		m.budget.Release(n)
+		return errors.Wrap(err, "shared record read memory")
+	}
 	m.held += n
 	return nil
 }
@@ -38,6 +49,7 @@ func (m *fetchMemory) release(n int64) {
 	if m == nil || n <= 0 {
 		return
 	}
+	m.shared.Release(n)
 	m.budget.Release(n)
 	m.held -= n
 }
@@ -103,9 +115,6 @@ func (p *fetchPlan) seedBudgetedHead() error {
 			return err
 		}
 		p.accs[id] = acc
-		if p.headRows != nil {
-			p.headRows[id] = acc.len()
-		}
 		if series, ok := p.e.head.series.Get(id); ok {
 			p.series[id] = series
 		}
@@ -116,6 +125,9 @@ func (p *fetchPlan) seedBudgetedHead() error {
 func (p *fetchPlan) seedBudgeted(acc, src *recordCols) error {
 	if src == nil {
 		return nil
+	}
+	if len(p.conds) != 0 {
+		return p.seedFilteredHead(acc, src)
 	}
 	rows := 0
 	cells := make([]int64, len(p.sel.bytes))
@@ -134,6 +146,44 @@ func (p *fetchPlan) seedBudgeted(acc, src *recordCols) error {
 		return err
 	}
 	return appendColsWindow(src, acc, p.start, p.end)
+}
+
+// seedFilteredHead tests predicates under the head snapshot lock before copying payloads.
+func (p *fetchPlan) seedFilteredHead(acc, src *recordCols) error {
+	var matched [128]int
+	hits := matched[:0]
+	cells := make([]int64, len(p.sel.bytes))
+	appendHits := func() error {
+		if err := p.prepareRows(acc, len(hits), cells); err != nil {
+			return err
+		}
+		for _, i := range hits {
+			acc.appendRow(src, i)
+		}
+		hits = hits[:0]
+		clear(cells)
+		return nil
+	}
+	for i, ts := range src.ts {
+		if ts < p.start || ts > p.end || !src.rowMatches(i, p.conds) {
+			continue
+		}
+		for k, selected := range p.sel.bytes {
+			if selected {
+				cells[k] = fetchAdd(cells[k], int64(len(src.bytes[k].at(i))))
+			}
+		}
+		hits = append(hits, i)
+		if len(hits) == len(matched) {
+			if err := appendHits(); err != nil {
+				return err
+			}
+		}
+	}
+	if len(hits) != 0 {
+		return appendHits()
+	}
+	return nil
 }
 
 func (p *fetchPlan) prepareRows(acc *recordCols, rows int, cells []int64) error {

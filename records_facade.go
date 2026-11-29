@@ -90,6 +90,7 @@ func (s *Storage) recordEngineCached(
 		MaxPartBytes:      partSizeOrDefault(limits.MaxPartSize),
 		MergeCeilingBytes: limits.MaxMergePartSize,
 		MergeMemoryBytes:  s.mergeMemoryBytes(),
+		ReadAdmission:     s.recordReadAdmission,
 		FlushAdmission:    s.flushAdmission(),
 		MergeConcurrency:  s.mergeConcurrency,
 		MergeAdmission:    s.admitMerge,

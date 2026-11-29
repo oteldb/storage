@@ -284,7 +284,7 @@ func TestEncodeBytesBlobMatchesSlices(t *testing.T) {
 
 // TestDecodeBytesRawBlob verifies EncodeBytesRaw∘DecodeBytesRawBlob recovers the flat blob for a
 // uniform-width column, and that a mixed-width column (which EncodeBytesRaw falls back to flagFlat
-// for) is rejected with errNotFixedWidth rather than silently misread.
+// for) is rejected with ErrNotFixedWidth rather than silently misread.
 func TestDecodeBytesRawBlob(t *testing.T) {
 	t.Parallel()
 
@@ -321,7 +321,7 @@ func TestDecodeBytesRawBlob(t *testing.T) {
 		enc := EncodeBytesRaw(nil, vals)
 
 		_, _, _, err := DecodeBytesRawBlob(enc)
-		assert.ErrorIs(t, err, errNotFixedWidth)
+		assert.ErrorIs(t, err, ErrNotFixedWidth)
 	})
 }
 

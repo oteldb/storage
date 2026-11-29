@@ -25,6 +25,7 @@ import (
 	"github.com/oteldb/storage/internal/retention"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/query/profile"
+	"github.com/oteldb/storage/readbudget"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/wal"
 )
@@ -84,6 +85,8 @@ type Config struct {
 	MergeCeilingBytes int64
 	// MergeMemoryBytes bounds resident merge state. Zero derives a process share; negative is unbounded.
 	MergeMemoryBytes int64
+	// ReadAdmission caps reads across engines sharing this budget. A nil budget adds no shared cap.
+	ReadAdmission *readbudget.Budget
 	// MergeConcurrency reports how many merges may run concurrently in this process — the caller's
 	// fan-out, which *caps* how many the memory budget admits rather than dividing it. nil or ≤ 1 ⇒
 	// no cap beyond one.
@@ -695,7 +698,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 	for _, id := range ids {
 		acc := plan.accs[id]
 
-		if r.AllConditions && len(r.Conditions) > 0 {
+		if plan.headRows != nil {
 			// Only the head/flushing-seeded prefix needs filtering: the part rows appended after it
 			// were matched during the scan itself (fetchlazy.go).
 			acc.filterPrefix(r.Conditions, plan.headRows[id])
@@ -1229,7 +1232,7 @@ func (e *Engine) getRecordCols(n int, sel colSel) *recordCols {
 }
 
 func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.Request) (*fetchPlan, error) {
-	memory := newFetchMemory(ctx)
+	memory := newFetchMemory(ctx, e.cfg.ReadAdmission)
 	p := &fetchPlan{memory: memory, releaseBudget: memory.done}
 	if err := memory.reserve(fetchPlanBytes(e.cfg.Schema, len(ids), len(e.parts)+len(e.foreignParts), len(r.Conditions))); err != nil {
 		return p, err
@@ -1252,7 +1255,9 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		r.Conditions = fetch.NormalizeConditions(r.Conditions)
 		p.conds = r.Conditions
 		p.condSel = conditionSel(e.cfg.Schema, r.Conditions)
-		p.headRows = make(map[signal.SeriesID]int, len(ids))
+		if memory == nil {
+			p.headRows = make(map[signal.SeriesID]int, len(ids))
+		}
 		p.memoScratch = make([][]uint8, len(r.Conditions))
 	}
 

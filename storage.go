@@ -86,6 +86,9 @@ type Storage struct {
 	// process memory budget. 0 ⇒ no limiter is installed at all.
 	maxQueryBytes int64
 
+	// recordReadAdmission is shared by record engines across signals and tenants.
+	recordReadAdmission *readbudget.Budget
+
 	// mergePool is the process-wide merge-memory admission budget ([Options.MergeMemoryBytes]),
 	// shared by every engine of every signal: they run in one process against one memory limit, and
 	// the maintenance loop fans them out together. Without it each engine's per-merge share is
@@ -168,6 +171,11 @@ func Open(ctx context.Context, o Options, opts ...Option) (*Storage, error) {
 	}
 
 	s.maxQueryBytes = readbudget.ProcessShare(o.MaxQueryBytes)
+	recordReadBytes := o.MaxRecordReadBytes
+	if recordReadBytes == 0 && s.maxQueryBytes > 0 {
+		recordReadBytes = 2 * readbudget.ProcessShare(0)
+	}
+	s.recordReadAdmission = readbudget.New(recordReadBytes)
 	// An opted-out budget (MergeMemoryBytes < 0) is unbounded, and an unbounded pool is not the same
 	// thing as a very large one: each merge would ask for the whole of it and they would run one at a
 	// time. Install no pool instead.

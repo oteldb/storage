@@ -182,13 +182,13 @@ borrowed from a frame are copied before the decoder advances. Unsized and unfram
 decode. Unbudgeted reads and dense results retain the existing decode path.
 
 The plan charges its owned/adopted part references and per-stream metadata before allocating them.
-Head and flushing rows are snapshotted under the read lock, with only in-window selected cells
-charged before copying. Part reads run off lock. `fetchDecodeBytes` charges full timestamp/int arrays,
+Head and flushing rows are filtered under the read lock. Only matching in-window selected cells are
+charged and copied. Part reads run off lock. `fetchDecodeBytes` charges full timestamp/int arrays,
 dictionary IDs and entry tables, whole encoded objects, directories and decoder workspace from
 `ColumnInputSize`; a legacy column without sizing falls back to its whole-part bound. Granule
 pruning reduces work but does not pretend the row-aligned decode arrays are packed selections.
 
-Match indices are sized to the candidate rows within the window. Output grows only for actual
+The generic predicate path sizes match indices to the candidate rows within the window. Output grows only for actual
 surviving projected/condition cells, charged before append: three copies of vector/blob data bound
 append replacement and stable-sort permutation; byte views and filter/top-N indices are separate
 terms. The watermark heap grows with observed rows, never with an arbitrary requested limit.
@@ -773,15 +773,12 @@ than it saves, since a condition short-circuited by an earlier, more selective o
 at all, so a memo must cost nothing until its first use. Reordering is sound because conditions are an
 AND of pure predicates; `Match` stays an opaque callback.
 
-**Equality fast path.** An exact-match condition against a `CodecBytesRaw` column no other condition
-targets skips the dict decode: the flat blob is decoded once and scanned with
-`internal/simd.EqualFixed16` into a per-row match bitmap, which also serves phase 2's gather. A set
-membership (`Condition.AnyEqual`) takes the same blob without the kernel, `evalRawSet` testing each
-row's cell out of it under no width constraint. The path needs an **unframed** column: a flush frames
-every byte column, and `ColumnReader.BytesRaw` refuses a framed one, so on parts this writer produces
-the column falls back to the dictionary path. This
-relies on `Condition.Equal` being byte-identical to `Match` for that column — a future caller using
-`Equal` as an approximate prune hint would break it, since the fast path never rechecks.
+**Equality fast path.** A budgeted fetch with one exact 16-byte condition on a sized, framed raw
+column walks one granule at a time. It compares the fixed-width bytes directly, with a local decode
+for variable-width granules, and records only matching row offsets. Timestamps and payload are
+projected from the hit granules, and every equality hit still passes the caller's predicate. Other
+layouts use the existing two-phase scan. The older unframed equality and set-membership paths can
+scan a contiguous raw blob without dictionary decode.
 
 ## Part sidecars
 

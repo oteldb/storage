@@ -432,6 +432,12 @@ reservation, current holding and limit; a zero holding does not imply contention
 returns between parts and result reservations return on iterator Close. Raising the limit changes
 the query guard for every record read, not just a metadata endpoint.
 
+**Shared record query limit.** `Options.MaxRecordReadBytes` caps simultaneous record-engine
+reservations across tenants and signals on one Storage instance. The default is half the detected
+memory limit, or 512 MiB when detection finds no limit. A negative value disables the shared cap.
+An error labeled `shared record read memory` means that the process-level allowance was full.
+The per-query cap still applies independently.
+
 **Decode-budget forced admissions.** `Options.DecodeMemoryBytes` caps in-flight decoded bytes; a
 query reserves its estimate before reading parts and blocks while it does not fit. That wait is
 bounded on purpose: it ends on the query's context, and a waiter that is the queue head for
