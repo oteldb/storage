@@ -170,7 +170,10 @@ func (p *fetchPlan) remainingProjection() colSel {
 
 func (p *fetchPlan) gatherProjectedHits(lz *lazyCols) error {
 	for _, run := range p.hitRuns {
-		acc := p.accs[run.id]
+		acc, err := p.accumulator(run.id)
+		if err != nil {
+			return err
+		}
 		indices := p.hits[run.lo:run.hi]
 		cells := p.hitCellBytes(lz, indices)
 		if err := p.prepareRows(acc, len(indices), cells); err != nil {

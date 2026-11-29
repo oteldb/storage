@@ -100,7 +100,13 @@ func TestStreamSelectionReusedAcrossParts(t *testing.T) {
 								want = append(want, ts)
 							}
 						}
-						got := slices.Clone(plan.accs[id].ts)
+						var got []int64
+						if acc := plan.accs[id]; acc != nil {
+							got = slices.Clone(acc.ts)
+						}
+						if budgeted && len(want) == 0 {
+							assert.NotContains(t, plan.accs, id)
+						}
 						slices.Sort(got)
 						assert.True(t, slices.Equal(want, got), "stream %v: want %v, got %v", id, want, got)
 					}

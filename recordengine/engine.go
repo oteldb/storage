@@ -18,6 +18,7 @@ import (
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/diskguard"
 	"github.com/oteldb/storage/internal/engineguard"
 	"github.com/oteldb/storage/internal/obs"
@@ -692,11 +693,14 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 
 	// Pass 1: filter and ts-sort each matched stream's accumulator, collecting the non-empty
 	// survivors and the running total row count (for the limit pushdown).
-	survivors := make([]matchedStream, 0, len(ids))
+	survivors := make([]matchedStream, 0, len(plan.accs))
 	total := 0
 
-	for _, id := range ids {
+	for i, id := range ids {
 		acc := plan.accs[id]
+		if acc == nil {
+			continue
+		}
 
 		if plan.headRows != nil {
 			// Only the head/flushing-seeded prefix needs filtering: the part rows appended after it
@@ -709,7 +713,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 		}
 
 		acc.sortByTs()
-		survivors = append(survivors, matchedStream{id: id, acc: acc})
+		survivors = append(survivors, matchedStream{id: id, acc: acc, identityRef: plan.identityRefs[i]})
 		total += acc.len()
 	}
 
@@ -730,7 +734,11 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 			continue
 		}
 
-		b := sv.acc.toBatch(sv.id, plan.series[sv.id], r.Projection)
+		var identity signal.Series
+		if sv.identityRef >= 0 {
+			identity = plan.identities.At(sv.identityRef, nil)
+		}
+		b := sv.acc.toBatch(sv.id, identity, r.Projection)
 
 		if r.SecondPass != nil && !r.SecondPass(b) {
 			continue
@@ -754,8 +762,9 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 
 // matchedStream pairs a matched stream's id with its accumulated, ts-sorted records during a fetch.
 type matchedStream struct {
-	id  signal.SeriesID
-	acc *recordCols
+	id          signal.SeriesID
+	acc         *recordCols
+	identityRef int
 }
 
 // limitScratch pools the []int64 scratch limitTrim uses to find the boundary timestamp, so the
@@ -1154,13 +1163,15 @@ type fetchPlan struct {
 	// on an unbudgeted read, so no caller needs a nil check on an error path.
 	releaseBudget func()
 
-	e          *Engine
-	sel        colSel
-	ids        []signal.SeriesID
-	accs       map[signal.SeriesID]*recordCols
-	series     map[signal.SeriesID]signal.Series
-	liveParts  []*part
-	start, end int64
+	e            *Engine
+	sel          colSel
+	ids          []signal.SeriesID
+	accs         map[signal.SeriesID]*recordCols
+	identities   series.View
+	identityRefs []int
+	seedCells    []int64
+	liveParts    []*part
+	start, end   int64
 
 	// Per-prune-reason counts from the [planFetch] part scan (EXPLAIN ANALYZE / pprof
 	// instrumentation): how many of e.parts were dropped by the time window, dropped by the
@@ -1236,19 +1247,28 @@ func (e *Engine) getRecordCols(n int, sel colSel) *recordCols {
 func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.Request) (*fetchPlan, error) {
 	memory := newFetchMemory(ctx, e.cfg.ReadAdmission)
 	p := &fetchPlan{memory: memory, releaseBudget: memory.done}
-	if err := memory.reserve(fetchPlanBytes(e.cfg.Schema, len(ids), len(e.parts)+len(e.foreignParts), len(r.Conditions))); err != nil {
+	if err := memory.reserve(fetchPlanBytes(len(ids), len(e.parts)+len(e.foreignParts), len(r.Conditions))); err != nil {
 		return p, err
 	}
 	*p = fetchPlan{
 		memory: memory, releaseBudget: memory.done,
 
-		e:      e,
-		sel:    selectColumns(e.cfg.Schema, r),
-		ids:    ids,
-		accs:   make(map[signal.SeriesID]*recordCols, len(ids)),
-		series: make(map[signal.SeriesID]signal.Series, len(ids)),
-		start:  r.Start,
-		end:    r.End,
+		e:            e,
+		sel:          selectColumns(e.cfg.Schema, r),
+		ids:          ids,
+		accs:         make(map[signal.SeriesID]*recordCols),
+		identities:   e.head.series.View(),
+		identityRefs: make([]int, len(ids)),
+		start:        r.Start,
+		end:          r.End,
+	}
+
+	for i, id := range ids {
+		ref, ok := e.head.series.Ref(id)
+		p.identityRefs[i] = -1
+		if ok {
+			p.identityRefs[i] = int(ref)
+		}
 	}
 
 	if r.AllConditions && len(r.Conditions) > 0 {
@@ -1265,6 +1285,9 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	// defer to the filter pass — so it applies only to unfiltered requests (see limitscan.go).
 	if len(p.conds) == 0 {
 		p.limit, p.reverse = r.Limit, r.Reverse
+	}
+	if p.limit > 0 || p.memory != nil {
+		p.seedCells = make([]int64, len(p.sel.bytes))
 	}
 
 	// Sorting once lets each part's planning join establish liveness.
@@ -1319,9 +1342,6 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 			p.headRows[id] = acc.len() // everything seeded so far; the part scan appends past it
 		}
 
-		if s, ok := e.head.series.Get(id); ok {
-			p.series[id] = s
-		}
 	}
 
 	return p, nil
