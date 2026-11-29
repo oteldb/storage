@@ -1341,7 +1341,6 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		if p.headRows != nil {
 			p.headRows[id] = acc.len() // everything seeded so far; the part scan appends past it
 		}
-
 	}
 
 	return p, nil
