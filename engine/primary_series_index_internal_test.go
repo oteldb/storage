@@ -11,8 +11,70 @@ import (
 	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/index/series"
+	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
+	"github.com/oteldb/storage/wal"
 )
+
+func TestPrimarySeriesIndexFreshFlushReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		separate bool
+	}{
+		{name: "part-local"},
+		{name: "shared", separate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			be, err := file.New(t.TempDir())
+			require.NoError(t, err)
+			dir := t.TempDir()
+			w, err := wal.Create(dir, 0)
+			require.NoError(t, err)
+			cfg := Config{Backend: be, Prefix: "flush-index", DiskSeries: true,
+				SeparateSeries: tc.separate, MetricSeriesChunks: true, MaxPartBytes: 2 * partRowBytes}
+			cfgWithWAL := cfg
+			cfgWithWAL.WAL = w
+			writer := New(cfgWithWAL)
+			t.Cleanup(func() {
+				closePartReaders(writer.parts)
+				require.NoError(t, writer.CloseWAL())
+			})
+			s := benchSeries(1)
+			for _, ts := range []int64{30, 10, 20} {
+				ok, err := writer.Append(s, ts, float64(ts))
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			require.NoError(t, writer.Flush(ctx))
+			require.Len(t, writer.parts, 2)
+			for _, p := range writer.parts {
+				require.Equal(t, tc.separate, p.reader.Manifest().RequiresSeriesIndex())
+				_, hasColumn := p.reader.ColumnDescByName(colSeries)
+				require.Equal(t, !tc.separate, hasColumn)
+			}
+			ok, err := writer.Append(s, 40, 40)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, writer.CloseWAL())
+
+			reader := New(cfg)
+			t.Cleanup(func() { closePartReaders(reader.parts) })
+			require.NoError(t, reader.LoadParts(ctx))
+			require.NoError(t, reader.Replay(ctx, dir))
+			it, err := reader.Fetch(ctx, fetch.Request{Start: 0, End: 50})
+			require.NoError(t, err)
+			batches, err := fetch.Drain(ctx, it)
+			require.NoError(t, err)
+			require.Len(t, batches, 1)
+			require.Equal(t, s.Hash(), batches[0].ID)
+			require.Equal(t, []int64{10, 20, 30, 40}, batches[0].Timestamps)
+			require.Equal(t, []float64{10, 20, 30, 40}, batches[0].Values)
+		})
+	}
+}
 
 func TestPrimarySeriesIndexBindsRows(t *testing.T) {
 	t.Parallel()
@@ -81,7 +143,7 @@ func testPrimarySeriesIndexLoadFailure(t *testing.T, failure string) {
 		require.NoError(t, writer.Flush(ctx))
 	}
 	for _, p := range writer.parts {
-		require.False(t, p.reader.Manifest().RequiresSeriesIndex())
+		require.True(t, p.reader.Manifest().RequiresSeriesIndex())
 	}
 	ok, err := writer.MergeSamplesStep(ctx, MergeOptions{Force: true})
 	require.NoError(t, err)

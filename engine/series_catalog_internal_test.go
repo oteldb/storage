@@ -200,7 +200,7 @@ func TestSeriesCatalogClosePreservesActiveFetch(t *testing.T) {
 
 func TestSeriesCatalogSharedReferenceAlwaysFences(t *testing.T) {
 	t.Parallel()
-	for _, damage := range []string{"marker", "descriptor"} {
+	for _, damage := range []string{"marker", "invalid-marker", "descriptor"} {
 		t.Run(damage, func(t *testing.T) {
 			t.Parallel()
 			be := backend.Memory()
@@ -212,9 +212,12 @@ func TestSeriesCatalogSharedReferenceAlwaysFences(t *testing.T) {
 			ix, version, err := bucketindex.LoadVersioned(t.Context(), be, writer.indexKey())
 			require.NoError(t, err)
 			require.Len(t, ix.Entries, 1)
-			if damage == "marker" {
+			switch damage {
+			case "marker":
 				require.NoError(t, be.Delete(t.Context(), seriesReferenceKey(ix.Entries[0].Prefix)))
-			} else {
+			case "invalid-marker":
+				require.NoError(t, be.Write(t.Context(), seriesReferenceKey(ix.Entries[0].Prefix), []byte("invalid")))
+			case "descriptor":
 				ix.SeriesRoots = []bucketindex.SeriesRoot{catalogRoot(t, be, "series-catalog/s-wrong", 2)}
 				_, err = ix.Save(t.Context(), be, writer.indexKey(), version)
 				require.NoError(t, err)
