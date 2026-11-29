@@ -18,6 +18,7 @@ type Cursor struct {
 	ctx    context.Context //nolint:containedctx // Operation-local cursor owns the ranged-read lifetime.
 	first  int
 	data   []byte
+	page   ordinalPage
 }
 
 // Cursor creates an operation-local reader with at most 32 KiB of scratch.
@@ -46,6 +47,10 @@ func (c *Cursor) AtSeries(index int, id signal.SeriesID) (Entry, error) {
 	if index < 0 || index >= c.reader.count {
 		return Entry{}, errors.Wrap(ErrCorrupt, "watermark ordinal out of range")
 	}
+	if c.reader.paged {
+		covered, err := c.atPacked(index)
+		return Entry{ID: id, Max: covered}, err
+	}
 	width := entryWidth
 	if c.reader.ordinal {
 		width = 8
@@ -73,4 +78,37 @@ func (c *Cursor) AtSeries(index int, id signal.SeriesID) (Entry, error) {
 		ID:  signal.SeriesID{Hi: binary.BigEndian.Uint64(raw), Lo: binary.BigEndian.Uint64(raw[8:])},
 		Max: int64(binary.BigEndian.Uint64(raw[16:])),
 	}, nil
+}
+
+func (c *Cursor) atPacked(index int) (int64, error) {
+	block := index / ordinalPageRows
+	first := block * ordinalPageRows
+	if c.first != first {
+		if err := c.loadPacked(block); err != nil {
+			return 0, err
+		}
+	}
+	off := (index - c.first) * c.page.width
+	return unpackOrdinalValue(c.data[off:off+c.page.width], c.page.base), nil
+}
+
+func (c *Cursor) loadPacked(block int) error {
+	c.first = -1
+	p, err := c.reader.packedPage(c.ctx, block)
+	if err != nil {
+		return err
+	}
+	c.data = c.data[:0]
+	n := ordinalRowsInPage(c.reader.count, block) * p.width
+	if n != 0 {
+		c.data, err = backend.ReadAtAppend(c.ctx, c.reader.be, c.data, c.reader.key, 4+int64(p.offset), int64(n))
+		if err != nil {
+			return err
+		}
+		if len(c.data) != n {
+			return errors.Wrap(ErrCorrupt, "short ordinal page")
+		}
+	}
+	c.first, c.page = block*ordinalPageRows, p
+	return nil
 }

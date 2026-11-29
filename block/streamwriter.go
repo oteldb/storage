@@ -44,6 +44,9 @@ type StreamWriter struct {
 	omitConstVal float64
 }
 
+// RequirePagedCoverage marks an indexed metric part whose coverage uses the paged format.
+func (w *StreamWriter) RequirePagedCoverage() { w.pagedCoverage = true }
+
 // NewStreamWriter returns a [StreamWriter] with the given options applied. It takes the same
 // options as [NewPartWriter] and lays a part out identically.
 func NewStreamWriter(opts ...PartOption) *StreamWriter {

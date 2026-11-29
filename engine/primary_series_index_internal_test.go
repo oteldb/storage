@@ -167,7 +167,7 @@ func testPrimarySeriesIndexLoadFailure(t *testing.T, failure string) {
 	var expected error
 	switch failure {
 	case "newer-version":
-		m.Version++
+		m.Version = ^uint32(0)
 		require.NoError(t, be.Write(ctx, merged.prefix+"/manifest", m.Encode(nil)))
 		expected = block.ErrUnsupportedVersion
 	case "temporary-index-read":

@@ -17,11 +17,13 @@ var ErrUnbounded = errors.New("watermark: bounded reads unavailable")
 
 // Reader retains validated framing, without retaining per-series entries.
 type Reader struct {
-	ordinal bool
-	be      backend.Backend
-	key     string
-	offset  int64
-	count   int
+	ordinal   bool
+	paged     bool
+	directory []byte
+	be        backend.Backend
+	key       string
+	offset    int64
+	count     int
 }
 
 // OpenReader validates the checksum and sorted IDs with at most 32 KiB of scratch.
@@ -46,8 +48,13 @@ func openReader(ctx context.Context, b backend.Backend, key string, count int, b
 	if err != nil {
 		return nil, err
 	}
-	if binding != nil && len(header) >= 4 && binary.BigEndian.Uint32(header) == OrdinalMagic {
-		return openOrdinal(ctx, b, key, count, size, *binding, header[:4])
+	if binding != nil && len(header) >= 4 {
+		switch binary.BigEndian.Uint32(header) {
+		case OrdinalMagic:
+			return openOrdinal(ctx, b, key, count, size, *binding, header[:4])
+		case PagedOrdinalMagic:
+			return openPagedOrdinal(ctx, b, key, count, size, *binding, header[:4])
+		}
 	}
 	if len(header) < 9 || binary.BigEndian.Uint32(header) != magic {
 		return nil, errors.Wrap(ErrCorrupt, "header")

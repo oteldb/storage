@@ -1,0 +1,141 @@
+package watermark
+
+import (
+	"context"
+	"encoding/binary"
+	"hash/crc32"
+	"math"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/backend/file"
+	"github.com/oteldb/storage/signal"
+)
+
+func writeOrdinalTest(tb testing.TB, ctx context.Context, b backend.Backend, values []int64, paged bool) []byte {
+	tb.Helper()
+	w, err := OpenOrdinalWriter(ctx, b, "smax", paged)
+	require.NoError(tb, err)
+	defer w.Abort()
+	for _, v := range values {
+		require.NoError(tb, w.Append(ctx, v))
+	}
+	require.NoError(tb, w.Commit(ctx, [32]byte{1}, len(values)))
+	raw, err := b.Read(ctx, "smax")
+	require.NoError(tb, err)
+	return raw
+}
+
+func TestPackedOrdinalRoundTrip(t *testing.T) {
+	t.Parallel()
+	values := make([]int64, ordinalPageRows*3+3)
+	for i := range values {
+		switch i / ordinalPageRows {
+		case 0:
+			values[i] = -10
+		case 1:
+			values[i] = int64(i) - 4_000_000
+		case 2:
+			values[i] = math.MinInt64
+			if i%2 != 0 {
+				values[i] = math.MaxInt64
+			}
+		default:
+			values[i] = 7
+		}
+	}
+	binding := [32]byte{1}
+	for _, tc := range []struct {
+		name  string
+		paged bool
+	}{{"legacy", false}, {"paged", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			be, err := file.New(t.TempDir())
+			require.NoError(t, err)
+			raw := writeOrdinalTest(t, t.Context(), be, values, tc.paged)
+			if tc.paged {
+				require.Less(t, len(raw), len(values)*8)
+			}
+			r, err := OpenBoundReader(t.Context(), be, "smax", len(values), binding)
+			require.NoError(t, err)
+			require.True(t, r.Ordinal())
+			cursor := r.Cursor(t.Context())
+			for _, i := range []int{0, 513, 1025, len(values) - 1, 511, 512, 1024, 0} {
+				got, ok, err := r.LookupSeries(t.Context(), signal.SeriesID{}, i)
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.Equal(t, values[i], got)
+				entry, err := cursor.AtSeries(i, signal.SeriesID{Lo: 4})
+				require.NoError(t, err)
+				require.Equal(t, Entry{ID: signal.SeriesID{Lo: 4}, Max: values[i]}, entry)
+			}
+			var decoded []int64
+			require.NoError(t, VisitOrdinal(raw, binding, len(values), func(v int64) bool {
+				decoded = append(decoded, v)
+				return true
+			}))
+			require.Equal(t, values, decoded)
+			_, err = OpenBoundReader(t.Context(), be, "smax", len(values), [32]byte{2})
+			require.ErrorIs(t, err, ErrCorrupt)
+			if tc.paged {
+				// Corrupt the page width while retaining a valid object checksum.
+				raw[len(raw)-45] = 9
+				binary.BigEndian.PutUint32(raw[len(raw)-4:], crc32.Checksum(raw[:len(raw)-4], crcTable))
+				require.NoError(t, be.Write(t.Context(), "smax", raw))
+				_, err = OpenBoundReader(t.Context(), be, "smax", len(values), binding)
+				require.ErrorIs(t, err, ErrCorrupt)
+			}
+		})
+	}
+}
+
+func TestPackedOrdinalDirectoryCanStayOnDisk(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	be, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	w, err := OpenOrdinalWriter(ctx, be, "smax", true)
+	require.NoError(t, err)
+	defer w.Abort()
+	const rows = (maxOrdinalDirectoryCache/ordinalPageEntry)*ordinalPageRows + 2
+	for i := range rows {
+		v := int64(i / ordinalPageRows)
+		if i == rows-1 {
+			v++
+		}
+		require.NoError(t, w.Append(ctx, v))
+	}
+	binding := [32]byte{1}
+	require.NoError(t, w.Commit(ctx, binding, rows))
+	r, err := OpenBoundReader(ctx, be, "smax", rows, binding)
+	require.NoError(t, err)
+	require.Nil(t, r.directory)
+	cursor := r.Cursor(ctx)
+	for _, i := range []int{rows - 1, 0, ordinalPageRows + 3} {
+		entry, err := cursor.AtSeries(i, signal.SeriesID{})
+		require.NoError(t, err)
+		want := int64(i / ordinalPageRows)
+		if i == rows-1 {
+			want++
+		}
+		require.Equal(t, want, entry.Max)
+	}
+}
+
+func FuzzVisitOrdinal(f *testing.F) {
+	raw := writeOrdinalTest(f, context.Background(), backend.Memory(), []int64{5, 5, 45, math.MinInt64}, true)
+	f.Add(raw, 4)
+	f.Fuzz(func(t *testing.T, data []byte, count int) {
+		if count < 0 || count > 4096 || len(data) > 64<<10 {
+			return
+		}
+		seen := 0
+		err := VisitOrdinal(data, [32]byte{1}, count, func(int64) bool { seen++; return true })
+		if err == nil {
+			require.Equal(t, count, seen)
+		}
+	})
+}

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/binary"
 	"slices"
 	"sort"
 	"sync"
@@ -713,7 +712,7 @@ func (p *part) sidecarWatermarks(ctx context.Context) ([]watermark.Entry, bool) 
 		return nil, false
 	}
 
-	if len(data) >= 4 && binary.BigEndian.Uint32(data) == watermark.OrdinalMagic {
+	if watermark.IsOrdinal(data) {
 		return p.decodeOrdinalWatermarks(ctx, data)
 	}
 	ents, err := watermark.Decode(data)

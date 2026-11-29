@@ -55,13 +55,26 @@ func TestSpilledSeriesSidecarsPreserveStatsAndCoverage(t *testing.T) {
 
 func TestOrdinalSeriesSidecarsSkipSpool(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		paged bool
+	}{{"raw", false}, {"paged", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testOrdinalSeriesSidecarsSkipSpool(t, tc.paged)
+		})
+	}
+}
+
+func testOrdinalSeriesSidecarsSkipSpool(t *testing.T, paged bool) {
+	t.Helper()
 	files, err := backendfile.New(t.TempDir())
 	require.NoError(t, err)
 	e, _ := newFaultWALEngine(t, 0)
 	e.cfg.Backend, e.cfg.SeparateSeries = files, true
 	e.cfg.DiskSeries, e.cfg.MetricSeriesChunks = true, true
 	e.cfg.AsyncPressureFlush, e.cfg.PressureGenerations, e.cfg.HeadRotationBytes = true, 2, 256<<20
-	p, err := newPartStreamWriterAt(t.Context(), e, "ordinal", compressProfile{}, 0, false, true, nil)
+	p, err := newPartStreamWriterMode(t.Context(), e, "ordinal", compressProfile{}, 0, false, true, nil, paged)
 	require.NoError(t, err)
 	defer p.abort()
 	const count = seriesMetadataMemoryLimit + 2
@@ -76,12 +89,22 @@ func TestOrdinalSeriesSidecarsSkipSpool(t *testing.T) {
 	require.Len(t, p.stats, 1)
 	require.NoError(t, block.WriteStreamPartWithScratch(t.Context(), files, p.prefix, p.w, nil))
 	require.NoError(t, p.writeSeriesSidecars(t.Context()))
+	if paged {
+		require.NoError(t, p.writeSeriesReference(t.Context()))
+		raw, err := files.Read(t.Context(), watermark.Key(p.prefix))
+		require.NoError(t, err)
+		require.Less(t, len(raw), 4+count*8+sidecar.OrdinalFooterBytes)
+	}
 	keys, err := files.List(t.Context(), p.prefix+"/")
 	require.NoError(t, err)
 	require.NotContains(t, keys, p.prefix+"/.series-meta")
 	part, err := openPart(t.Context(), files, p.prefix, e.cfg.Obs.Corruption)
 	require.NoError(t, err)
 	t.Cleanup(part.closeReaders)
+	require.Equal(t, paged, part.reader.Manifest().RequiresSeriesIndex())
+	if paged {
+		require.Equal(t, uint32(5), part.reader.Manifest().Version)
+	}
 	r, err := part.openPartWatermarks(t.Context())
 	require.NoError(t, err)
 	require.True(t, r.Ordinal())

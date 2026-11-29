@@ -20,7 +20,7 @@ import (
 const statsOrdinalMagic = 0x5354414f // STAO.
 
 type ordinalMetadata struct {
-	covered *sidecar.OrdinalWriter
+	covered *watermark.OrdinalWriter
 	stats   *sidecar.OrdinalWriter
 }
 
@@ -46,13 +46,13 @@ func (p *partStreamWriter) appendOrdinalMetadata() error {
 	ctx, b, m := p.metaCtx, p.e.cfg.Backend, p.ordinal
 	var err error
 	if m.covered == nil {
-		m.covered, err = sidecar.OpenOrdinalWriter(ctx, b, watermark.Key(p.prefix), watermark.OrdinalMagic)
+		m.covered, err = watermark.OpenOrdinalWriter(ctx, b, watermark.Key(p.prefix), p.indexOnly)
 		if err != nil {
 			return err
 		}
 	}
 	var raw [binary.MaxVarintLen64 + 24]byte
-	if err := m.covered.Append(ctx, binary.BigEndian.AppendUint64(raw[:0], uint64(p.covered[0]))); err != nil {
+	if err := m.covered.Append(ctx, p.covered[0]); err != nil {
 		return err
 	}
 	if p.withStats && !p.sampled {
@@ -149,20 +149,16 @@ func (p *part) openPartWatermarks(ctx context.Context) (*watermark.Reader, error
 
 func (p *part) decodeOrdinalWatermarks(ctx context.Context, raw []byte) ([]watermark.Entry, bool) {
 	n := p.index.seriesCount()
-	body, err := sidecar.OrdinalBody(raw, p.ordinalMetadataBinding(), n)
-	if err != nil || n != len(body)/8 || len(body)%8 != 0 {
-		return nil, false
-	}
 	out := make([]watermark.Entry, 0, n)
 	ids := p.diskRowIDs(p.reader.ReaderContext(ctx))
-	for ids.Next() {
-		if len(body) < 8 {
-			return nil, false
+	err := watermark.VisitOrdinal(raw, p.ordinalMetadataBinding(), n, func(covered int64) bool {
+		if !ids.Next() {
+			return false
 		}
-		out = append(out, watermark.Entry{ID: ids.At(), Max: int64(binary.BigEndian.Uint64(body))})
-		body = body[8:]
-	}
-	return out, ids.Err() == nil && len(body) == 0
+		out = append(out, watermark.Entry{ID: ids.At(), Max: covered})
+		return true
+	})
+	return out, err == nil && len(out) == n && !ids.Next() && ids.Err() == nil
 }
 
 // Bind both the manifest and the exact checked index that determines the row ordinals.
