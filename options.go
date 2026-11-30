@@ -227,6 +227,7 @@ type Options struct {
 	MetricAsyncPressureFlush bool
 	// MetricPressureGenerations permits two frozen generations; zero and one retain the default.
 	MetricPressureGenerations int
+	metricIngestionDefaults   bool
 	// MetricPackedWAL packs singleton references to confirmed descriptors in the local WAL.
 	// Requires a standalone separate-series engine with fixed pressure rotation and a WAL.
 	MetricPackedWAL bool
@@ -611,15 +612,14 @@ func (o *Options) validateMetricLayout() error {
 	if o.MetricPressureGenerations < 0 || o.MetricPressureGenerations > 2 {
 		return errOptionInvalid("MetricPressureGenerations must be zero, one or two")
 	}
-	if o.MetricPressureGenerations == 2 && !o.MetricAsyncPressureFlush {
+	if o.MetricPressureGenerations == 2 && !o.MetricAsyncPressureFlush && !o.metricIngestionDefaults {
 		return errOptionInvalid("MetricPressureGenerations=2 requires MetricAsyncPressureFlush")
 	}
 	if o.MetricPackedWAL && (o.Cluster != nil || o.MetricHeadRotationBytes <= 0 ||
 		!o.MetricAsyncPressureFlush || !o.walEnabled()) {
 		return errOptionInvalid("MetricPackedWAL requires standalone separate series, fixed pressure rotation and an enabled WAL")
 	}
-	if o.MetricAsyncPressureFlush && ((o.WALDir == "" && o.WALSync != WALNone) || o.Cluster != nil || o.ReadOnly ||
-		o.Backend == nil || o.Backend.IsEphemeral()) {
+	if o.MetricAsyncPressureFlush && !o.canOverlapMetricFlush() {
 		return errOptionInvalid("MetricAsyncPressureFlush requires standalone writable disk series with a WALDir or WALNone")
 	}
 	if o.MetricResidentHeadBytes < 0 {
@@ -630,11 +630,7 @@ func (o *Options) validateMetricLayout() error {
 		return errOptionInvalid("MetricHeadRotationBytes must not be negative")
 	}
 	if o.MetricHeadRotationBytes > 0 {
-		resident := o.MetricResidentHeadBytes
-		if resident == 0 {
-			resident = 128 << 20
-		}
-		if o.MetricPressureGenerations != 2 || o.MetricHeadRotationBytes > resident/2 {
+		if o.metricPressureGenerations() != 2 || o.MetricHeadRotationBytes > o.metricResidentHeadBytes()/2 {
 			return errOptionInvalid("MetricHeadRotationBytes requires two generations and at most half the resident limit")
 		}
 	}
@@ -713,6 +709,12 @@ func WithMetricFloatGroups() Option { return func(o *Options) { o.MetricFloatGro
 
 // WithMetricSeriesChunks enables bounded metric chunks with sparse-series packing at flush.
 func WithMetricSeriesChunks() Option { return func(o *Options) { o.MetricSeriesChunks = true } }
+
+// WithMetricIngestionDefaults enables chunks on durable stores and overlapping flushes on eligible
+// standalone disk engines. It defaults to two generations and enables packed WAL on shared-series catalogs with a WAL.
+func WithMetricIngestionDefaults() Option {
+	return func(o *Options) { o.metricIngestionDefaults = true }
+}
 
 // WithMetricAsyncPressureFlush enables bounded background pressure rotation for metric heads.
 func WithMetricAsyncPressureFlush() Option {

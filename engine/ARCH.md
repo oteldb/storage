@@ -4,6 +4,12 @@ One `Engine` per tenant (or metric shard) ties index, parts and WAL into an inge
 twin for logs/traces/profiles is [`../recordengine/ARCH.md`](../recordengine/ARCH.md), which shares
 the locking discipline below.
 
+Embedders can use `storage.WithMetricIngestionDefaults` to select metric chunks for durable
+backends and overlapping flushes for eligible standalone disk-index engines. Eligible engines
+default to two generations and rotate the active head at half its resident budget. Packed WAL needs
+a shared-series catalog, two generations, and a local WAL. Catalog layout selection preserves
+legacy per-part metadata during reopen.
+
 ## Locking discipline (shared with `recordengine`)
 
 `internal/engineguard` separates catalog ownership, writer ordering and reader-visible state.

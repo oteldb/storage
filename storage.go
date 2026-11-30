@@ -1337,7 +1337,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 
 	limits := s.tenant.Resolve(s.normalizeTenant(tenantOfShard(tid))).Limits
 
-	e := engine.New(engine.Config{
+	cfg := engine.Config{
 		OOOWindow:        s.opts.OOOWindow,
 		Backend:          be,
 		Prefix:           prefix,
@@ -1377,7 +1377,9 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		MinFreeInodes:     s.opts.MinFreeInodes,
 		OrphanGrace:       s.opts.OrphanGrace,
 		Repair:            s.metricRepairerFor(tid, prefix),
-	})
+	}
+	s.opts.applyMetricIngestionDefaults(&cfg)
+	e := engine.New(cfg)
 	s.tenants[tid] = e
 
 	return e, nil
