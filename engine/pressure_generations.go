@@ -405,7 +405,7 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 	if rememberPublished {
 		if err == nil && e.compactMetricMetadata {
 			refresh = newRetiredWatermarks(e.head.disk.cache, g.head, e.seriesTable.membershipLineage())
-			e.head.retiring = refresh
+			e.head.retiring.Store(refresh)
 		} else {
 			// Preserve the frozen watermark on an ambiguous catalog commit.
 			_ = e.mu.WithWriters(func() error {

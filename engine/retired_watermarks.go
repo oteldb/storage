@@ -33,7 +33,8 @@ func newRetiredWatermarks(cache *diskSeriesCache, frozen *head, lineage uint64) 
 }
 
 func (h *head) historicalState(id signal.SeriesID) (diskHeadEntry, bool) {
-	if r := h.retiring; r != nil && r.cache == h.disk.cache {
+	// Ordered ingest can read the overlay off the state lock while the refresh clears it.
+	if r := h.retiring.Load(); r != nil && r.cache == h.disk.cache {
 		if ref, ok := r.index.Ref(id); ok {
 			if ts, seen := r.slots.get(r.refs[ref]); seen {
 				return diskHeadEntry{newest: ts, descriptorLineage: r.lineage, exists: true}, true
@@ -56,7 +57,7 @@ func (e *Engine) refreshRetiredWatermarks(ctx context.Context, r *retiredWaterma
 	}
 	e.cfg.Obs.Flush.HeadPhase(ctx, "watermark_refresh", time.Since(start))
 	e.mu.LockState()
-	e.head.retiring = nil
+	e.head.retiring.Store(nil)
 	e.notifyPressureProgress()
 	close(r.done)
 	e.mu.UnlockState()
