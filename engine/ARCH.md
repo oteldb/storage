@@ -2144,7 +2144,9 @@ and weights are synthesized for the actual timestamp chunk span.
 
 A query reserves directory discovery, decoder state, selected samples and chunk pin/list overhead
 in one admission before opening directories. Timestamp-only counts use the timestamp stream bounds.
-Constant timestamp columns retain the whole-part fallback and its existing timestamp-tie behavior.
+Constant-timestamp parts with one row per series use numeric chunk offsets and synthesize timestamps
+for the selected chunks. Parts whose constant timestamps have ties within a series retain the
+whole-part fallback to preserve tie grouping.
 
 Chunk directories are held by queries or the byte-bounded metadata cache. Short chunk buffers use
 exact capacities; numeric cache charges include capacity and an entry/LRU/map allowance. Queries

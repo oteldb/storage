@@ -72,7 +72,7 @@ func tracedStore(ctx context.Context, t *testing.T) (*Storage, *tracetest.SpanRe
 		name: "c", series: 8, points: 50, interval: 15_000_000_000, pattern: patCounter,
 	}, 1))
 	require.NoError(t, err)
-	require.NoError(t, mustEngine(s.engineFor("default")).Flush(ctx))
+	require.NoError(t, mustEngine(s.metricEngineFor(ctx, "default")).Flush(ctx))
 
 	return s, rec
 }
@@ -165,7 +165,7 @@ func TestAggregateWindowSpanPushdownOverlappingParts(t *testing.T) {
 		name: "c", series: 8, points: 50, interval: 15_000_000_000, pattern: patCounter,
 	}, 2))
 	require.NoError(t, err)
-	require.NoError(t, mustEngine(s.engineFor("default")).Flush(ctx))
+	require.NoError(t, mustEngine(s.metricEngineFor(ctx, "default")).Flush(ctx))
 
 	req := fetch.Request{Start: 0, End: 1 << 62, Matchers: []fetch.Matcher{nameMatcher("bench.metric")}}
 
@@ -254,7 +254,7 @@ func TestAggregateRangeSpan(t *testing.T) {
 
 	req := fetch.Request{Start: 0, End: 1 << 62, Matchers: []fetch.Matcher{nameMatcher("bench.metric")}}
 
-	_, err := mustEngine(s.engineFor("default")).AggregateRange(ctx, req)
+	_, err := mustEngine(s.metricEngineFor(ctx, "default")).AggregateRange(ctx, req)
 	require.NoError(t, err)
 
 	attrs := spanAttrs(t, tracetest.SpanStubsFromReadOnlySpans(rec.Ended()), "engine.aggregateRange")

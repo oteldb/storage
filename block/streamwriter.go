@@ -44,9 +44,6 @@ type StreamWriter struct {
 	omitConstVal float64
 }
 
-// RequirePagedCoverage marks an indexed metric part whose coverage uses the paged format.
-func (w *StreamWriter) RequirePagedCoverage() { w.pagedCoverage = true }
-
 // NewStreamWriter returns a [StreamWriter] with the given options applied. It takes the same
 // options as [NewPartWriter] and lays a part out identically.
 func NewStreamWriter(opts ...PartOption) *StreamWriter {
@@ -78,6 +75,9 @@ func NewStreamWriterTo(ctx context.Context, b backend.Backend, prefix string, op
 
 	return w
 }
+
+// RequirePagedCoverage marks an indexed metric part whose coverage uses the paged format.
+func (w *StreamWriter) RequirePagedCoverage() { w.pagedCoverage = true }
 
 // Abort releases every object a streaming writer has under way without publishing any of them. It
 // is idempotent, and a no-op on a writer that finished or never streamed, so `defer w.Abort()` is

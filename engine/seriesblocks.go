@@ -18,12 +18,14 @@ import (
 // copy and no full-length buffer are needed on the fetch path.
 //
 // It is used only when the block cache is enabled and the part's ts/value(/sf) columns are all
-// block-framed; a constant or legacy-unblocked column falls back to the whole-part decode path.
+// block-framed or can be synthesized from the variable chunk layout.
 type seriesBlockReader struct {
-	engine    *Engine
-	part      *part
-	blockRows int
-	geometry  *block.Decoder
+	engine       *Engine
+	part         *part
+	blockRows    int
+	geometry     *block.Decoder
+	constantTime bool
+	timestamp    int64
 
 	// Per-column block decoders, built lazily on the first cache miss (so a fully-warm part reads
 	// the column object not at all). One reader serves one part for one fetch and is not used
@@ -66,18 +68,21 @@ func (e *Engine) newSeriesBlockReader(p *part) *seriesBlockReader {
 		return nil
 	}
 
+	ts, _ := p.reader.ColumnDescByName(colTs)
 	return &seriesBlockReader{
 		engine: e, part: p, blockRows: p.reader.Manifest().GranuleSize,
+		constantTime: ts.Const, timestamp: ts.ConstInt64,
 		tsB: -1, valB: -1, sfB: -1,
 	}
 }
 
 // blockSliceable reports whether the part's ts and value columns — and the scale-factor column when
-// present — are all block-framed (so the series-block reader can slice them). A constant or
-// legacy-unblocked column is not sliceable and routes through the whole-part decode path.
+// present — can use the block reader. Variable layouts can synthesize constant columns.
 func (p *part) blockSliceable() bool {
 	if p.variable {
-		if d, ok := p.reader.ColumnDescByName(colTs); !ok || d.Const {
+		if d, ok := p.reader.ColumnDescByName(colTs); !ok ||
+			d.Const && p.index.seriesCount() != p.rows() {
+			// A constant-time run with ties must retain its original merge grouping.
 			return false
 		}
 		for _, name := range []string{colTs, colValue, colSF} {
