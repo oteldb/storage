@@ -12,6 +12,7 @@ import (
 	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/internal/seriesindex"
+	"github.com/oteldb/storage/internal/watermark"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -183,6 +184,10 @@ func newPartStreamWriterMode(
 		if bytes, ok := out.ordinalWorkspace(); ok && e.fixedHeadRotation() {
 			out.ordinal = &ordinalMetadata{}
 			out.metaWorkspace, out.metaCtx = bytes, ctx
+			if indexOnly {
+				w.RequirePagedCoverage()
+				out.metaWorkspace += watermark.PagedWriterScratch
+			}
 		} else if bytes, ok := backend.ReaderMemory(e.cfg.Backend, prefix+"/.series-meta"); ok {
 			out.metaWorkspace, out.metaCtx = bytes+metadataSpoolBuffer+out.sidecarWriterBytes, ctx
 		}
@@ -328,6 +333,9 @@ func (p *partStreamWriter) residentBytes() int64 {
 	}
 	total += int64(cap(p.stats)) * aggBytes
 	total += int64(cap(p.covered))*8 + p.metaWorkspace
+	if p.ordinal != nil {
+		total += p.ordinal.covered.DirectoryBytes()
+	}
 	total += int64(cap(p.ones)) * 8
 
 	if p.buffered {
