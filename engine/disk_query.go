@@ -218,9 +218,11 @@ func (p *enginePlan) addDiskSelection(
 		return nil
 	}
 	n := diskSelectionBytes(withIdentity)
+	var decodeBytes int64
 	if withIdentity {
-		// DecodeSeries aliases the canonical body and allocates attribute/value headers.
-		n = buildbudget.Add(n, buildbudget.Mul(int64(len(raw)), 128))
+		// Reserve worst-case decode workspace before allocating the identity.
+		decodeBytes = buildbudget.Mul(int64(len(raw)), 128)
+		n = buildbudget.Add(n, decodeBytes)
 	}
 	if err := p.reserveSelection(n); err != nil {
 		return err
@@ -234,6 +236,14 @@ func (p *enginePlan) addDiskSelection(
 		}
 		if used != len(owned) {
 			return errors.New("disk series identity has trailing bytes")
+		}
+		if p.selectionBudget != nil {
+			// Keep the backing bytes and decoded headers charged after decoding.
+			workspace, _ := buildbudget.SeriesWorkspace(decoded)
+			retained := min(decodeBytes, buildbudget.Add(int64(len(owned)), workspace))
+			excess := decodeBytes - retained
+			p.selectionBudget.Release(excess)
+			p.selectionBytes -= excess
 		}
 		if uint64(len(p.series)) >= math.MaxUint32 {
 			return errors.Wrap(readbudget.ErrExceeded, "too many selected identities")

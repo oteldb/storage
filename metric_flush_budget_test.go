@@ -40,6 +40,8 @@ func TestMetricFlushProgressWhileMergeOwnsItsShare(t *testing.T) {
 		require.NoError(t, err)
 		s, err := Open(t.Context(), Options{
 			Backend: be, MergeMemoryBytes: 64 << 20, FlushInterval: -1, FlushThresholdBytes: -1,
+			// A default separate-series flush also needs workspace for its descriptor delta.
+			BuildMemoryBytes: 96 << 20,
 		})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, s.Close(context.Background())) }()

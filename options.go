@@ -223,16 +223,10 @@ type Options struct {
 	MetricFloatGroups bool
 	// MetricSeriesChunks writes bounded numeric chunks and packs adjacent one-point series at flush.
 	MetricSeriesChunks bool
-	// MetricDiskSeries uses part-local on-disk metric identities/postings and bounded resident heads.
-	// Existing part identity objects remain readable; legacy readers retain their historical registry.
-	MetricDiskSeries bool
 	// MetricAsyncPressureFlush pipelines standalone WAL-backed disk heads within the resident target.
 	MetricAsyncPressureFlush bool
 	// MetricPressureGenerations permits two frozen generations; zero and one retain the default.
 	MetricPressureGenerations int
-	// MetricSeparateSeries stores descriptors/postings in independent immutable runs.
-	// Requires MetricDiskSeries and MetricSeriesChunks; standalone fresh catalogs only.
-	MetricSeparateSeries bool
 	// MetricPackedWAL packs singleton references to confirmed descriptors in the local WAL.
 	// Requires a standalone separate-series engine with fixed pressure rotation and a WAL.
 	MetricPackedWAL bool
@@ -620,14 +614,11 @@ func (o *Options) validateMetricLayout() error {
 	if o.MetricPressureGenerations == 2 && !o.MetricAsyncPressureFlush {
 		return errOptionInvalid("MetricPressureGenerations=2 requires MetricAsyncPressureFlush")
 	}
-	if o.MetricSeparateSeries && (!o.MetricDiskSeries || !o.MetricSeriesChunks || o.Cluster != nil) {
-		return errOptionInvalid("MetricSeparateSeries requires MetricDiskSeries and MetricSeriesChunks without Cluster")
-	}
-	if o.MetricPackedWAL && (!o.MetricSeparateSeries || o.MetricHeadRotationBytes <= 0 ||
+	if o.MetricPackedWAL && (o.Cluster != nil || o.MetricHeadRotationBytes <= 0 ||
 		!o.MetricAsyncPressureFlush || !o.walEnabled()) {
 		return errOptionInvalid("MetricPackedWAL requires standalone separate series, fixed pressure rotation and an enabled WAL")
 	}
-	if o.MetricAsyncPressureFlush && (!o.MetricDiskSeries || (o.WALDir == "" && o.WALSync != WALNone) || o.Cluster != nil || o.ReadOnly ||
+	if o.MetricAsyncPressureFlush && ((o.WALDir == "" && o.WALSync != WALNone) || o.Cluster != nil || o.ReadOnly ||
 		o.Backend == nil || o.Backend.IsEphemeral()) {
 		return errOptionInvalid("MetricAsyncPressureFlush requires standalone writable disk series with a WALDir or WALNone")
 	}
@@ -723,16 +714,10 @@ func WithMetricFloatGroups() Option { return func(o *Options) { o.MetricFloatGro
 // WithMetricSeriesChunks enables bounded metric chunks with sparse-series packing at flush.
 func WithMetricSeriesChunks() Option { return func(o *Options) { o.MetricSeriesChunks = true } }
 
-// WithMetricDiskSeries enables part-local disk identities/postings for metric engines.
-func WithMetricDiskSeries() Option { return func(o *Options) { o.MetricDiskSeries = true } }
-
 // WithMetricAsyncPressureFlush enables bounded background pressure rotation for metric heads.
 func WithMetricAsyncPressureFlush() Option {
 	return func(o *Options) { o.MetricAsyncPressureFlush = true }
 }
-
-// WithMetricSeparateSeries enables independent metric descriptor runs on a fresh standalone store.
-func WithMetricSeparateSeries() Option { return func(o *Options) { o.MetricSeparateSeries = true } }
 
 // WithMetricPackedWAL enables bounded blocks of singleton references in the standalone metric WAL.
 func WithMetricPackedWAL() Option { return func(o *Options) { o.MetricPackedWAL = true } }
