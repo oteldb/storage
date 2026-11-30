@@ -12,5 +12,8 @@ allow-dependencies-licenses:
   # LGPL covers only examples/stadtx; gensimd uses the BSD-licensed generator.
   # https://github.com/mmcloughlin/avo/tree/v0.6.0/examples/stadtx
   - "pkg:golang/github.com/mmcloughlin/avo"
+  # The Go binding is MIT. The bundled libzstd provides a BSD-3-Clause licensing option.
+  # https://github.com/valyala/gozstd/blob/v1.27.0/zstd/README.md#license
+  - "pkg:golang/github.com/valyala/gozstd"
   # Used in CI, is not directly linked or used by oteldb.
   - "pkg:actions/go-task/setup-task"
