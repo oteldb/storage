@@ -165,7 +165,7 @@ func TestAdminPruneIdentitiesUnknownTenant(t *testing.T) {
 func metricSamples(ctx context.Context, t *testing.T, s *Storage, name string) []*fetch.Batch {
 	t.Helper()
 
-	eng, err := s.engineFor("default")
+	eng, err := s.metricEngineFor(ctx, "default")
 	require.NoError(t, err)
 
 	it, err := eng.Fetch(ctx, fetch.Request{

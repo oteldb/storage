@@ -55,7 +55,7 @@ func TestDecodeMemorySharedAcrossTenants(t *testing.T) {
 		_, err := s.WriteMetrics(ctx, gaugeBatch(svc, "http.requests", []int64{100, 200}, []float64{1, 2}))
 		require.NoError(t, err)
 		// Flush so the query decodes a part (the budget covers part decode, not the head).
-		require.NoError(t, mustEngine(s.engineFor(signal.TenantID(svc))).Flush(ctx))
+		require.NoError(t, mustEngine(s.metricEngineFor(ctx, signal.TenantID(svc))).Flush(ctx))
 	}
 
 	var wg sync.WaitGroup
@@ -63,7 +63,7 @@ func TestDecodeMemorySharedAcrossTenants(t *testing.T) {
 	for i := range tenants * 4 {
 		wg.Go(func() {
 			svc := "svc-" + strconv.Itoa(i%tenants)
-			eng, err := s.engineFor(signal.TenantID(svc))
+			eng, err := s.metricEngineFor(ctx, signal.TenantID(svc))
 			if err != nil {
 				errs <- err
 

@@ -179,20 +179,27 @@ func newPartStreamWriterMode(
 	if out.seriesChunks {
 		out.sparseLimit = min(sparseMetricChunkRows, blockRows)
 	}
-	out.sidecarWriterBytes, _ = out.sidecarWorkspace()
-	if e.cfg.SeparateSeries && out.sidecarWriterBytes > 0 {
-		if bytes, ok := out.ordinalWorkspace(); ok && e.fixedHeadRotation() {
-			out.ordinal = &ordinalMetadata{}
-			out.metaWorkspace, out.metaCtx = bytes, ctx
-			if indexOnly {
-				w.RequirePagedCoverage()
-				out.metaWorkspace += watermark.PagedWriterScratch
-			}
-		} else if bytes, ok := backend.ReaderMemory(e.cfg.Backend, prefix+"/.series-meta"); ok {
-			out.metaWorkspace, out.metaCtx = bytes+metadataSpoolBuffer+out.sidecarWriterBytes, ctx
-		}
-	}
+	out.prepareSeriesMetadata(ctx)
 	return out, nil
+}
+
+func (p *partStreamWriter) prepareSeriesMetadata(ctx context.Context) {
+	p.sidecarWriterBytes, _ = p.sidecarWorkspace()
+	if !p.e.cfg.SeparateSeries || p.sidecarWriterBytes <= 0 {
+		return
+	}
+	if bytes, ok := p.ordinalWorkspace(); ok && p.e.fixedHeadRotation() {
+		p.ordinal = &ordinalMetadata{}
+		p.metaWorkspace, p.metaCtx = bytes, ctx
+		if p.indexOnly {
+			p.w.RequirePagedCoverage()
+			p.metaWorkspace += watermark.PagedWriterScratch
+		}
+		return
+	}
+	if bytes, ok := backend.ReaderMemory(p.e.cfg.Backend, p.prefix+"/.series-meta"); ok {
+		p.metaWorkspace, p.metaCtx = bytes+metadataSpoolBuffer+p.sidecarWriterBytes, ctx
+	}
 }
 
 // appendSeries appends one series' samples; a nil sf means every weight is 1. covered is the newest
