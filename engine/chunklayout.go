@@ -66,6 +66,9 @@ func (r *seriesBlockReader) blockSpan(b int) (int, int) {
 }
 
 func (r *seriesBlockReader) chunkInWindow(ctx context.Context, b int, start, end int64) bool {
+	if r.constantTime {
+		return r.timestamp >= start && r.timestamp <= end
+	}
 	if !r.part.variable {
 		return blockInWindow(r.granules(ctx), b, start, end)
 	}
