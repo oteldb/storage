@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/oteldb/storage/index/postings"
@@ -27,7 +28,7 @@ var (
 // concurrent use; the [Engine] holds the lock.
 type head struct {
 	frozen                       *head
-	retiring                     *retiredWatermarks
+	retiring                     atomic.Pointer[retiredWatermarks]
 	buildRetained                int64
 	disk                         *diskHeadState
 	sym                          *symbols.Table
@@ -132,10 +133,10 @@ func (h *head) identityBytes() int64 {
 
 func (h *head) residentIdentityBytes() int64 {
 	n := h.ownedIdentityBytes()
-	if h.retiring != nil {
-		n += h.retiring.bytes
-		if h.retiring.cache != h.disk.cache {
-			n += h.retiring.cache.sizeBytes()
+	if retired := h.retiring.Load(); retired != nil {
+		n += retired.bytes
+		if retired.cache != h.disk.cache {
+			n += retired.cache.sizeBytes()
 		}
 	}
 	if h.frozen != nil {

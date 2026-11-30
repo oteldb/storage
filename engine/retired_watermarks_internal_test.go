@@ -37,8 +37,9 @@ func TestConfirmedGenerationRetiresBeforeCacheRefresh(t *testing.T) {
 
 		require.Empty(t, e.pressureGenerations, "the cache warmer must free the frozen slot")
 		require.Zero(t, e.HeadSampleCount(), "sample ownership has moved to immutable parts")
-		require.NotNil(t, e.head.retiring)
-		require.Positive(t, e.head.retiring.bytes)
+		retired := e.head.retiring.Load()
+		require.NotNil(t, retired)
+		require.Positive(t, retired.bytes)
 		_, cached := e.head.disk.cache.get(last.Hash())
 		require.False(t, cached, "the last identity is still waiting for cache refresh")
 		count, err := e.Count(t.Context(), fetch.Request{Start: 100, End: 101})
@@ -57,9 +58,18 @@ func TestConfirmedGenerationRetiresBeforeCacheRefresh(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, e.pressureGenerations, 1, "the next head can rotate before refresh ends")
 
-		resume()
+		e.mu.LockWriter()
+		err = e.mu.WithReaders(func() error {
+			resume()
+			// Ordered ingest can look up history while the warmer removes the overlay.
+			_, _ = e.head.historicalState(last.Hash())
+			<-retired.done
+			return nil
+		})
+		e.mu.UnlockWriter()
+		require.NoError(t, err)
 		require.NoError(t, <-done)
-		require.Nil(t, e.head.retiring)
+		require.Nil(t, e.head.retiring.Load())
 		require.NoError(t, e.Close(t.Context()))
 	})
 }
