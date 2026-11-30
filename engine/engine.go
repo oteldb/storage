@@ -263,6 +263,8 @@ type Engine struct {
 	// Written only under flushMu, which a merge holds across its whole body; atomic so
 	// [Engine.MergeShape] can read it off that lock.
 	idleMerges atomic.Int64
+	// smallMergeTiming is owned by the numeric merge lock.
+	smallMergeTiming smallMergeTiming
 	// lastMergeCap is the seal threshold the most recent merge derived (0 until one has run, or when
 	// sealing is disabled). [Engine.MergeShape] reports and reasons against it because deriving the
 	// cap reads the backend's free space, which an introspection call must not do.

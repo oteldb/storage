@@ -249,6 +249,10 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 		return mergeResult{parts: dropped}, err
 	}
 	selected = selection.parts
+	if e.shouldHoldSmallMerge(opts, selected, src, selection.capBytes) {
+		e.recordMergePlan(ctx, selection.plan, "timing_hold")
+		return mergeResult{parts: dropped}, nil
+	}
 	e.recordMergePlan(ctx, selection.plan, "admitted")
 	opts.Downsample = selection.tiers
 	capBytes = selection.capBytes
@@ -302,6 +306,7 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 		return mergeResult{parts: dropped}, nil
 	}
 	published = true
+	e.smallMergeTiming = smallMergeTiming{}
 	selection.plan.OutputParts = len(newParts)
 	e.recordMergePlan(ctx, selection.plan, "completed")
 	e.cfg.Obs.Merge.Outputs(ctx, metricSignal, int64(len(newParts)))
