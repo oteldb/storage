@@ -1,5 +1,17 @@
 package bloom
 
+//go:generate go run github.com/oteldb/storage/internal/cmd/gentokenmask -out tokenizer_amd64.s
+
+const (
+	tokenBlockBytes   = 32
+	minTokenSIMDBytes = 2 * tokenBlockBytes
+)
+
+type tokenBlock struct {
+	alnum uint32
+	upper uint32
+}
+
 // Tokenize splits s into lowercased tokens — maximal runs of ASCII letters/digits — appending each
 // to dst and returning the extended slice. Non-alphanumeric bytes are separators. Each token is a
 // freshly allocated, lowercased copy (it does not alias s). It is the tokenization used both to
@@ -85,6 +97,19 @@ func (sc *Scanner) Next() ([]byte, bool) {
 	return sc.fold(sc.src[i:j]), true
 }
 
+// ForEach resets the scanner to s and visits each token in order. The token is valid
+// only until visit returns.
+func (sc *Scanner) ForEach(s []byte, visit func([]byte)) {
+	sc.Reset(s)
+	if len(s) >= minTokenSIMDBytes && sc.forEachAVX2(s, visit) {
+		sc.pos = len(s)
+		return
+	}
+	for tok, ok := sc.Next(); ok; tok, ok = sc.Next() {
+		visit(tok)
+	}
+}
+
 // fold returns tok ASCII-lowercased: tok itself when it is already lowercase (the common case, so
 // no copy), else a lowercased copy in the reusable buffer. A byte needs folding exactly when the
 // table maps it to something other than itself.
@@ -102,6 +127,10 @@ func (sc *Scanner) fold(tok []byte) []byte {
 		return tok
 	}
 
+	return sc.foldFrom(tok, upper)
+}
+
+func (sc *Scanner) foldFrom(tok []byte, upper int) []byte {
 	sc.buf = append(sc.buf[:0], tok...)
 	for i := upper; i < len(sc.buf); i++ {
 		sc.buf[i] = alnumLower[sc.buf[i]]
