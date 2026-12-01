@@ -976,9 +976,8 @@ func (s *Storage) serveFetch(ctx context.Context, r fetch.Request) ([]*fetch.Bat
 }
 
 // localRecordFetch serves a peer's fetch for one record signal (logs, traces, or profiles) from the
-// local engine, pushing down the equality predicates it forwarded: the stream matchers, and the
-// column conditions that prune parts by bloom (without which a condition-only request — trace-by-id
-// — would scan the whole window).
+// local engine. It applies the forwarded stream matchers and exact column conditions, and uses
+// required tokens for part pruning.
 func (s *Storage) localRecordFetch(ctx context.Context, r fetch.Request) ([]*fetch.Batch, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -4,7 +4,7 @@ The library **stops at the fetch contract**. Query languages and planners are th
 
 ## `fetch` — the dual-shape contract
 
-`Request{Tenant, Signal, Start, End, Matchers, Conditions, AllConditions, Projection, SecondPass,
+`Request{Tenant, Signal, Start, End, Matchers, Conditions, AllConditions, BloomHints, Projection, SecondPass,
 Limit, Reverse, Recycle, Scope}` carries two **operator-free** predicate families:
 
 - **Matchers** — `Matcher{Name, Match func(signal.Value) bool, Spec, StringValues}` resolve **identity** over postings
@@ -23,6 +23,10 @@ Limit, Reverse, Recycle, Scope}` carries two **operator-free** predicate familie
   bounds compare directly without floating conversion or endpoint arithmetic. Callers must never
   attach it to attributes (including colliding names) or logical floats stored as integer bits.
   Unknown/missing/wrong-kind column statistics retain parts; the callback still judges rows.
+
+`BloomHints` are required tokens used by the record planner to reject parts before opening columns.
+The cluster RPC uses them where the caller's exact row predicate cannot travel over the wire.
+The requester still verifies the surviving rows.
 
 Neither is an operator enum, so equality/regex/negation and condition extraction live in the
 language layer and storage stays operator-free. `Fetch` returns an `Iterator` of

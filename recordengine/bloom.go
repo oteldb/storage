@@ -495,8 +495,18 @@ func (p *part) mayContain(conds []fetch.Condition) bool {
 	return true
 }
 
+func (p *part) bloomHintsMayMatch(hints []fetch.BloomHint) bool {
+	for _, h := range hints {
+		if !p.conditionMayMatch(&fetch.Condition{Column: h.Column, Tokens: h.Tokens}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *part) conditionMayMatch(c *fetch.Condition) bool {
-	if _, ok := p.schema.ref(c.Column); !ok {
+	ref, ok := p.schema.ref(c.Column)
+	if !ok {
 		return p.attrConditionMayMatch(c)
 	}
 
@@ -506,9 +516,12 @@ func (p *part) conditionMayMatch(c *fetch.Condition) bool {
 		return true
 	}
 
-	for _, tok := range c.Tokens {
-		if !f.Test(tok) {
-			return false
+	mode := p.schema.byteColumn(ref.idx).Bloom
+	if mode == BloomFullText {
+		for _, tok := range c.Tokens {
+			if !f.Test(tok) {
+				return false
+			}
 		}
 	}
 
@@ -517,8 +530,7 @@ func (p *part) conditionMayMatch(c *fetch.Condition) bool {
 	// would test absent and prune a part that matches; such a condition prunes by its Tokens above.
 	// The empty value is skipped by the Equality build (see eachEquality), so it is never provably
 	// absent either.
-	ref, _ := p.schema.ref(c.Column) // present: the no-such-column case returned above
-	if p.schema.byteColumn(ref.idx).Bloom != BloomEquality {
+	if mode != BloomEquality {
 		return true
 	}
 

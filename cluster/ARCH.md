@@ -322,6 +322,11 @@ Column hints ride only under `AllConditions` (without it a producer may ignore c
 could drop rows), and are an **append-only tail** of the request encoding — a peer that predates them
 stops after the matchers and answers with the superset it always did.
 
+Full-text and attribute token hints travel after the string matchers. The peer uses them only to
+reject whole parts, so it can skip payload decoding when a token is missing. Parts that pass and
+rows in the head remain candidates for the requester's exact predicate. Older peers can ignore
+the token trailer and return the usual superset.
+
 Record fetches append a projection/ordered-limit tail after the condition sets. Empty condition
 and set counts frame that tail when no predicates precede it; older peers ignore the tail and
 return the same correct superset. A narrow projection is sent only without conditions or

@@ -1283,7 +1283,7 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 
 	// The top-N scan needs to know a part's contribution the moment it is read, which conditions
 	// defer to the filter pass — so it applies only to unfiltered requests (see limitscan.go).
-	if len(p.conds) == 0 {
+	if len(p.conds) == 0 && len(r.BloomHints) == 0 {
 		p.limit, p.reverse = r.Limit, r.Reverse
 	}
 	if p.limit > 0 || p.memory != nil {
@@ -1364,7 +1364,7 @@ func (p *fetchPlan) selectParts(readable []*part, r fetch.Request) []int {
 			p.partsPrunedTime++
 		case r.AllConditions && !part.rangesMayMatch(r.Conditions):
 			p.partsPrunedRange++
-		case r.AllConditions && !part.mayContain(r.Conditions): // bloom-prune
+		case !part.bloomHintsMayMatch(r.BloomHints) || (r.AllConditions && !part.mayContain(r.Conditions)):
 			p.partsPrunedBloom++
 		case p.sizeStreams(part, partRows):
 			part.acquire()

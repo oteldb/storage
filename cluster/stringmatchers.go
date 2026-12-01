@@ -26,24 +26,24 @@ func appendStringMatchers(dst []byte, matchers []fetch.StringSetMatcher) []byte 
 	return dst
 }
 
-func walkStringMatchers(data []byte, visit func(string, [][]byte)) error {
+func walkStringMatchers(data []byte, visit func(string, [][]byte)) ([]byte, error) {
 	if len(data) == 0 {
-		return nil
+		return data, nil
 	}
 	n, size := binary.Uvarint(data)
 	if size <= 0 || n > uint64(len(data)-size)/2 {
-		return errors.New("cluster: malformed string matcher count")
+		return nil, errors.New("cluster: malformed string matcher count")
 	}
 	data = data[size:]
 	for range n {
 		name, rest, err := takeString(data)
 		if err != nil {
-			return errors.Wrap(err, "string matcher name")
+			return nil, errors.Wrap(err, "string matcher name")
 		}
 		data = rest
 		count, size := binary.Uvarint(data)
 		if size <= 0 || count > uint64(len(data)-size) {
-			return errors.New("cluster: malformed string matcher value count")
+			return nil, errors.New("cluster: malformed string matcher value count")
 		}
 		data = data[size:]
 		var values [][]byte
@@ -53,7 +53,7 @@ func walkStringMatchers(data []byte, visit func(string, [][]byte)) error {
 		for range count {
 			length, size := binary.Uvarint(data)
 			if size <= 0 || length > uint64(len(data)-size) {
-				return errors.New("cluster: malformed string matcher value")
+				return nil, errors.New("cluster: malformed string matcher value")
 			}
 			data = data[size:]
 			if visit != nil {
@@ -66,22 +66,22 @@ func walkStringMatchers(data []byte, visit func(string, [][]byte)) error {
 			visit(name, slices.CompactFunc(values, bytes.Equal))
 		}
 	}
-	return nil
+	return data, nil
 }
 
-func takeStringMatchers(data []byte) ([]fetch.StringSetMatcher, error) {
-	if err := walkStringMatchers(data, nil); err != nil {
-		return nil, err
+func takeStringMatchers(data []byte) ([]fetch.StringSetMatcher, []byte, error) {
+	if _, err := walkStringMatchers(data, nil); err != nil {
+		return nil, nil, err
 	}
 	var out []fetch.StringSetMatcher
-	err := walkStringMatchers(data, func(name string, values [][]byte) {
+	rest, err := walkStringMatchers(data, func(name string, values [][]byte) {
 		out = append(out, fetch.StringSetMatcher{Name: name, Values: values})
 	})
-	return out, err
+	return out, rest, err
 }
 
 func hintMatchers(tail []byte, eq []fetch.EqualMatcher) ([]fetch.Matcher, error) {
-	sets, err := takeStringMatchers(tail)
+	sets, _, err := takeStringMatchers(tail)
 	if err != nil {
 		return nil, err
 	}

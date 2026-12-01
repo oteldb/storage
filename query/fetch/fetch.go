@@ -81,6 +81,9 @@ type Request struct {
 	// approximate index like a bloom is re-checked by the requester). False ⇒ the fetcher need
 	// not apply them at all (pure fetch-all; the caller filters).
 	AllConditions bool
+	// BloomHints are additional required tokens used to prune whole parts. The caller
+	// verifies the row predicate on any returned candidates.
+	BloomHints []BloomHint
 	// Projection names the columns to materialize for surviving rows (the second pass). Empty ⇒
 	// the fetcher's default column set. Filter columns are decoded regardless of Projection.
 	Projection []string
@@ -114,6 +117,12 @@ type Request struct {
 	// caller that keeps several reads open at once instead of treating each as a stranger. Nil
 	// (the default) is one read standing alone. See [Scope].
 	Scope *Scope
+}
+
+// BloomHint requires every token to be present in a part's full-text or attribute Bloom.
+type BloomHint struct {
+	Column string
+	Tokens [][]byte
 }
 
 // Condition is one columnar predicate (logs): the rows whose value in column Column satisfy
