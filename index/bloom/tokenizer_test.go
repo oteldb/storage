@@ -129,6 +129,49 @@ func FuzzScannerMatchesTokenize(f *testing.F) {
 	})
 }
 
+func checkForEachMatchesScanner(t *testing.T, input []byte) {
+	t.Helper()
+	var sc Scanner
+	want := scanAll(&sc, input)
+	var got [][]byte
+	sc.ForEach(input, func(token []byte) {
+		got = append(got, bytes.Clone(token))
+	})
+	require.Equal(t, want, got)
+	_, ok := sc.Next()
+	require.False(t, ok)
+}
+
+func TestForEachMatchesScanner(t *testing.T) {
+	t.Parallel()
+
+	// Exercise all byte values at every vector lane and tokens that cross a vector or batch.
+	var all [256]byte
+	for i := range all {
+		all[i] = byte(i)
+	}
+	for offset := range 32 {
+		input := append(bytes.Repeat([]byte("a"), offset), all[:]...)
+		checkForEachMatchesScanner(t, input)
+	}
+	for _, size := range []int{0, 1, 31, 32, 33, 63, 64, 65, 511, 512, 513, 1024, 1025} {
+		for _, chars := range []string{"a", "A", "aA", "-", "Z9-ÿAa:"} {
+			input := bytes.Repeat([]byte(chars), size/len(chars)+1)
+			checkForEachMatchesScanner(t, input[:size])
+		}
+	}
+	input := append(bytes.Repeat([]byte("a"), 512), "Z tail"...)
+	checkForEachMatchesScanner(t, input)
+}
+
+func FuzzForEachMatchesScanner(f *testing.F) {
+	f.Add([]byte("short TEXT"))
+	f.Add(bytes.Repeat([]byte("αABC-012 xyz: "), 50))
+	f.Add(append(bytes.Repeat([]byte("a"), 513), "Z tail"...))
+
+	f.Fuzz(checkForEachMatchesScanner)
+}
+
 func BenchmarkScanner(b *testing.B) {
 	line := []byte("2026-07-23T09:45:37Z INFO checkout-service handler=CreateOrder user_id=8f3a2b91 " +
 		"latency_ms=42 status=OK region=eu-central-1")

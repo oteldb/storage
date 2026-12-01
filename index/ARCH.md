@@ -147,11 +147,20 @@ negatives**), one per bloom-bearing record column. The mode comes from the recor
 (`recordengine.BloomFullText`, tokenized value; `BloomAttrs`, key-scoped `key‖value` and `key‖word`
 tokens; `BloomEquality`, verbatim values — the trace-by-id path).
 
+The full-text builder converts batches of 32-byte AVX2 classification masks into token spans.
+ASCII letter and digit boundaries and lowercase output match the scalar query tokenizer, so either
+path populates the same sidecar. Short values use the scalar scanner.
+
 Sizing is by **distinct** tokens, not occurrences (occurrences inflate the filter by the column's
 repetition factor): a filter that would be small anyway keeps the cheap occurrence count, a larger
 one is sized from a constant-space HyperLogLog estimate. FP targets differ per mode (`1e-6`
 equality, `1e-2` full-text/attrs). The sidecar is self-describing (`k`, `m` encoded), so parts
 written under any sizing stay readable.
+
+Large full-text flush columns keep distinct probe-hash pairs while estimating cardinality. The
+table is reused across parts within a flush and released at the end. At most 2 MiB of table entries
+remain live after growth, and admission accounts for both tables during growth. Mostly unique
+prefixes and columns that reach the table limit use a second walk to fill the filter.
 
 `Decode` bounds `k` to `[1, 64]` and `New` clamps to the same range, so the two agree for every
 rate the engine uses (`k = log2(1/p)`). Both ends of an unbounded `k` are silent: `0` — or a value

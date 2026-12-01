@@ -57,6 +57,14 @@ func (e *Engine) reserveFlush(
 	}
 	columns := int64(1 + e.cfg.Schema.numInts() + e.cfg.Schema.numBytes())
 	workspace = buildbudget.Add(workspace, max(8192, buildbudget.Mul(int64(len(detached)), 32)))
+	if values > countingWorthwhileBytes {
+		for k := range e.cfg.Schema.byteCols {
+			if e.cfg.Schema.byteColumn(k).Bloom == BloomFullText {
+				workspace = buildbudget.Add(workspace, maxFlushTokenWorkspace)
+				break
+			}
+		}
+	}
 	estimate := buildbudget.Flush(rows, values, identities, int64(len(detached)), columns, sides, buildbudget.Add(workspace, materialized))
 	if e.cfg.SideStore != nil {
 		// SideStore has no bound for Encode/Stored on the active accumulator; run this flush alone.
@@ -127,6 +135,8 @@ func (e *Engine) publishFlushLocked(ctx context.Context, newParts []*part, epoch
 func (e *Engine) releaseFlushScratch() {
 	if e.cfg.FlushAdmission != nil {
 		e.flushBuf, e.bloomBuf = nil, nil
+	} else if e.bloomBuf != nil {
+		e.bloomBuf.fullTextPairs = hashPairs{}
 	}
 }
 

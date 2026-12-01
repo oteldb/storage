@@ -60,15 +60,7 @@ type tokenizer struct {
 func (t *tokenizer) tokens(mode BloomMode, val []byte, fn func(token []byte)) {
 	switch mode {
 	case BloomFullText:
-		t.words.Reset(val)
-		for {
-			tok, ok := t.words.Next()
-			if !ok {
-				return
-			}
-
-			fn(tok)
-		}
+		t.words.ForEach(val, fn)
 	case BloomEquality:
 		if len(val) > 0 {
 			fn(val)
@@ -146,10 +138,11 @@ func (t *tokenizer) count(mode BloomMode, val []byte) int {
 type bloomBuilder struct {
 	tokenizer
 
-	distinct bloom.Sketch   // reused distinct-token estimator (constant 4 KiB)
-	seen     map[uint64]int // first row for each hash, for the repeated-value skip
-	rowsBuf  []int          // backing array of rows, kept across columns
-	rows     []int          // rows holding a value's first occurrence; nil ⇒ walk every row
+	fullTextPairs hashPairs
+	distinct      bloom.Sketch   // reused distinct-token estimator (constant 4 KiB)
+	seen          map[uint64]int // first row for each hash, for the repeated-value skip
+	rowsBuf       []int          // backing array of rows, kept across columns
+	rows          []int          // rows holding a value's first occurrence; nil ⇒ walk every row
 }
 
 // Per-part filters are consulted once per part, so a query over a store with thousands of parts
@@ -207,13 +200,16 @@ func filterItems(mode BloomMode, sizeBytes int64, occurrences, distinct func() i
 // materialized, no hashing); only when it does not settle the size does the builder walk the column a
 // second time for the distinct estimate.
 func (bb *bloomBuilder) sizeTokens(mode BloomMode, values *byteCol) int {
-	var size int64
-	if len(values.offsets) > 0 {
-		size = int64(values.offsets[len(values.offsets)-1] - values.offsets[0])
-	}
-	return filterItems(mode, size,
+	return filterItems(mode, bloomColumnBytes(values),
 		func() int { return bb.countTokens(mode, values) },
 		func() int { return bb.distinctTokens(mode, values) })
+}
+
+func bloomColumnBytes(values *byteCol) int64 {
+	if len(values.offsets) == 0 {
+		return 0
+	}
+	return int64(values.offsets[len(values.offsets)-1] - values.offsets[0])
 }
 
 // distinctTokens estimates how many DISTINCT tokens [bloomBuilder.forEachToken] emits for the
@@ -373,10 +369,7 @@ func eachEquality(values *byteCol, rows []int, fn func(token []byte)) {
 // build builds the bloom for one bloom-bearing column over its per-record values ([tokenizer.tokens]
 // says which tokens each mode takes).
 //
-// The column is walked twice — once to estimate the distinct token count [bloom.New] must be sized
-// by, once to hash the tokens in — rather than materializing every token to learn that count. Both
-// passes see the same token set, so the filter matches a single-pass build; the second walk is far
-// cheaper than the per-token allocations (and the live [][]byte holding them) it replaces.
+// Large full-text columns can reuse the probe hashes collected during sizing.
 func (bb *bloomBuilder) build(mode BloomMode, values *byteCol) []byte {
 	if mode == BloomNone {
 		return nil
@@ -384,6 +377,9 @@ func (bb *bloomBuilder) build(mode BloomMode, values *byteCol) []byte {
 
 	// The row selection is computed once and drives both the sizing walk and the filling one.
 	bb.selectRows(mode, values)
+	if mode == BloomFullText && bloomColumnBytes(values) > countingWorthwhileBytes {
+		return bb.buildCachedFullText(values)
+	}
 
 	f := bloom.New(bb.sizeTokens(mode, values), falsePositiveRate(mode))
 	bb.forEachToken(mode, values, f.Add)
