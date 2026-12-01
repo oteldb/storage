@@ -322,6 +322,11 @@ Column hints ride only under `AllConditions` (without it a producer may ignore c
 could drop rows), and are an **append-only tail** of the request encoding — a peer that predates them
 stops after the matchers and answers with the superset it always did.
 
+Full-text and attribute token hints travel after the string matchers. The peer uses them only to
+reject whole parts, so it can skip payload decoding when a token is missing. Parts that pass and
+rows in the head remain candidates for the requester's exact predicate. Older peers can ignore
+the token trailer and return the usual superset.
+
 Record fetches append a projection/ordered-limit tail after the condition sets. Empty condition
 and set counts frame that tail when no predicates precede it; older peers ignore the tail and
 return the same correct superset. A narrow projection is sent only without conditions or
@@ -332,6 +337,10 @@ not equivalent predicates, so limiting their superset could underfill a correct 
 keeps the full requested N and timestamp boundary ties; the consumer still orders and truncates
 globally. Malformed option counts, names, limits and directions are validated before projection
 metadata is allocated.
+
+The log byte-volume RPC uses the window aggregate codec on its own endpoint. Owners compute
+per-stream body byte totals and row counts. Stream identities let the querier apply matcher
+callbacks to the bucketed results. A 404 from an older owner selects the ordinary fetch path.
 
 Enumeration RPCs (series, keys, values, side store, aggregate) fan out the same
 hedged way. The **values** RPC (`/internal/values`) is the one enumeration with its own request

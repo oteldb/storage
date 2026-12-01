@@ -15,13 +15,21 @@ func remoteFetchRequest(r fetch.Request) FetchRequest {
 		Equal:          fetch.EqualitySpecs(r.Matchers),
 		StringMatchers: fetch.StringSpecs(r.Matchers),
 		Conditions:     ConditionHints(r.Conditions, r.AllConditions),
+		BloomHints:     slices.Clone(r.BloomHints),
+	}
+	if r.AllConditions {
+		for _, c := range r.Conditions {
+			if len(c.Tokens) > 0 {
+				out.BloomHints = append(out.BloomHints, fetch.BloomHint{Column: c.Column, Tokens: c.Tokens})
+			}
+		}
 	}
 	if projectionPreservesConditions(r) {
 		out.Projection = r.Projection
 	}
 	// Equality hints on conditions are necessary predicates, not equivalent predicates. Limiting
 	// their superset before the requester's recheck could discard rows that satisfy the full test.
-	if len(out.Equal) == len(r.Matchers) && len(r.Conditions) == 0 && r.SecondPass == nil && r.Limit > 0 {
+	if len(out.Equal) == len(r.Matchers) && len(r.Conditions) == 0 && len(out.BloomHints) == 0 && r.SecondPass == nil && r.Limit > 0 {
 		out.Limit, out.Reverse = r.Limit, r.Reverse
 	}
 

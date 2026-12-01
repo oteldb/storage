@@ -55,7 +55,7 @@ func (e *Engine) reserveFlush(
 	for _, data := range side {
 		sides = buildbudget.Add(sides, 256+int64(len(data)))
 	}
-	columns := int64(1 + e.cfg.Schema.numInts() + e.cfg.Schema.numBytes())
+	columns := int64(1 + e.cfg.Schema.numInts() + e.cfg.Schema.numBytes() + e.cfg.Schema.numLengthColumns())
 	workspace = buildbudget.Add(workspace, max(8192, buildbudget.Mul(int64(len(detached)), 32)))
 	if values > countingWorthwhileBytes {
 		for k := range e.cfg.Schema.byteCols {

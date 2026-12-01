@@ -32,6 +32,8 @@ type FetchRequest struct {
 	// separate field because feeding a column equality into Equal would resolve it against the
 	// identity index and match no stream at all.
 	Conditions []ConditionHint
+	// BloomHints only prune whole parts. The requester retains the exact row predicates.
+	BloomHints []fetch.BloomHint
 
 	// Projection narrows the returned record columns. Limit and Reverse select an ordered
 	// top-N only after every row-selection predicate has been applied by the peer.
@@ -52,9 +54,8 @@ type ConditionHint struct {
 	AnyEqual [][]byte
 }
 
-// ConditionHints extracts the pushable hints of conds. Only an equality hint is carried: it is
-// exact, and a condition that has one matches no row lacking that value (which is what already
-// makes the bloom prune sound), so a peer applying it alone answers with a superset.
+// ConditionHints extracts exact equality conditions. Applying an equality or set alone
+// preserves all matches of the requester's full condition.
 //
 // Conditions are pushable only under [fetch.Request.AllConditions]: without it a producer may
 // ignore conditions entirely, so a peer ANDing them could drop rows the requester wanted.
@@ -118,7 +119,7 @@ func (r FetchRequest) Encode() []byte {
 		buf = appendString(buf, m.Value)
 	}
 
-	options := len(r.Projection) > 0 || r.Limit > 0 || len(r.StringMatchers) > 0
+	options := len(r.Projection) > 0 || r.Limit > 0 || len(r.StringMatchers) > 0 || len(r.BloomHints) > 0
 	if len(r.Conditions) == 0 && !options {
 		return buf
 	}
@@ -135,7 +136,14 @@ func (r FetchRequest) Encode() []byte {
 		buf = r.appendOptions(buf)
 	}
 
-	return appendStringMatchers(buf, r.StringMatchers)
+	if len(r.BloomHints) > 0 && len(r.StringMatchers) == 0 {
+		// An empty string-matcher section keeps the new tail at a distinct wire position.
+		buf = binary.AppendUvarint(buf, 0)
+	} else {
+		buf = appendStringMatchers(buf, r.StringMatchers)
+	}
+
+	return appendBloomHints(buf, r.BloomHints)
 }
 
 // appendConditionSets writes the [ConditionHint.AnyEqual] sets as a second append-only tail —
@@ -309,7 +317,11 @@ func ParseFetchRequest(data []byte) (FetchRequest, error) {
 	if err != nil {
 		return FetchRequest{}, err
 	}
-	r.StringMatchers, err = takeStringMatchers(data)
+	r.StringMatchers, data, err = takeStringMatchers(data)
+	if err != nil {
+		return FetchRequest{}, err
+	}
+	r.BloomHints, err = takeBloomHints(data)
 	if err != nil {
 		return FetchRequest{}, err
 	}
@@ -323,7 +335,7 @@ func (r FetchRequest) Request() fetch.Request {
 	out := fetch.Request{
 		Signal: r.Signal, Tenant: signal.TenantID(r.Tenant), Start: r.Start, End: r.End,
 		Matchers:   make([]fetch.Matcher, len(r.Equal)),
-		Projection: r.Projection, Limit: r.Limit, Reverse: r.Reverse,
+		Projection: r.Projection, Limit: r.Limit, Reverse: r.Reverse, BloomHints: r.BloomHints,
 	}
 
 	for i := range r.Equal {

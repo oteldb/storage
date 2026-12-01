@@ -42,18 +42,36 @@ func (r *Router) AggregateWindow(
 	ctx context.Context, shardKey signal.TenantID, start, end int64, spec engine.WindowSpec,
 	matchers []fetch.Matcher,
 ) ([]engine.NamedWindowAgg, error) {
+	return r.aggregateWindows(ctx, shardKey, start, end, spec, matchers,
+		"cluster.aggregate_window.hedge", (*cluster.RemoteAggregator).AggregateWindow)
+}
+
+// LogByteVolume asks one owner for per-stream bytes and reapplies the requester's matchers.
+func (r *Router) LogByteVolume(
+	ctx context.Context, shardKey signal.TenantID, start, end int64, spec engine.WindowSpec,
+	matchers []fetch.Matcher,
+) ([]engine.NamedWindowAgg, error) {
+	return r.aggregateWindows(ctx, shardKey, start, end, spec, matchers,
+		"cluster.log_byte_volume.hedge", (*cluster.RemoteAggregator).LogByteVolume)
+}
+
+type remoteWindowRead func(*cluster.RemoteAggregator, context.Context, string, int64, int64,
+	engine.WindowSpec, []fetch.EqualMatcher) ([]engine.NamedWindowAgg, error)
+
+func (r *Router) aggregateWindows(
+	ctx context.Context, shardKey signal.TenantID, start, end int64, spec engine.WindowSpec,
+	matchers []fetch.Matcher, span string, read remoteWindowRead,
+) ([]engine.NamedWindowAgg, error) {
 	eq := fetch.EqualitySpecs(matchers)
 	opts := append([]cluster.Option{cluster.WithStringMatchers(fetch.StringSpecs(matchers))}, r.clusterOpts...)
-
-	aggs, err := hedgeOwners(ctx, r, "cluster.aggregate_window.hedge", shardKey,
+	aggs, err := hedgeOwners(ctx, r, span, shardKey,
 		func(ctx context.Context, addr string) ([]engine.NamedWindowAgg, error) {
-			return cluster.NewRemoteAggregator(addr, r.httpc, opts...).
-				AggregateWindow(ctx, string(shardKey), start, end, spec, eq)
+			peer := cluster.NewRemoteAggregator(addr, r.httpc, opts...)
+			return read(peer, ctx, string(shardKey), start, end, spec, eq)
 		})
 	if err != nil {
 		return nil, err
 	}
-
 	return filterNamed(aggs, matchers, func(a *engine.NamedWindowAgg) signal.Series { return a.Series }), nil
 }
 

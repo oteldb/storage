@@ -60,6 +60,10 @@ type recordPartStreamWriter struct {
 	idScratch     []byte
 
 	sinks []*columnSink
+
+	// lengthCols maps byte columns to their optional part-only length column.
+	lengthCols []int
+	lengths    []int64
 	// binds holds, per source and byte column, the binding to a table that outlives the source's
 	// next decode and the one to a table that does not; each is made on the first rows it carries,
 	// and bound counts them.
@@ -128,7 +132,7 @@ func newRecordPartStreamWriter(
 	}
 	w.w = block.NewStreamWriterTo(ctx, e.cfg.Backend, w.prefix, opts...)
 
-	cols := make([]block.Column, 0, colSchemaIdx+schema.numInts()+schema.numBytes())
+	cols := make([]block.Column, 0, colSchemaIdx+schema.numInts()+schema.numBytes()+schema.numLengthColumns())
 	cols = append(cols,
 		block.Column{Name: colStream, Kind: block.KindInt128},
 		block.Column{Name: colTs, Kind: block.KindInt64, Codec: chunk.CodecDoD, Block: true},
@@ -143,6 +147,16 @@ func newRecordPartStreamWriter(
 		col := schema.byteColumn(k)
 		cols = append(cols, block.Column{Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true})
 		w.sinks[k] = newColumnSink(schema, k)
+	}
+
+	if schema.numLengthColumns() > 0 {
+		w.lengthCols = make([]int, schema.numBytes())
+		for k := range schema.byteCols {
+			if name := schema.byteColumn(k).LengthColumn; name != "" {
+				w.lengthCols[k] = len(cols)
+				cols = append(cols, block.Column{Name: name, Kind: block.KindInt64, Codec: chunk.CodecT64, Block: true})
+			}
+		}
 	}
 
 	for i := range cols {
@@ -212,6 +226,17 @@ func (w *recordPartStreamWriter) appendBytes(
 
 	if err := b.AppendDict(g, lo, hi, nil); err != nil {
 		return err
+	}
+
+	if len(w.lengthCols) > 0 && w.lengthCols[k] != 0 {
+		dc := g.Column()
+		w.lengths = w.lengths[:0]
+		for i := lo; i < hi; i++ {
+			w.lengths = append(w.lengths, int64(len(dc.At(i))))
+		}
+		if err := w.w.AppendInt64(w.lengthCols[k], w.lengths); err != nil {
+			return err
+		}
 	}
 
 	if s := w.sinks[k]; s != nil {
@@ -325,7 +350,7 @@ func (w *recordPartStreamWriter) residentBytes() int64 {
 	for i := range w.binds {
 		n += w.binds[i].stableSide.residentBytes() + w.binds[i].framedSide.residentBytes()
 	}
-	n += int64(cap(w.idScratch)) + w.finishBytes()
+	n += int64(cap(w.idScratch)) + int64(cap(w.lengths))*8 + w.finishBytes()
 
 	for _, s := range w.sinks {
 		n += s.residentBytes()

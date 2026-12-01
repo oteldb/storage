@@ -40,7 +40,7 @@ func (e *Engine) mergeRunBytes() int64 {
 
 // mergeWindow shares half the resident allowance among source columns' read-ahead windows.
 func (e *Engine) mergeWindow(sources int) int64 {
-	columns := 1 + e.cfg.Schema.numInts() + e.cfg.Schema.numBytes()
+	columns := 1 + e.cfg.Schema.numInts() + e.cfg.Schema.numBytes() + e.cfg.Schema.numLengthColumns()
 	return min(e.mergeReadWindow, e.mergeMemoryBudgetBytes()/int64(max(sources*columns, 1))/2)
 }
 

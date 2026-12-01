@@ -21,7 +21,7 @@ func (e *Engine) flushObjectsPerPart() int64 {
 
 	var cols int64
 	if e.cfg.Schema != nil {
-		cols = int64(e.cfg.Schema.numInts() + e.cfg.Schema.numBytes() + 1)
+		cols = int64(e.cfg.Schema.numInts() + e.cfg.Schema.numBytes() + e.cfg.Schema.numLengthColumns() + 1)
 	}
 
 	return cols + fixed
