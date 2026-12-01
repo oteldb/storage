@@ -19,6 +19,7 @@ func main() {
 	in := Load(Param("src").Base(), GP64())
 	blocks := Load(Param("src").Len(), GP64())
 	out := Load(Param("dst"), GP64())
+	// Round down to complete vectors so every load stays inside src. Go handles the tail.
 	SHRQ(U8(5), blocks)
 	TESTQ(blocks, blocks)
 	JE(LabelRef("done"))
@@ -34,9 +35,12 @@ func main() {
 	value, lowercase := YMM(), YMM()
 	digit, letter, bound := YMM(), YMM(), YMM()
 	VMOVDQU(Mem{Base: in}, value)
+	// Setting ASCII bit 5 maps both letter cases into 'a' through 'z'. Keep the original bytes
+	// for the digit and uppercase checks.
 	VPOR(lowerBit, value, lowercase)
 
-	// Signed lower-bound checks exclude non-ASCII bytes.
+	// The comparisons use exclusive bounds and produce 0xff for a matching lane.
+	// Bytes above 0x7f are negative in a signed comparison and fail both lower bounds.
 	VPCMPGTB(digitLow, value, digit)
 	VPCMPGTB(value, digitHigh, bound)
 	VPAND(bound, digit, digit)
@@ -45,11 +49,14 @@ func main() {
 	VPAND(bound, letter, letter)
 
 	alnum, upper := GP32(), GP32()
+	// Movemask takes the high bit of each lane, so bit i identifies input byte i in this block.
 	VPOR(letter, digit, digit)
 	VPMOVMSKB(digit, alnum)
+	// Among the bytes already classified as letters, only uppercase sorts below '['.
 	VPCMPGTB(value, upperHigh, bound)
 	VPAND(letter, bound, bound)
 	VPMOVMSKB(bound, upper)
+	// Match tokenBlock's layout so Go can read both masks and fold only tokens with uppercase.
 	MOVL(alnum, Mem{Base: out})
 	MOVL(upper, Mem{Base: out}.Offset(4))
 
@@ -59,6 +66,7 @@ func main() {
 	JNE(LabelRef("block"))
 
 	Label("done")
+	// Clear the upper YMM halves before returning to Go to avoid AVX-to-SSE transition penalties.
 	VZEROUPPER()
 	RET()
 
