@@ -22,21 +22,22 @@ type descriptorOrdinal struct {
 }
 
 type rawDescriptorMerge struct {
-	e         *Engine
-	readers   []*seriestable.Reader
-	indexes   []*seriesindex.Index
-	postings  *seriesindex.PostingMerge
-	winners   []descriptorOrdinal
-	used      int64
-	largest   int64
-	allowance int64
-	roots     []*seriesRootHandle
+	e          *Engine
+	readers    []*seriestable.Reader
+	indexes    []*seriesindex.Index
+	postings   *seriesindex.PostingMerge
+	winners    []descriptorOrdinal
+	used       int64
+	largest    int64
+	allowance  int64
+	maxOutputs int
+	roots      []*seriesRootHandle
 }
 
 func (e *Engine) buildRawSeriesMerge(ctx context.Context, sources []*seriesRootHandle, allowance int64) (_ []*seriesRootHandle, err error) {
 	m := rawDescriptorMerge{
 		e: e, readers: make([]*seriestable.Reader, len(sources)),
-		indexes: make([]*seriesindex.Index, len(sources)), allowance: allowance,
+		indexes: make([]*seriesindex.Index, len(sources)), allowance: allowance, maxOutputs: len(sources) - 1,
 	}
 	ids := make([]postings.Postings, len(sources))
 	positions := make([]uint32, len(sources))
@@ -120,12 +121,15 @@ func (m *rawDescriptorMerge) append(ctx context.Context, id signal.SeriesID, sou
 	largest := max(m.largest, maxCanonical)
 	need := buildbudget.Add(buildbudget.Add(m.used, cost), buildbudget.Mul(max(64<<10, largest), 32))
 	if need > m.allowance {
-		if err := m.flush(ctx); err != nil {
-			return err
-		}
 		largest = maxCanonical
 		if buildbudget.Add(cost, buildbudget.Mul(max(64<<10, largest), 32)) > m.allowance {
 			return errors.New("engine: series identity exceeds merge allowance")
+		}
+		if len(m.roots)+1 >= m.maxOutputs {
+			return errDescriptorNoGain
+		}
+		if err := m.flush(ctx); err != nil {
+			return err
 		}
 	}
 	if err := m.postings.Append(source, ref, uint32(len(m.winners))); err != nil {

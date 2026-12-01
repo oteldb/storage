@@ -171,6 +171,7 @@ type Merge struct {
 	orderDeferred metric.Int64Counter
 	over          metric.Int64Counter
 	nonReducing   metric.Int64Counter
+	earlyStop     metric.Int64Counter
 	plans         metric.Int64Counter
 	planParts     metric.Int64Histogram
 	planBytes     metric.Int64Histogram
@@ -247,6 +248,11 @@ func (m *Merge) OrderDeferred(ctx context.Context, sig string) {
 
 // NonReducing accounts an ordinary merge whose output did not reduce parts or apply a required transformation.
 func (m *Merge) NonReducing(ctx context.Context, sig string) { m.nonReducing.Add(ctx, 1, sigAttr(sig)) }
+
+// EarlyStop counts ordinary merges stopped before writing a non-reducing output.
+func (m *Merge) EarlyStop(ctx context.Context, sig, limit string) {
+	m.earlyStop.Add(ctx, 1, metric.WithAttributes(attribute.String("signal", sig), attribute.String("limit", limit)))
+}
 
 // OverBudget accounts bytes a merge needed beyond the whole process merge budget: it ran alone, with
 // the whole budget reserved, and held that much more.
@@ -696,6 +702,7 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		deferred: b.counter("storage.merge.deferred",
 			"merges that selected parts but could not claim the process merge memory budget", "{merge}"),
 		nonReducing: b.counter("storage.merge.non_reducing", "ordinary merges discarded without useful output reduction", "{merge}"),
+		earlyStop:   b.counter("storage.merge.early_stop", "ordinary merges stopped before writing a non-reducing output", "{merge}"),
 		over: b.counter("storage.merge.over_budget_bytes",
 			"bytes merges needed beyond the whole process merge memory budget", "By"),
 	}

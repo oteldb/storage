@@ -2283,6 +2283,10 @@ Clustered engines, replica refresh, unclaimed loading and Reset reject this mode
 catalogs require migration and are rejected; readers without the option reject v9 roots before
 mutating the catalog or sweeping objects. Canonical IDs and replicated frames are unchanged.
 
+Descriptor compaction stops before finalizing the last permitted output when a further
+unique identity would require as many roots as the input set. The exact input digests and
+writer allowance suppress repeated trials; discarded private roots never enter the catalog.
+
 Strict merge coverage uses a checked SMAX cursor with one 32 KiB window per input. SIDX and
 SMAX ordinals must name identical canonical IDs; known merge positions bypass repeated ID seeks.
 Validation never substitutes sample timestamps for missing coverage. Byte-based retention counts
