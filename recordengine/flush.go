@@ -359,6 +359,23 @@ func writePart(
 		}
 	}
 
+	for k := range schema.byteCols {
+		name := schema.byteColumn(k).LengthColumn
+		if name == "" {
+			continue
+		}
+		offsets := f.cols.bytes[k].offsets
+		lengths := make([]int64, f.len())
+		for i := range lengths {
+			lengths[i] = int64(offsets[i+1] - offsets[i])
+		}
+		if err := w.AddColumn(block.Column{
+			Name: name, Kind: block.KindInt64, Codec: chunk.CodecT64, Int64: lengths, Block: true,
+		}); err != nil {
+			return err
+		}
+	}
+
 	if err := block.WritePart(ctx, b, prefix, w); err != nil {
 		return errors.Wrapf(err, "write part %q", prefix)
 	}

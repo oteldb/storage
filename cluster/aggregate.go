@@ -280,9 +280,6 @@ func matchersFromEq(eq []fetch.EqualMatcher) []fetch.Matcher {
 
 // AggregateHandler returns the HTTP handler that serves an aggregate from the local store. Mount it
 // at [AggregatePath].
-// the shared halves (body read, matcher rebuild) are already factored out.
-//
-//nolint:dupl // same shape as the sibling handler, but the decoded request types differ;
 func AggregateHandler(fn AggregateFunc, opts ...Option) http.Handler {
 	o := resolveOpts(opts)
 

@@ -908,6 +908,14 @@ what its batch's records reference (profiles resolve no stack for a dropped zero
 the accumulator is already exact. The primary still forwards the rejected write's delta, so replicas
 receive it. Their own refresh or flush retains it away the same way.
 
+Log parts store `body_len` as an additional integer column. Flush derives it from byte offsets,
+and compaction derives it from the payload already passing through the merge writer. It is part
+metadata and leaves the ingest batch, replication payload, and WAL layout unchanged.
+
+The byte-volume scan folds head offsets and persisted lengths into per-stream windows. Old parts
+use a body cursor to get lengths and release their read reservation before advancing to the next
+part. The storage owner ships window totals with stream identities for matcher rechecks.
+
 ## Cost attribution
 
 `Engine.StreamCost` (`streamcost.go`) attributes the live parts to streams — or to a label's values

@@ -338,6 +338,10 @@ keeps the full requested N and timestamp boundary ties; the consumer still order
 globally. Malformed option counts, names, limits and directions are validated before projection
 metadata is allocated.
 
+The log byte-volume RPC uses the window aggregate codec on its own endpoint. Owners compute
+per-stream body byte totals and row counts. Stream identities let the querier apply matcher
+callbacks to the bucketed results. A 404 from an older owner selects the ordinary fetch path.
+
 Enumeration RPCs (series, keys, values, side store, aggregate) fan out the same
 hedged way. The **values** RPC (`/internal/values`) is the one enumeration with its own request
 shape rather than `EncodeFetchRequest`: it carries a column name (or an attribute key) and a limit. The series RPC is **signal-dispatched**: one endpoint enumerates stream identities for

@@ -437,6 +437,7 @@ func (s *Storage) startCluster(ctx context.Context, cfg *cluster.Config) error {
 	// Metric aggregate pushdown: disjoint step buckets, and the overlapping-window variant.
 	mux.Handle(cluster.AggregatePath, cluster.AggregateHandler(s.localAggregate, s.clusterOpts...))
 	mux.Handle(cluster.AggregateWindowPath, cluster.AggregateWindowHandler(s.localAggregateWindow, s.clusterOpts...))
+	mux.Handle(cluster.LogByteVolumePath, cluster.LogByteVolumeHandler(s.localLogByteVolume, s.clusterOpts...))
 	// record-signal series enumeration (log/trace/profile)
 	mux.Handle(cluster.SeriesPath, cluster.SeriesHandler(s.localSeries, s.clusterOpts...))
 	// record-signal attribute-key enumeration

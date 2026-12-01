@@ -50,6 +50,9 @@ type Column struct {
 	Kind  Kind
 	Codec chunk.Codec
 	Bloom BloomMode
+
+	// LengthColumn denotes a part-only int64 column holding len(value) for each byte cell.
+	LengthColumn string
 }
 
 // colRef locates a column within its kind's vector (recordCols.ints or recordCols.bytes).
@@ -87,6 +90,16 @@ func NewSchema(cols ...Column) *Schema {
 // numInts / numBytes are the column counts per kind.
 func (s *Schema) numInts() int  { return len(s.intCols) }
 func (s *Schema) numBytes() int { return len(s.byteCols) }
+
+func (s *Schema) numLengthColumns() int {
+	n := 0
+	for k := range s.byteCols {
+		if s.byteColumn(k).LengthColumn != "" {
+			n++
+		}
+	}
+	return n
+}
 
 // ref returns the location of the named column, or false if the schema has no such column (e.g. a
 // per-record attribute key, which is not a fixed column).

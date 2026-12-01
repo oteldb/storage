@@ -133,10 +133,11 @@ func DecodeWindowAggregates(data []byte) ([]engine.NamedWindowAgg, error) {
 
 // AggregateWindowHandler returns the HTTP handler that serves an overlapping-window aggregate from
 // the local store. Mount it at [AggregateWindowPath].
-// the shared halves (body read, matcher rebuild) are already factored out.
-//
-//nolint:dupl // same shape as the sibling handler, but the decoded request types differ;
 func AggregateWindowHandler(fn AggregateWindowFunc, opts ...Option) http.Handler {
+	return aggregateWindowHandler(fn, "cluster.serve.aggregate_window", opts...)
+}
+
+func aggregateWindowHandler(fn AggregateWindowFunc, spanName string, opts ...Option) http.Handler {
 	o := resolveOpts(opts)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -152,7 +153,7 @@ func AggregateWindowHandler(fn AggregateWindowFunc, opts ...Option) http.Handler
 			return
 		}
 
-		ctx, span := o.Tracer.Start(obs.ExtractHTTP(req.Context(), req.Header), "cluster.serve.aggregate_window") // join the caller's trace
+		ctx, span := o.Tracer.Start(obs.ExtractHTTP(req.Context(), req.Header), spanName) // join the caller's trace
 		defer func() { endSpan(span, err) }()
 
 		var aggs []engine.NamedWindowAgg
