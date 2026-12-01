@@ -35,9 +35,14 @@ func TestNonReducingMerges(t *testing.T) {
 	o.Merge.NonReducing(t.Context(), "log")
 	o.Merge.NonReducing(t.Context(), "log")
 	o.Merge.NonReducing(t.Context(), "exemplar")
+	o.Merge.Discarded(t.Context(), "log", 1024)
+	o.Merge.Discarded(t.Context(), "log", 500)
+	o.Merge.RewriteBackoff(t.Context(), "log")
 	rm := collect()
 	assert.Equal(t, int64(2), counterSum(t, rm, "storage.merge.non_reducing", map[string]string{"signal": "log"}))
 	assert.Equal(t, int64(1), counterSum(t, rm, "storage.merge.non_reducing", map[string]string{"signal": "exemplar"}))
+	assert.Equal(t, int64(1524), counterSum(t, rm, "storage.merge.discarded_bytes", map[string]string{"signal": "log"}))
+	assert.Equal(t, int64(1), counterSum(t, rm, "storage.merge.rewrite_backoff", map[string]string{"signal": "log"}))
 }
 
 func TestNumericMergePlanningMetrics(t *testing.T) {

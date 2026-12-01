@@ -1,17 +1,18 @@
 package recordengine
 
 import (
+	"slices"
+
 	"github.com/oteldb/storage/encoding/compress"
 	"github.com/oteldb/storage/internal/retention"
 	"github.com/oteldb/storage/internal/timebucket"
 )
 
 func (e *Engine) selectMergeParts(src []*part, opts MergeOptions, capBytes int64) []*part {
-	return e.selectMergePartsProfile(src, opts, capBytes, e.mergeProfile())
+	return e.selectMergePartsProfile(src, e.retentionOptions(opts), capBytes, e.mergeProfile())
 }
 
 func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capBytes int64, profile mergeProfile) []*part {
-	opts = e.retentionOptions(opts)
 	idle := int(e.idleMerges.Load())
 	if opts.Force {
 		idle = mergeIdleRounds
@@ -28,7 +29,13 @@ func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capByte
 	}
 	var expected func([]*part) int
 	if !e.mergeFeedback.empty() {
-		expected = func(run []*part) int { return e.mergeFeedback.expected(run, profile, capBytes) }
+		expected = func(run []*part) int {
+			// A useful transformation may still be bundled with a ladder merge.
+			if opts.RetainFrom > 0 && slices.ContainsFunc(run, func(p *part) bool { return retentionForces(p, opts.RetainFrom) }) {
+				return 1
+			}
+			return e.mergeFeedback.plan(run, profile, capBytes, opts.Background && !opts.Force)
+		}
 	}
 	if selected := selectLadderGroupExpected(src, capBytes, idle, expected); len(selected) > 0 {
 		return selected
@@ -39,6 +46,10 @@ func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capByte
 	return timebucket.Forced(src, partSpan, (*part).sizeBytes, e.compressionForces,
 		// Balanced compaction already had its turn; do not fill a compression-only rewrite with cold neighbors.
 		func(*part) bool { return true }, capBytes, maxTierParts)
+}
+
+func (e *Engine) speculativeMergeBackoff(opts MergeOptions, capBytes int64) bool {
+	return opts.Background && !opts.Force && e.mergeFeedback.backedOff(e.mergeProfile(), capBytes)
 }
 
 func (e *Engine) compressionForces(p *part) bool {

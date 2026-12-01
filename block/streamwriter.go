@@ -40,8 +40,9 @@ type StreamWriter struct {
 	prefix string
 
 	// omitConstAt is -1 when OmitConstColumn was not called.
-	omitConstAt  int
-	omitConstVal float64
+	omitConstAt   int
+	omitConstVal  float64
+	storedColumns int64
 }
 
 // NewStreamWriter returns a [StreamWriter] with the given options applied. It takes the same
@@ -333,6 +334,23 @@ func (w *StreamWriter) Rows() int {
 // Returned granules remain valid after the writer is discarded.
 func (w *StreamWriter) Marks() Marks { return w.marks }
 
+// StoredColumnBytes returns the number of column bytes in the finished part.
+func (w *StreamWriter) StoredColumnBytes() int64 { return w.storedColumns }
+
+// StreamedColumnBytes returns bytes already accepted by incremental object writers.
+func (w *StreamWriter) StreamedColumnBytes() int64 {
+	var bytes int64
+	for _, c := range w.cols {
+		if c.blk != nil {
+			bytes += c.blk.written
+		}
+		if c.alt != nil {
+			bytes += c.alt.written
+		}
+	}
+	return bytes
+}
+
 // EncodedBytes returns the compressed bytes accumulated so far, what a caller seals a part on when
 // the target is a size on disk.
 //
@@ -481,10 +499,11 @@ func (w *StreamWriter) buildInto(scratch *StreamBuildScratch) (builtPart, error)
 	scratch.marks = marks.Encode(scratch.marks[:0])
 	encodedMarks := scratch.marks
 
-	m.DiskBytes = int64(len(encodedMarks))
+	w.storedColumns = 0
 	for i := range descs {
-		m.DiskBytes += descs[i].Bytes
+		w.storedColumns += descs[i].Bytes
 	}
+	m.DiskBytes = int64(len(encodedMarks)) + w.storedColumns
 
 	// Only the columns the part keeps: an omitted const column contributes no decoded bytes to a
 	// reader of this part.

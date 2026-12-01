@@ -28,6 +28,8 @@ type MergeShape struct {
 	WaiveAfter     int
 	// NonReducingMerges counts rejected ordinary rewrites, not durable part changes.
 	NonReducingMerges uint64
+	// RewriteBackoff indicates that the background speculative rewrite budget is exhausted.
+	RewriteBackoff bool
 }
 
 // MergeShape is [Engine.MergeShapeWith] without retention.
@@ -51,9 +53,10 @@ func (e *Engine) MergeShapeWith(opts MergeOptions) MergeShape {
 
 // shapeOf summarizes what the selector sees in src at the given retention cutoff and seal threshold.
 func (e *Engine) shapeOf(src []*part, opts MergeOptions, capBytes int64) MergeShape {
+	opts = e.retentionOptions(opts)
 	unsealed := unsealedOf(src, capBytes)
 	bySize, _ := eligibleBySize(src, capBytes)
-	_, _, best := scanRuns(bySize, capBytes)
+	_, _, best := scanRuns(bySize, capBytes, nil)
 
 	var bytes int64
 	for _, p := range src {
@@ -83,6 +86,7 @@ func (e *Engine) shapeOf(src []*part, opts MergeOptions, capBytes int64) MergeSh
 		MinTierParts:     minTierParts,
 		BestMultiplier:   best, IdleRounds: int(e.idleMerges.Load()), WaiveAfter: mergeIdleRounds,
 		NonReducingMerges: e.nonReducingMerges.Load(),
+		RewriteBackoff:    e.speculativeMergeBackoff(opts, capBytes),
 	}
 }
 

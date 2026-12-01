@@ -162,21 +162,23 @@ func (f *Flush) Record(ctx context.Context, sig string, dur time.Duration, rows,
 
 // Merge instruments a background merge (compaction/retention/downsample/recompress).
 type Merge struct {
-	total         metric.Int64Counter
-	duration      metric.Float64Histogram
-	parts         metric.Int64Histogram
-	bytesIn       metric.Int64Counter
-	bytesOut      metric.Int64Counter
-	deferred      metric.Int64Counter
-	orderDeferred metric.Int64Counter
-	over          metric.Int64Counter
-	nonReducing   metric.Int64Counter
-	earlyStop     metric.Int64Counter
-	plans         metric.Int64Counter
-	planParts     metric.Int64Histogram
-	planBytes     metric.Int64Histogram
-	outputs       metric.Int64Histogram
-	refused       metric.Int64Counter
+	total          metric.Int64Counter
+	duration       metric.Float64Histogram
+	parts          metric.Int64Histogram
+	bytesIn        metric.Int64Counter
+	bytesOut       metric.Int64Counter
+	deferred       metric.Int64Counter
+	orderDeferred  metric.Int64Counter
+	over           metric.Int64Counter
+	nonReducing    metric.Int64Counter
+	earlyStop      metric.Int64Counter
+	discarded      metric.Int64Counter
+	rewriteBackoff metric.Int64Counter
+	plans          metric.Int64Counter
+	planParts      metric.Int64Histogram
+	planBytes      metric.Int64Histogram
+	outputs        metric.Int64Histogram
+	refused        metric.Int64Counter
 }
 
 // Plan separates memory selection from process-pool admission for numeric merges.
@@ -252,6 +254,16 @@ func (m *Merge) NonReducing(ctx context.Context, sig string) { m.nonReducing.Add
 // EarlyStop counts ordinary merges stopped before writing a non-reducing output.
 func (m *Merge) EarlyStop(ctx context.Context, sig, limit string) {
 	m.earlyStop.Add(ctx, 1, metric.WithAttributes(attribute.String("signal", sig), attribute.String("limit", limit)))
+}
+
+// Discarded records stored column bytes discarded after rejecting an ordinary merge.
+func (m *Merge) Discarded(ctx context.Context, sig string, bytes int64) {
+	m.discarded.Add(ctx, bytes, sigAttr(sig))
+}
+
+// RewriteBackoff records a record merge bucket exhausting its speculative rewrite budget.
+func (m *Merge) RewriteBackoff(ctx context.Context, sig string) {
+	m.rewriteBackoff.Add(ctx, 1, sigAttr(sig))
 }
 
 // OverBudget accounts bytes a merge needed beyond the whole process merge budget: it ran alone, with
@@ -701,8 +713,10 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		orderDeferred: b.counter("storage.merge.order_deferred", "merges deferred to preserve newer sample precedence", "{merge}"),
 		deferred: b.counter("storage.merge.deferred",
 			"merges that selected parts but could not claim the process merge memory budget", "{merge}"),
-		nonReducing: b.counter("storage.merge.non_reducing", "ordinary merges discarded without useful output reduction", "{merge}"),
-		earlyStop:   b.counter("storage.merge.early_stop", "ordinary merges stopped before writing a non-reducing output", "{merge}"),
+		nonReducing:    b.counter("storage.merge.non_reducing", "ordinary merges discarded without useful output reduction", "{merge}"),
+		earlyStop:      b.counter("storage.merge.early_stop", "ordinary merges stopped before writing a non-reducing output", "{merge}"),
+		discarded:      b.counter("storage.merge.discarded_bytes", "stored and staged column bytes discarded from non-reducing merges", "By"),
+		rewriteBackoff: b.counter("storage.merge.rewrite_backoff", "record merge rewrite budget exhaustions", "{backoff}"),
 		over: b.counter("storage.merge.over_budget_bytes",
 			"bytes merges needed beyond the whole process merge memory budget", "By"),
 	}

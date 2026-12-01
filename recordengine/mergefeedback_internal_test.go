@@ -10,6 +10,11 @@ import (
 	"github.com/oteldb/storage/encoding/compress"
 )
 
+func (f *mergeFeedback) record(parts []*part, profile mergeProfile, capBytes int64, outputs []*part) {
+	diskLimited := slices.ContainsFunc(outputs, func(p *part) bool { return p.mergeDiskSealed })
+	f.observe(parts, parts, profile, capBytes, len(outputs), diskLimited, 0, 0)
+}
+
 func TestMergeFeedbackInvalidation(t *testing.T) {
 	t.Parallel()
 	a, b, c := partOfSize(0, 10), partOfSize(1, 10), partOfSize(2, 10)
@@ -65,19 +70,44 @@ func TestMergeFeedbackAllowsOtherWork(t *testing.T) {
 	assert.Empty(t, e.mergeFeedback.runs)
 }
 
-func TestRecordMergeCostPerRemovedPart(t *testing.T) {
+func TestRecordMergeRejectsUnbalancedAndKnownNonReducingRuns(t *testing.T) {
 	t.Parallel()
 	const mib = 1 << 20
 	parts := []*part{partOfSize(0, mib), partOfSize(1, mib), partOfSize(2, 10*mib), partOfSize(3, 10*mib), partOfSize(4, 10*mib)}
-	assert.Equal(t, parts[:2], pickMergeRun(parts, 0, 0), "the cheapest part removal wins over the largest multiplier")
+	assert.Equal(t, parts[2:], pickMergeRun(parts, 0, 0), "an unbalanced run cannot win by part count")
 	outputCount := func(run []*part) int {
-		if len(run) == 2 && run[0] == parts[0] {
-			return 2
+		if run[0] == parts[2] {
+			return len(run)
 		}
 		return 1
 	}
 	selected := pickMergeRunExpected(parts, 0, 0, outputCount)
-	assert.Equal(t, parts[2:], selected, "a measured non-reducing run must give way")
+	assert.Equal(t, parts[:2], selected, "a measured non-reducing run must give way")
+}
+
+func TestRecordMergeRanksRunsWithinLevel(t *testing.T) {
+	t.Parallel()
+
+	const mib = 1 << 20
+	a, b := partOfSize(0, mib), partOfSize(1, mib)
+	c, d, e := partOfSize(2, 2*mib), partOfSize(3, 2*mib), partOfSize(4, 2*mib)
+	a.minTime, a.maxTime, b.minTime, b.maxTime = 2*hour, 2*hour+1, 2*hour, 2*hour+1
+	src := []*part{e, d, c, b, a}
+
+	got := selectLadderGroupExpected(src, 0, 0, nil)
+	assert.Equal(t, []*part{e, d, c}, got, "larger net reduction wins even when a pair has lower cost")
+	estimates := func(run []*part) int {
+		if len(run) == 3 {
+			return 2
+		}
+		return 1
+	}
+	got = selectLadderGroupExpected(src, 0, 0, estimates)
+	assert.Equal(t, []*part{b, a}, got, "lower cost wins for the same net reduction")
+
+	c.diskBytes, d.diskBytes = mib, mib
+	got = selectLadderGroupExpected([]*part{d, c, b, a}, 0, 0, estimates)
+	assert.Equal(t, []*part{b, a}, got, "the oldest input part breaks a tie independently of its data timestamps")
 }
 
 func TestUsefulMergeTransformations(t *testing.T) {
