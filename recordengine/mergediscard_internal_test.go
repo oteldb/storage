@@ -26,7 +26,7 @@ var errInjected = errors.New("injected")
 
 // compactParts is [Engine.compact] with the abandoned outputs deleted, as [Engine.merge] does.
 func (e *Engine) compactParts(ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant) ([]*part, error) {
-	out, abandoned, err := e.compact(ctx, src, start, capBytes, grant)
+	out, abandoned, err := e.compact(ctx, src, start, capBytes, grant, nil)
 	e.discardOutputs(ctx, abandoned)
 
 	return out, err

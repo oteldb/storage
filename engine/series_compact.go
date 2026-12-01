@@ -68,13 +68,13 @@ func (e *Engine) compactSeriesRuns(ctx context.Context, background bool) (bool, 
 	}
 	defer release()
 	outputs, err := e.buildSeriesMerge(ctx, sources, allowance-scratch)
+	if errors.Is(err, errDescriptorNoGain) {
+		e.seriesNoGain.remember(attempt)
+		e.cfg.Obs.Merge.EarlyStop(ctx, metricSignal, "descriptor")
+		return false, nil
+	}
 	if err != nil {
 		return false, err
-	}
-	if len(outputs) >= len(sources) {
-		e.seriesNoGain.remember(attempt)
-		e.discardSeriesOutputs(ctx, outputs)
-		return false, nil
 	}
 	keep := false
 	defer func() {
@@ -148,7 +148,7 @@ func (e *Engine) buildSeriesMerge(ctx context.Context, sources []*seriesRootHand
 		live[i] = iterators[i].Next()
 	}
 
-	output := seriesMergeOutput{engine: e, ctx: ctx, allowance: allowance, first: true}
+	output := seriesMergeOutput{engine: e, ctx: ctx, allowance: allowance, maxOutputs: len(sources) - 1, first: true}
 	defer func() {
 		if err != nil {
 			e.discardSeriesOutputs(ctx, output.roots)
@@ -187,16 +187,19 @@ func nextSeriesSource(iterators []*seriestable.Iterator, live []bool) int {
 	return selected
 }
 
+var errDescriptorNoGain = errors.New("engine: descriptor compaction needs as many outputs as inputs")
+
 type seriesMergeOutput struct {
-	engine    *Engine
-	ctx       context.Context //nolint:containedctx // One merge owns the output writer and context.
-	allowance int64
-	roots     []*seriesRootHandle
-	builder   seriestable.Builder
-	previous  signal.SeriesID
-	canonical []byte
-	identity  signal.Series
-	first     bool
+	engine     *Engine
+	ctx        context.Context //nolint:containedctx // One merge owns the output writer and context.
+	allowance  int64
+	maxOutputs int
+	roots      []*seriesRootHandle
+	builder    seriestable.Builder
+	previous   signal.SeriesID
+	canonical  []byte
+	identity   signal.Series
+	first      bool
 }
 
 func (o *seriesMergeOutput) flush() error {
@@ -229,11 +232,14 @@ func (o *seriesMergeOutput) add(id signal.SeriesID, raw []byte) error {
 	single := buildbudget.Mul(int64(len(raw))+512, 128)
 	prospective := buildbudget.Add(o.builder.Bytes(), buildbudget.Add(4*o.builder.EncodedBound(), single))
 	if prospective > o.allowance {
+		if single > o.allowance {
+			return errors.New("engine: series identity exceeds merge allowance")
+		}
+		if len(o.roots)+1 >= o.maxOutputs {
+			return errDescriptorNoGain
+		}
 		if err := o.flush(); err != nil {
 			return err
-		}
-		if buildbudget.Add(o.builder.Bytes(), single) > o.allowance {
-			return errors.New("engine: series identity exceeds merge allowance")
 		}
 	}
 	used, err := signal.DecodeSeriesInto(&o.identity, raw)

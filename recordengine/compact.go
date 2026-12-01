@@ -87,16 +87,11 @@ func pickMergeRunExpected(src []*part, capBytes int64, idle int, expected func([
 		return nil
 	}
 
-	best, fallback, _ := scanRunsExpected(bySize, capBytes, expected)
-	if best == nil {
-		if idle < mergeIdleRounds {
-			return nil
-		}
-
+	best, fallback, _ := scanRuns(bySize, capBytes, expected)
+	if best.run == nil && idle >= mergeIdleRounds {
 		best = fallback
 	}
-
-	return inSrcOrder(best, order)
+	return inSrcOrder(best.run, order)
 }
 
 // eligibleBySize returns the unsealed parts ordered by size, plus each part's position in src so
@@ -118,19 +113,16 @@ func eligibleBySize(src []*part, capBytes int64) ([]*part, map[*part]int) {
 			return c
 		}
 
-		return cmp.Compare(order[a], order[b])
+		return cmp.Compare(a.prefix, b.prefix)
 	})
 
 	return bySize, order
 }
 
-// scanRuns returns the cheapest qualifying and unguarded runs, plus the largest balance multiplier.
-func scanRuns(bySize []*part, capBytes int64) (best, fallback []*part, bestMultiplier float64) {
-	return scanRunsExpected(bySize, capBytes, nil)
-}
-
-func scanRunsExpected(bySize []*part, capBytes int64, expected func([]*part) int) (best, fallback []*part, bestMultiplier float64) {
-	bestCost, fallbackCost := 0.0, 0.0
+// scanRuns returns the best qualifying and unguarded runs, plus the largest balance multiplier.
+func scanRuns(bySize []*part, capBytes int64, expected func([]*part) int) (
+	best, fallback mergeCandidate, bestMultiplier float64,
+) {
 	for n := minTierParts; n <= min(maxTierParts, len(bySize)); n++ {
 		for i := 0; i+n <= len(bySize); i++ {
 			run := bySize[i : i+n]
@@ -149,18 +141,48 @@ func scanRunsExpected(bySize []*part, capBytes int64, expected func([]*part) int
 			if removed <= 0 {
 				continue
 			}
-			cost := float64(total) / float64(removed)
+			score := scoreMergeRun(run, total, removed)
 			m := float64(total) / float64(run[n-1].sizeBytes())
 			bestMultiplier = max(bestMultiplier, m)
-			if fallback == nil || cost < fallbackCost || (cost == fallbackCost && len(run) > len(fallback)) {
-				fallbackCost, fallback = cost, run
+			if score.betterThan(fallback.score) {
+				fallback = mergeCandidate{run: run, score: score}
 			}
-			if runQualifies(run, total, m) && (best == nil || cost < bestCost || (cost == bestCost && len(run) > len(best))) {
-				bestCost, best = cost, run
+			if runQualifies(run, total, m) && score.betterThan(best.score) {
+				best = mergeCandidate{run: run, score: score}
 			}
 		}
 	}
 	return best, fallback, bestMultiplier
+}
+
+type mergeCandidate struct {
+	run   []*part
+	score mergeRunScore
+}
+
+type mergeRunScore struct {
+	removed int
+	cost    float64
+	oldest  string
+}
+
+func scoreMergeRun(run []*part, total int64, removed int) mergeRunScore {
+	oldest := run[0].prefix
+	for _, p := range run[1:] {
+		oldest = min(oldest, p.prefix)
+	}
+	return mergeRunScore{removed: removed, cost: float64(total) / float64(removed), oldest: oldest}
+}
+
+func (s mergeRunScore) betterThan(other mergeRunScore) bool {
+	if s.removed != other.removed {
+		return s.removed > other.removed
+	}
+	if s.cost != other.cost {
+		return s.cost < other.cost
+	}
+	// Part ids sort by creation time even when their data timestamps overlap.
+	return s.oldest < other.oldest
 }
 
 // runQualifies reports whether a run is worth merging on its own merits. Both tests argue about the

@@ -3,6 +3,7 @@ package recordengine
 import (
 	"context"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -174,7 +175,9 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 	selected := e.selectMergePartsProfile(src, opts, capBytes, profile)
 	if len(selected) == 0 {
 		if dropped == 0 {
-			e.idleMerges.Add(1)
+			if !e.speculativeMergeBackoff(opts, capBytes) {
+				e.idleMerges.Add(1)
+			}
 			// A no-op is indistinguishable from a healthy engine without the shape of what it looked
 			// at; these are the exact inputs to that decision (mirrors the metric engine).
 			sh := e.shapeOf(src, opts, capBytes)
@@ -183,7 +186,8 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 				zap.Int("parts", sh.Parts), zap.Int("sealed", sh.Sealed),
 				zap.Int64("cap_bytes", sh.CapBytes), zap.Int("eligible", sh.Backlog),
 				zap.Float64("best_multiplier", sh.BestMultiplier),
-				zap.Int("idle_rounds", sh.IdleRounds), zap.Int("waive_after", sh.WaiveAfter))
+				zap.Int("idle_rounds", sh.IdleRounds), zap.Int("waive_after", sh.WaiveAfter),
+				zap.Bool("rewrite_backoff", sh.RewriteBackoff))
 		}
 
 		e.mergeDeferred.Store(false)
@@ -219,8 +223,17 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 	// they cannot be reclaimed underneath this read.
 	bytesIn := partsBytes(selected)
 
-	newParts, discard, err := e.compact(ctx, selected, start, capBytes, grant)
+	var trial *recordMergeTrial
+	if opts.Background && !opts.Force && e.requiresReduction(selected, start) {
+		trial = &recordMergeTrial{maxOutputs: len(selected) - 1}
+	}
+	newParts, discard, err := e.compact(ctx, selected, start, capBytes, grant, trial)
 	*abandoned = discard
+	if errors.Is(err, errMergeNoGain) {
+		e.cfg.Obs.Merge.EarlyStop(ctx, e.cfg.Signal, trial.limit)
+		e.rejectMerge(ctx, src, selected, profile, capBytes, len(selected), trial.diskLimited, trial.discarded, trial.rowsPerOutput)
+		return mergeResult{parts: dropped}, nil
+	}
 
 	if errors.Is(err, errMergeDeclined) {
 		return e.deferMerge(ctx, dropped, len(selected)), nil
@@ -231,15 +244,12 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 	}
 
 	if !e.usefulMerge(selected, newParts) {
-		e.mu.RLock()
-		e.mergeFeedback.record(selected, profile, capBytes, newParts)
-		e.mergeFeedback.prune(e.parts)
-		e.mu.RUnlock()
-		e.nonReducingMerges.Add(1)
-		e.cfg.Obs.Merge.NonReducing(ctx, e.cfg.Signal)
-		zctx.From(ctx).Debug("merge rejected without part reduction or required transformation",
-			zap.String("signal", e.cfg.Signal), zap.String("prefix", e.cfg.Prefix),
-			zap.Int("parts_in", len(selected)), zap.Int("parts_out", len(newParts)))
+		diskLimited := slices.ContainsFunc(newParts, func(p *part) bool { return p.mergeDiskSealed })
+		e.rejectMerge(ctx, src, selected, profile, capBytes, len(newParts), diskLimited, partsBytes(newParts),
+			partRows(newParts)/int64(len(newParts)))
+		for _, p := range newParts {
+			p.closeReaders()
+		}
 		*abandoned = append(*abandoned, newParts...)
 		return mergeResult{parts: dropped}, nil
 	}
@@ -436,14 +446,14 @@ func (e *Engine) mergeSidecars(ctx context.Context, old []*part, newPrefix strin
 // compact streams selected inputs into day writers, sealing on encoded bytes and resident state.
 // It returns both published candidates and the failed attempts' outputs to discard.
 func (e *Engine) compact(
-	ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant,
+	ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant, trial *recordMergeTrial,
 ) (out, abandoned []*part, err error) {
 	if grant == nil {
 		grant = &mergeGrant{bytes: e.mergeGrantBytes(ctx, src)}
 	}
 
 	for {
-		out, err = e.compactStreamed(ctx, src, start, capBytes, grant)
+		out, err = e.compactStreamed(ctx, src, start, capBytes, grant, trial)
 		if err == nil {
 			return out, abandoned, nil
 		}
@@ -491,10 +501,13 @@ func (e *Engine) discardOutputs(ctx context.Context, parts []*part) {
 // compactStreamed is one attempt at [Engine.compact]. Once it has written a part, a failure returns
 // the parts it sealed, and the one it failed to finish, with the error.
 func (e *Engine) compactStreamed(
-	ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant,
+	ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant, trial *recordMergeTrial,
 ) ([]*part, error) {
+	ctx = obs.WithWritePhase(ctx, "record_merge")
 	partBytes := e.mergePartBytes(capBytes)
 	runBytes := e.mergeRunBytes()
+
+	trial.start(src)
 
 	// One set of compressors for every day writer of the merge: a pool per writer would keep an
 	// encoder per open day.
@@ -512,43 +525,18 @@ func (e *Engine) compactStreamed(
 
 	e.reportOverBudget(ctx, grant.bytes)
 
-	var (
-		sealed    []sealedPart
-		finishing []string
-	)
-
-	// What a failed attempt leaves behind: the parts it wrote, by prefix, for the caller to delete.
-	written := func() []*part {
-		out := make([]*part, 0, len(sealed)+len(finishing))
-		for _, s := range sealed {
-			out = append(out, &part{prefix: s.prefix})
-		}
-
-		for _, prefix := range finishing {
-			out = append(out, &part{prefix: prefix})
-		}
-
-		return out
-	}
+	outputs := recordMergeOutputs{trial: trial}
 
 	router := timebucket.Router[*recordPartStreamWriter]{
 		Open: func(int64) (*recordPartStreamWriter, error) {
+			if err := trial.open(len(outputs.sealed)); err != nil {
+				return nil, err
+			}
 			return newRecordPartStreamWriter(ctx, e, src, coders)
 		},
-		Finish: func(w *recordPartStreamWriter) error {
-			s, err := w.finish(ctx)
-			if err != nil {
-				finishing = append(finishing, w.prefix)
-
-				return err
-			}
-
-			sealed = append(sealed, s)
-
-			return nil
-		},
+		Finish:        func(w *recordPartStreamWriter) error { return outputs.finish(ctx, w) },
 		Resident:      (*recordPartStreamWriter).residentBytes,
-		Held:          func() int64 { return int64(len(sealed)) * sealedPartBytes },
+		Held:          func() int64 { return int64(len(outputs.sealed)) * sealedPartBytes },
 		MaxOpen:       timebucket.MaxOpenWriters,
 		ResidentLimit: writerLimit,
 		ReserveRun:    appendReserve,
@@ -572,7 +560,7 @@ func (e *Engine) compactStreamed(
 		}
 
 		if err := heap.reset(sources, id, start); err != nil {
-			return written(), err
+			return outputs.written(), err
 		}
 
 		u := idToU128(id)
@@ -582,25 +570,27 @@ func (e *Engine) compactStreamed(
 			dayEnd := timebucket.End(ts, timebucket.Top())
 
 			err := router.Append(ts, func(w *recordPartStreamWriter) (bool, error) {
+				before := w.rows
 				if err := heap.fill(w, u, dayEnd, runBytes); err != nil {
 					return false, err
 				}
+				trial.appended(w.rows - before)
 
 				w.diskSealed = partBytes > 0 && w.w.EncodedBytes() >= partBytes
 				return w.diskSealed, nil
 			})
 			if err != nil {
-				return written(), err
+				return outputs.written(), err
 			}
 		}
 	}
 
 	if err := checkDrained(src, sources); err != nil {
-		return written(), err
+		return outputs.written(), err
 	}
 
 	if err := router.Close(); err != nil {
-		return written(), err
+		return outputs.written(), err
 	}
 
 	// The writers are finished; the sources and the coders go before the outputs open.
@@ -608,9 +598,9 @@ func (e *Engine) compactStreamed(
 
 	coders = nil
 
-	out, err := e.openSealed(ctx, sealed, grant)
+	out, err := e.openSealed(ctx, outputs.sealed, grant)
 	if err != nil {
-		return written(), err
+		return outputs.written(), err
 	}
 
 	if mergeResidentObserver != nil {

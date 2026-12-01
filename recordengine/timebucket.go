@@ -68,10 +68,8 @@ func partitionGroups(src []*part, level int64) ([]int64, [][]*part) {
 	return starts, out
 }
 
-// selectLadderGroup walks the ladder from the narrowest level up and returns the first tier group
-// found in any bucket. Narrowest-first is what makes the ladder a ladder: a bucket's parts are
-// collapsed at level L before the result is eligible to merge with its neighbors at level L+1, so
-// each part is rewritten once per level rather than repeatedly at the widest one.
+// selectLadderGroup ranks runs at the narrowest eligible level. Compacting a bucket before
+// promoting it limits how often its parts are rewritten.
 func selectLadderGroup(src []*part, capBytes int64, force bool) []*part {
 	idle := 0
 	if force {
@@ -88,15 +86,26 @@ func selectLadderGroupExpected(src []*part, capBytes int64, idle int, expected f
 	for _, level := range mergeLadder {
 		_, groups := partitionGroups(src, level)
 
+		var best, fallback mergeCandidate
+		var bestOrder, fallbackOrder map[*part]int
 		for _, group := range groups {
-			// A group of one is already collapsed at this level; the next level promotes it.
 			if len(group) < minTierParts {
 				continue
 			}
-
-			if picked := pickMergeRunExpected(group, capBytes, idle, expected); len(picked) > 0 {
-				return picked
+			bySize, order := eligibleBySize(group, capBytes)
+			qualified, unguarded, _ := scanRuns(bySize, capBytes, expected)
+			if qualified.score.betterThan(best.score) {
+				best, bestOrder = qualified, order
 			}
+			if idle >= mergeIdleRounds && unguarded.score.betterThan(fallback.score) {
+				fallback, fallbackOrder = unguarded, order
+			}
+		}
+		if len(best.run) > 0 {
+			return inSrcOrder(best.run, bestOrder)
+		}
+		if len(fallback.run) > 0 {
+			return inSrcOrder(fallback.run, fallbackOrder)
 		}
 	}
 

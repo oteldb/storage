@@ -30,7 +30,9 @@ values. Both select scored runs by stored column bytes inside the same 1h → 6h
 At most 16 inputs join any merge, including retention, compression rewrites and straddler splits.
 The count bound limits read windows, dictionaries and metadata independently of compression ratio.
 
-Record runs minimize stored bytes per expected part removed; an untried run assumes one output.
+Within the narrowest eligible level, record runs maximize expected part reduction, then minimize
+stored bytes per expected part removed. The oldest input part ID breaks ties. An untried run
+assumes one output.
 The total / largest input multiplier must reach 1.7, with a spread guard.
 Rewrites totaling at most 128 KiB bypass those guards. Three consecutive selections with no
 work arm an idle waiver; `Force` applies it immediately. A deferral does not reset the waiver.
@@ -41,15 +43,24 @@ Resident limits can split a merge into as many outputs as inputs, invalidating t
 assumption. Before publication, ordinary compaction rejects such output and deletes its objects.
 Retention that removes rows, day-boundary normalization, compression-profile upgrades and sizing
 metadata upgrades remain useful even without part reduction. A per-engine, process-local cache
-remembers the exact failed input handles and output count under the effective memory and writer
+remembers the exact failed part IDs and output count under the effective memory and writer
 profile. Selection skips those runs, including under `Force`, and continues to other groups and
 rewrite classes. Changed inputs or memory/profile settings allow another trial; a larger disk cap
-does so only when the failed write actually sealed at that cap. Mutations prune retired handles;
+does so only when the failed write actually sealed at that cap. Mutations prune retired part IDs;
 inspection never prunes from its potentially stale snapshot. No on-disk metadata changes.
 
 A rejected trial returns `MergeStep == false`. `MergeShape.NonReducingMerges` and
 `storage.merge.non_reducing` count it. Catch-up treats newly learned feedback as planning progress
 and tries remaining candidates without pruning identities or notifying peers of a durable change.
+An ordinary background merge stops before finalizing its last permissible output if
+more rows would need another. A part finishing exactly at EOF still succeeds. Required
+transformations can write as many parts as they need.
+After four failed probes or 256 MiB of discarded column bytes in an aligned bucket, the
+current inputs are parked for the effective writer limits. A new run can proceed if at
+least half its stored bytes are from fresh inputs. Later failed probes park their inputs,
+and exact failed combinations survive reopening the same part IDs. Idle ticks do not
+renew speculative work. Observed rows per output guide the ranking of similar runs
+within a bucket; the writer enforces the actual limit.
 
 The shared `timebucket.CanCompact` predicate defers promotion of fine parts in a still-filling
 larger bucket, but admits parts already too wide for the preceding level. Late records can make a
