@@ -28,6 +28,8 @@ type ValuesRequest struct {
 	AttrKey    []byte
 	Start, End int64
 	Limit      int
+	// StopAtLimit permits any sorted subset of Limit distinct values when Limit is positive.
+	StopAtLimit bool
 }
 
 // ValuesFunc enumerates the local store's distinct values for a request.
@@ -42,6 +44,10 @@ func EncodeValuesRequest(r ValuesRequest) []byte {
 	buf = binary.AppendVarint(buf, r.Start)
 	buf = binary.AppendVarint(buf, r.End)
 	buf = binary.AppendVarint(buf, int64(r.Limit))
+	if r.StopAtLimit {
+		// Older peers ignore bytes after the limit and return their usual sorted prefix.
+		buf = append(buf, 1)
+	}
 
 	return buf
 }
@@ -89,6 +95,7 @@ func DecodeValuesRequest(data []byte) (ValuesRequest, error) {
 	}
 
 	r.Limit = int(limit)
+	r.StopAtLimit = len(data) > m && data[m]&1 != 0
 
 	return r, nil
 }

@@ -1152,11 +1152,12 @@ func (s *Storage) localValues(ctx context.Context, r cluster.ValuesRequest) ([][
 	}
 
 	return eng.ColumnValues(ctx, recordengine.ValuesRequest{
-		Column:  r.Column,
-		AttrKey: r.AttrKey,
-		Start:   r.Start,
-		End:     r.End,
-		Limit:   r.Limit,
+		Column:      r.Column,
+		AttrKey:     r.AttrKey,
+		Start:       r.Start,
+		End:         r.End,
+		Limit:       r.Limit,
+		StopAtLimit: r.StopAtLimit,
 	})
 }
 
@@ -1321,6 +1322,7 @@ func (s *Storage) clusterValues(ctx context.Context, r cluster.ValuesRequest) ([
 	n := s.cluster.shardCount()
 
 	seen := make(map[string]struct{})
+	stopAtLimit := r.StopAtLimit && r.Limit > 0
 
 	for idx := range n {
 		shard := r
@@ -1333,6 +1335,12 @@ func (s *Storage) clusterValues(ctx context.Context, r cluster.ValuesRequest) ([
 
 		for _, v := range vs {
 			seen[string(v)] = struct{}{}
+			if stopAtLimit && len(seen) == r.Limit {
+				break
+			}
+		}
+		if stopAtLimit && len(seen) == r.Limit {
+			break
 		}
 	}
 

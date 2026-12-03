@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/backend/backendtest"
 	"github.com/oteldb/storage/recordengine"
 )
 
@@ -96,6 +97,53 @@ func TestColumnValuesLimit(t *testing.T) {
 	))
 
 	assert.Equal(t, []string{"a", "b"}, values(t, e, recordengine.ValuesRequest{Column: "body", Limit: 2}))
+}
+
+func TestColumnValuesStopsAtLimit(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	be := backendtest.NewCounting(backend.Memory())
+	e := newEngine(t, be)
+	ingest(t, e, mkBatch("api",
+		rrec{ts: 100, attr: [2]string{"id", "a"}},
+		rrec{ts: 101, attr: [2]string{"id", "b"}},
+	))
+	require.NoError(t, e.Flush(ctx))
+	ingest(t, e, mkBatch("api",
+		rrec{ts: 200, attr: [2]string{"id", "z"}},
+		rrec{ts: 201, attr: [2]string{"id", "z"}},
+		rrec{ts: 202, attr: [2]string{"id", "y"}},
+	))
+	require.NoError(t, e.Flush(ctx))
+	require.Len(t, e.PartPrefixes(), 2)
+	readCount := func() int {
+		total := 0
+		for _, n := range be.Reads() {
+			total += n
+		}
+		return total
+	}
+
+	req := recordengine.ValuesRequest{AttrKey: []byte("id"), Limit: 2, StopAtLimit: true}
+	before := readCount()
+	require.Equal(t, []string{"y", "z"}, values(t, e, req))
+	sampleReads := readCount() - before
+	require.Positive(t, sampleReads)
+
+	before = readCount()
+	req.StopAtLimit = false
+	require.Equal(t, []string{"a", "b"}, values(t, e, req))
+	require.Greater(t, readCount()-before, sampleReads, "exact ordering must read the older part")
+
+	ingest(t, e, mkBatch("api",
+		rrec{ts: 300, attr: [2]string{"id", "m"}},
+		rrec{ts: 301, attr: [2]string{"id", "n"}},
+	))
+	before = readCount()
+	req.StopAtLimit = true
+	require.Equal(t, []string{"m", "n"}, values(t, e, req))
+	require.Equal(t, before, readCount(), "the head can satisfy the limit by itself")
 }
 
 func TestColumnValuesEmptyCellsOmitted(t *testing.T) {

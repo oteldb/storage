@@ -20,6 +20,8 @@ type ValuesRequest struct {
 	AttrKey    []byte
 	Start, End int64
 	Limit      int
+	// StopAtLimit permits any sorted subset of Limit distinct values when Limit is positive.
+	StopAtLimit bool
 }
 
 // ColumnValues enumerates the distinct values a record column — or one per-record attribute key —
@@ -30,8 +32,8 @@ type ValuesRequest struct {
 // The result is sorted, deduplicated, and a **superset** for the window — a part whose bounds
 // overlap the window contributes its whole dictionary, so a value occurring only outside the window
 // may be returned (consistent with the fetch contract, and harmless for autocomplete). Empty values
-// are omitted; Limit truncates the sorted union to its lexicographically smallest values without
-// signaling that it did. Numeric columns are not enumerable — a signal's numeric enums (span kind,
+// are omitted. Limit truncates the sorted union to its lexicographically smallest values unless
+// StopAtLimit allows a subset. Numeric columns are not enumerable — a signal's numeric enums (span kind,
 // status code) are a static set the caller already knows.
 //
 // In cluster mode it serves each shard locally when this node owns it, else from an owner (hedged),
@@ -49,13 +51,14 @@ func (s *Storage) ColumnValues(ctx context.Context, tenant signal.TenantID, req 
 
 	if s.cluster != nil {
 		return s.clusterValues(ctx, cluster.ValuesRequest{
-			Signal:  req.Signal,
-			Tenant:  string(tid),
-			Column:  req.Column,
-			AttrKey: req.AttrKey,
-			Start:   req.Start,
-			End:     req.End,
-			Limit:   req.Limit,
+			Signal:      req.Signal,
+			Tenant:      string(tid),
+			Column:      req.Column,
+			AttrKey:     req.AttrKey,
+			Start:       req.Start,
+			End:         req.End,
+			Limit:       req.Limit,
+			StopAtLimit: req.StopAtLimit,
 		})
 	}
 
@@ -69,11 +72,12 @@ func (s *Storage) ColumnValues(ctx context.Context, tenant signal.TenantID, req 
 	}
 
 	return eng.ColumnValues(ctx, recordengine.ValuesRequest{
-		Column:  req.Column,
-		AttrKey: req.AttrKey,
-		Start:   req.Start,
-		End:     req.End,
-		Limit:   req.Limit,
+		Column:      req.Column,
+		AttrKey:     req.AttrKey,
+		Start:       req.Start,
+		End:         req.End,
+		Limit:       req.Limit,
+		StopAtLimit: req.StopAtLimit,
 	})
 }
 
