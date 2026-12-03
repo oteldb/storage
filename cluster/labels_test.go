@@ -39,7 +39,7 @@ func TestLabelsRequestRoundTrip(t *testing.T) {
 			name: "values",
 			req: LabelsRequest{
 				Signal: signal.Metric, Tenant: "acme", Start: 100, End: 200,
-				Name: []byte("service.name"), Equal: eq,
+				Name: []byte("service.name"), Equal: eq, Limit: 3,
 			},
 		},
 		{
@@ -57,6 +57,7 @@ func TestLabelsRequestRoundTrip(t *testing.T) {
 			assert.Equal(t, tt.req.Start, got.Start)
 			assert.Equal(t, tt.req.End, got.End)
 			assert.Equal(t, tt.req.Name, got.Name)
+			assert.Equal(t, tt.req.Limit, got.Limit)
 			assert.Len(t, got.Equal, len(tt.req.Equal))
 
 			// The rebuilt matchers keep their pushable spec, so a peer resolves them against

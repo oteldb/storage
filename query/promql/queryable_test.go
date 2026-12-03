@@ -542,6 +542,26 @@ func (f *labelingFetcher) LabelValues(_ context.Context, r fetch.Request, _ []by
 	return f.values, nil
 }
 
+func TestLabelLimitAccountsForHiddenEntries(t *testing.T) {
+	t.Parallel()
+	f := &labelingFetcher{
+		names:  []string{"__kind__", "__name__", "route", "zone"},
+		values: []string{"", "/a", "/b", "/c"},
+	}
+	q, err := NewQueryable(f, "default").Querier(0, 1000)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = q.Close() })
+	hints := &storage.LabelHints{Limit: 2}
+	names, _, err := q.LabelNames(t.Context(), hints)
+	require.NoError(t, err)
+	require.Equal(t, []string{"__name__", "route"}, names)
+	require.Equal(t, 2+len(hiddenLabels), f.lastReq.LabelLimit)
+	values, _, err := q.LabelValues(t.Context(), "route", hints)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/a", "/b"}, values)
+	require.Equal(t, 3, f.lastReq.LabelLimit)
+}
+
 // TestLabelMetadataUsesLabelLister pins the label-metadata pushdown: with the capability present the
 // endpoints answer from the index — no identities, no samples — with the reserved internal labels
 // and the empty value filtered out on the way through.

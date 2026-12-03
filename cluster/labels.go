@@ -39,13 +39,14 @@ type LabelsFunc func(ctx context.Context, r LabelsRequest) ([]string, error)
 
 // LabelsRequest selects a label-metadata enumeration on a peer. An empty Name asks for the label
 // *names*; a non-empty one asks for that name's *values*. A zero Start AND End disables the time
-// filter, as everywhere else on the enumeration seam.
+// filter, as everywhere else on the enumeration seam. A positive Limit asks for the sorted prefix.
 type LabelsRequest struct {
 	Signal     signal.Signal
 	Tenant     string
 	Start, End int64
 	Name       []byte
 	Equal      []fetch.EqualMatcher
+	Limit      int
 }
 
 // EncodeLabelsRequest serializes a [LabelsRequest]: the name discriminator, then the shared
@@ -54,7 +55,8 @@ type LabelsRequest struct {
 func EncodeLabelsRequest(r LabelsRequest) []byte {
 	buf := appendString(nil, string(r.Name))
 
-	return append(buf, EncodeFetchRequest(r.Signal, r.Tenant, r.Start, r.End, r.Equal)...)
+	f := FetchRequest{Signal: r.Signal, Tenant: r.Tenant, Start: r.Start, End: r.End, Equal: r.Equal, Limit: r.Limit}
+	return append(buf, f.Encode()...)
 }
 
 // DecodeLabelsRequest parses [EncodeLabelsRequest] output, bounds-checking every field so a
@@ -65,12 +67,12 @@ func DecodeLabelsRequest(data []byte) (LabelsRequest, error) {
 		return LabelsRequest{}, errors.Wrap(err, "label name")
 	}
 
-	sig, tenant, start, end, eq, err := DecodeFetchRequest(rest)
+	f, err := ParseFetchRequest(rest)
 	if err != nil {
 		return LabelsRequest{}, err
 	}
 
-	r := LabelsRequest{Signal: sig, Tenant: tenant, Start: start, End: end, Equal: eq}
+	r := LabelsRequest{Signal: f.Signal, Tenant: f.Tenant, Start: f.Start, End: f.End, Equal: f.Equal, Limit: f.Limit}
 	if name != "" {
 		r.Name = []byte(name)
 	}
@@ -147,6 +149,7 @@ func LabelsHandler(fn LabelsFunc, opts ...Option) http.Handler {
 			trace.WithAttributes(
 				attribute.String("storage.signal", r.Signal.String()),
 				attribute.String("storage.label", string(r.Name)),
+				attribute.Int("storage.labels.limit", r.Limit),
 			))
 		defer func() { endSpan(span, err) }()
 

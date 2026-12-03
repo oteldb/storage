@@ -105,6 +105,9 @@ type Request struct {
 	// usual log-query default); false keeps the oldest. Ignored when Limit == 0.
 	Reverse bool
 
+	// LabelLimit bounds the sorted distinct result of LabelLister. A nonpositive value is unlimited.
+	LabelLimit int
+
 	// Recycle opts the fetch into buffer pooling: the caller promises to call [Batch.Release] on
 	// each returned batch once done with it, so the engine may hand out (and later reuse) pooled
 	// result buffers. Default false — the engine allocates fresh buffers and the caller need not
@@ -496,6 +499,8 @@ func SeriesListerOf(f Fetcher) SeriesLister {
 // LabelLister is an optional [Fetcher] capability, the label-metadata twin of [SeriesLister]: it
 // returns the distinct label names, or one name's distinct canonical-text values, across the series
 // matching r.Matchers that hold samples in [r.Start, r.End] — sorted and deduplicated.
+// With a positive r.LabelLimit, a producer may return the lexicographically first r.LabelLimit
+// strings. Older producers may return the whole set, which the caller can truncate.
 //
 // It exists because the answer is a handful of strings while the identity set behind it can be
 // millions: a producer backed by an inverted index answers an unmatched query in O(distinct values)
@@ -506,6 +511,14 @@ func SeriesListerOf(f Fetcher) SeriesLister {
 type LabelLister interface {
 	LabelNames(ctx context.Context, r Request) ([]string, error)
 	LabelValues(ctx context.Context, r Request, name []byte) ([]string, error)
+}
+
+// LimitLabels returns a prefix of a sorted, deduplicated label listing.
+func LimitLabels(values []string, limit int) []string {
+	if limit > 0 && len(values) > limit {
+		return values[:limit]
+	}
+	return values
 }
 
 // ErrLabelsUnsupported reports that a [LabelLister] cannot answer this chain — a fan-out whose

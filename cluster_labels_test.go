@@ -97,6 +97,14 @@ func requireCompleteLabels(t *testing.T, s *Storage, node string, names, values 
 	require.NoErrorf(t, err, "%s label values", node)
 	assert.ElementsMatchf(t, values, gotValues, "%s unions every shard's values of slot", node)
 
+	r.LabelLimit = 3
+	limitedNames, err := lister.LabelNames(t.Context(), r)
+	require.NoErrorf(t, err, "%s limited label names", node)
+	assert.Equal(t, gotNames[:3], limitedNames)
+	limitedValues, err := lister.LabelValues(t.Context(), r, []byte("slot"))
+	require.NoErrorf(t, err, "%s limited label values", node)
+	assert.Equal(t, gotValues[:3], limitedValues)
+
 	// A pushed-down matcher narrows the answer without leaving the index path.
 	one, err := lister.LabelValues(t.Context(), fetch.Request{
 		Start: 0, End: 1 << 60,
