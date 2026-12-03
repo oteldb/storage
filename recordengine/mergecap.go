@@ -70,6 +70,27 @@ func mergeWriterBudget(
 	return grant - held, reserve, need
 }
 
+// topMergeWriter reserves spare capacity for a background merge whose sources leave little
+// room for output. A busy pool still gets the bounded writer, and flush waiters keep priority.
+func (e *Engine) topMergeWriter(ctx context.Context, grant *mergeGrant, limit int64, sources int) (int64, error) {
+	if grant.admit == nil || grant.wait || limit <= 0 || sources < minTierParts {
+		return limit, nil
+	}
+	share := e.mergeMemoryBudgetBytes()
+	if limit >= share/4 {
+		return limit, nil
+	}
+	want := share / 2
+	topped, err := grant.top(ctx, want-limit)
+	if err != nil {
+		return 0, err
+	}
+	if topped {
+		return want, nil
+	}
+	return limit, nil
+}
+
 // mergeGrant is the memory a merge holds admission for: sources, encoder and writers together.
 // bytes 0 bounds nothing.
 type mergeGrant struct {

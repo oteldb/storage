@@ -204,7 +204,7 @@ func (m *Merge) Plan(ctx context.Context, sig, outcome string,
 	}
 }
 
-// Outputs records parts published by a numeric merge, separately from source parts.
+// Outputs records parts published by a merge, separately from source parts.
 func (m *Merge) Outputs(ctx context.Context, sig string, parts int64) {
 	m.outputs.Record(ctx, parts, sigAttr(sig))
 }
@@ -704,7 +704,7 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		plans:         b.counter("storage.merge.plans", "numeric merge planning outcomes and process-pool refusals", "{attempt}"),
 		planParts:     b.i64hist("storage.merge.plan.parts", "numeric merge structural and memory-bounded inputs", "{part}"),
 		planBytes:     b.i64hist("storage.merge.plan.bytes", "numeric merge estimated workspace by component", "By"),
-		outputs:       b.i64hist("storage.merge.parts_out", "parts published per numeric merge", "{part}"),
+		outputs:       b.i64hist("storage.merge.parts_out", "parts published per merge", "{part}"),
 		total:         b.counter("storage.merge.total", "background merges", "{merge}"),
 		duration:      b.f64hist("storage.merge.duration", "merge wall time"),
 		parts:         b.i64hist("storage.merge.parts_in", "source parts compacted per merge", "{part}"),

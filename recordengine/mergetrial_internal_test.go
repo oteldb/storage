@@ -66,3 +66,32 @@ func TestRecordMergeTrialCanSealAtEOF(t *testing.T) {
 	}
 	e.discardOutputs(t.Context(), out)
 }
+
+func TestMixedMergeLeavesColdInputOnNoReduction(t *testing.T) {
+	t.Parallel()
+	e := compressionEngine(t, []int64{1, 2}, []int64{3, 4})
+	raw, other := e.parts[0], e.parts[1]
+	ctx := t.Context()
+	// Compress just one input to create a balanced mixed run.
+	e.mergeCap = raw.sizeBytes()
+	require.NoError(t, e.Merge(ctx, 0))
+	require.Len(t, e.parts, 2)
+	cold := e.parts[1]
+	require.False(t, e.compressionForces(cold))
+	require.True(t, e.compressionForces(other))
+	e.mergeCap = 1 << 30
+	selected := e.selectMergeParts(e.parts, MergeOptions{Background: true}, e.mergeCap)
+	require.Len(t, selected, 2)
+	require.True(t, e.requiresReduction(selected, minInt64))
+	require.False(t, e.requiresReduction([]*part{other}, minInt64))
+
+	// Simulate a mixed plan that exhausted its output allowance. The exact rejected
+	// group must not starve the mandatory compression-only input.
+	e.mergeFeedback.observe(e.parts, selected, e.mergeProfile(), e.mergeCap, 2, false, 0, 0)
+	selected = e.selectMergeParts(e.parts, MergeOptions{Background: true}, e.mergeCap)
+	require.Equal(t, []*part{other}, selected)
+	rows := mergedRows(t, e.parts)
+	require.NoError(t, e.MergeWith(ctx, MergeOptions{Background: true}))
+	require.Contains(t, e.PartPrefixes(), cold.prefix)
+	require.Equal(t, rows, mergedRows(t, e.parts))
+}

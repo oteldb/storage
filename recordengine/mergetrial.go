@@ -73,6 +73,9 @@ type recordMergeOutputs struct {
 	trial     *recordMergeTrial
 	sealed    []sealedPart
 	finishing []string
+	eof       bool
+	bounded   int
+	disk      int
 }
 
 func (o *recordMergeOutputs) finish(ctx context.Context, w *recordPartStreamWriter) error {
@@ -85,6 +88,12 @@ func (o *recordMergeOutputs) finish(ctx context.Context, w *recordPartStreamWrit
 		return err
 	}
 	o.sealed = append(o.sealed, p)
+	switch {
+	case w.diskSealed:
+		o.disk++
+	case !o.eof:
+		o.bounded++
+	}
 	o.trial.finished(w)
 	return nil
 }
@@ -103,8 +112,12 @@ func (o *recordMergeOutputs) written() []*part {
 
 func (e *Engine) requiresReduction(src []*part, start int64) bool {
 	lo, hi := spanOf(src)
-	return len(src) >= 2 && start <= lo && timebucket.Fits(lo, hi, timebucket.Top()) &&
-		mergeSized(src) && !slices.ContainsFunc(src, e.compressionForces)
+	if len(src) < 2 || start > lo || !timebucket.Fits(lo, hi, timebucket.Top()) || !mergeSized(src) {
+		return false
+	}
+	// A mixed run must earn the rewrite of its already-compressed inputs. If it cannot reduce
+	// the part count, the compression-only fallback can still upgrade the remaining inputs.
+	return slices.ContainsFunc(src, func(p *part) bool { return !e.compressionForces(p) })
 }
 
 func (e *Engine) rejectMerge(

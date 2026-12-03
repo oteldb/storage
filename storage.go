@@ -1416,6 +1416,7 @@ func (s *Storage) walFor(prefix string) (*wal.SegmentWriter, error) {
 // engineOps is one engine's maintenance callbacks, bound by the caller that holds the engine.
 type engineOps struct {
 	flush, merge, refresh func() error
+	mergeSlots            chan struct{}
 	// reload retries a fenced engine's failed index load, a no-op otherwise. An owner reloads only
 	// after a backfill, so without it one failed load would refuse its commits for good.
 	reload func() error
@@ -1471,7 +1472,7 @@ func (s *Storage) maintainOneEngine(
 	if ctx.Err() != nil {
 		return
 	}
-	_ = ops.merge()
+	tryMaintenanceMerge(ops.mergeSlots, ops.merge)
 	if ctx.Err() != nil {
 		return
 	}
@@ -1517,7 +1518,7 @@ func (s *Storage) runMaintenance(ctx context.Context, interval time.Duration) {
 			}
 			preferMerge = true
 		case maintenanceMerge:
-			pending = runMergeTasks(pending, s.maintenanceConcurrency())
+			pending = runMergeTasks(pending, s.mergeFanoutLimit())
 			preferMerge = false
 			if len(pending) == 0 {
 				s.recordPartShape(ctx)
@@ -1760,6 +1761,11 @@ func (s *Storage) maintainWith(ctx context.Context, background bool) {
 
 	sizeCutoffs, _ := s.measureSizeDecisions(ctx, budgeted)
 
+	var mergeSlots chan struct{}
+	if background && s.opts.MergeConcurrency > 0 {
+		mergeSlots = make(chan struct{}, s.mergeFanoutLimit())
+	}
+
 	// maintainEngine flushes then merges one engine, unless this node is a non-owning replica (then
 	// it only refreshes from the shared store). merge is signal-specific: metrics carry downsampling
 	// (engine.MergeWith), the record signals carry retention only.
@@ -1774,6 +1780,7 @@ func (s *Storage) maintainWith(ctx context.Context, background bool) {
 	) {
 		s.maintainOneEngine(ctx, tid, signalPrefix, owned, engineOps{
 			flush: flush, merge: merge, refresh: refresh, reload: reload, adopt: adopt, ecParts: ecParts,
+			mergeSlots: mergeSlots,
 		})
 	}
 
@@ -1848,10 +1855,10 @@ func (s *Storage) maintainWith(ctx context.Context, background bool) {
 		}})
 	}
 
-	tasks = s.appendRecordMaintTasks(ctx, tasks, logEngines, signal.Log, logsPrefix, owned, sizeCutoffs)
-	tasks = s.appendRecordMaintTasks(ctx, tasks, traceEngines, signal.Trace, tracesPrefix, owned, sizeCutoffs)
-	tasks = s.appendRecordMaintTasks(ctx, tasks, profileEngines, signal.Profile, profilesPrefix, owned, sizeCutoffs)
-	tasks = s.appendRecordMaintTasks(ctx, tasks, exemplarEngines, signal.Exemplar, exemplarsPrefix, owned, sizeCutoffs)
+	tasks = s.appendRecordMaintTasks(ctx, tasks, logEngines, signal.Log, logsPrefix, owned, sizeCutoffs, mergeSlots)
+	tasks = s.appendRecordMaintTasks(ctx, tasks, traceEngines, signal.Trace, tracesPrefix, owned, sizeCutoffs, mergeSlots)
+	tasks = s.appendRecordMaintTasks(ctx, tasks, profileEngines, signal.Profile, profilesPrefix, owned, sizeCutoffs, mergeSlots)
+	tasks = s.appendRecordMaintTasks(ctx, tasks, exemplarEngines, signal.Exemplar, exemplarsPrefix, owned, sizeCutoffs, mergeSlots)
 
 	s.maintStats.lastTasks.Store(int64(len(tasks)))
 	runMaintTasks(tasks, s.maintenanceConcurrency())
@@ -2125,7 +2132,15 @@ func (s *Storage) mergeConcurrency() int {
 	n := len(s.tenants) + len(s.logTenants) + len(s.traceTenants) + len(s.profileTenants) + len(s.exemplarTenants)
 	s.tmu.Unlock()
 
-	return max(min(s.maintenanceConcurrency(), n), 1)
+	return max(min(s.mergeFanoutLimit(), n), 1)
+}
+
+func (s *Storage) mergeFanoutLimit() int {
+	limit := s.maintenanceConcurrency()
+	if s.opts.MergeConcurrency > 0 {
+		limit = min(limit, s.opts.MergeConcurrency)
+	}
+	return limit
 }
 
 // maintenanceConcurrency is the parallel flush/merge/fsync fan-out cap for the background loops,

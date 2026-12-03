@@ -103,13 +103,17 @@ func (e *Engine) MergeStep(ctx context.Context, opts MergeOptions) (changed bool
 
 	if res.parts > 0 {
 		span.SetAttributes(attribute.Int("storage.merge.parts_in", res.parts),
+			attribute.Int("storage.merge.parts_out", res.outputs),
 			attribute.Int64("storage.merge.bytes_out", res.bytesOut))
 		e.cfg.Obs.Merge.Record(ctx, e.cfg.Signal, time.Since(startNs), int64(res.parts), res.bytesIn, res.bytesOut)
+		if res.outputs > 0 {
+			e.cfg.Obs.Merge.Outputs(ctx, e.cfg.Signal, int64(res.outputs))
+		}
 		// deferred says those parts were dropped by retention, not compacted; see the metric engine.
 		log.Debug("merged parts",
 			zap.Bool("deferred", res.deferred),
 			zap.String("signal", e.cfg.Signal), zap.String("prefix", e.cfg.Prefix),
-			zap.Int("parts_in", res.parts), zap.Int64("bytes_in", res.bytesIn),
+			zap.Int("parts_in", res.parts), zap.Int("parts_out", res.outputs), zap.Int64("bytes_in", res.bytesIn),
 			zap.Int64("bytes_out", res.bytesOut), zap.Duration("took", time.Since(startNs)))
 	} else if !res.deferred {
 		log.Debug("merge no-op (nothing to compact)",
@@ -306,7 +310,7 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 
 	e.reclaimRetired(ctx)
 
-	return mergeResult{parts: dropped + len(selected), bytesIn: bytesIn, bytesOut: partsBytes(newParts)}, nil
+	return mergeResult{parts: dropped + len(selected), outputs: len(newParts), bytesIn: bytesIn, bytesOut: partsBytes(newParts)}, nil
 }
 
 // deferMerge records a merge the process merge budget could not admit. It is remembered so the
@@ -326,7 +330,7 @@ func (e *Engine) deferMerge(ctx context.Context, dropped, selected int) mergeRes
 // dropped whole) and the bytes it read and wrote. bytesOut over bytesIn is the merge's write
 // amplification, which no part count shows.
 type mergeResult struct {
-	parts             int
+	parts, outputs    int
 	bytesIn, bytesOut int64
 	// deferred reports that a run was selected but the process merge budget had nothing to give it,
 	// so nothing was compacted. It is not an error: the next cycle retries.
@@ -523,9 +527,15 @@ func (e *Engine) compactStreamed(
 
 	defer closeMergeSources(sources)
 
+	writerLimit, err = e.topMergeWriter(ctx, grant, writerLimit, len(src))
+	if err != nil {
+		return nil, err
+	}
 	e.reportOverBudget(ctx, grant.bytes)
 
 	outputs := recordMergeOutputs{trial: trial}
+	span := trace.SpanFromContext(ctx)
+	e.traceMergeWriterBudget(span, src, grant.bytes, coders.workspace(), writerLimit, appendReserve)
 
 	router := timebucket.Router[*recordPartStreamWriter]{
 		Open: func(int64) (*recordPartStreamWriter, error) {
@@ -534,7 +544,9 @@ func (e *Engine) compactStreamed(
 			}
 			return newRecordPartStreamWriter(ctx, e, src, coders)
 		},
-		Finish:        func(w *recordPartStreamWriter) error { return outputs.finish(ctx, w) },
+		Finish: func(w *recordPartStreamWriter) error {
+			return outputs.finish(ctx, w)
+		},
 		Resident:      (*recordPartStreamWriter).residentBytes,
 		Held:          func() int64 { return int64(len(outputs.sealed)) * sealedPartBytes },
 		MaxOpen:       timebucket.MaxOpenWriters,
@@ -545,6 +557,18 @@ func (e *Engine) compactStreamed(
 	// A part under way holds column objects the backend has not published yet; leaving on any path
 	// but Close must release them rather than strand them.
 	defer router.Drop((*recordPartStreamWriter).abort)
+	if span.IsRecording() {
+		defer func() {
+			peak, run := router.Peak()
+			span.SetAttributes(
+				attribute.Int("storage.merge.sealed_resident_or_open_limit", outputs.bounded),
+				attribute.Int("storage.merge.sealed_disk_limit", outputs.disk),
+				attribute.Int("storage.merge.sealed_eof", len(outputs.sealed)-outputs.bounded-outputs.disk),
+				attribute.Int64("storage.merge.writer_peak_bytes", peak),
+				attribute.Int64("storage.merge.largest_append_bytes", run),
+			)
+		}()
+	}
 
 	var (
 		keys mergestream.Keys
@@ -589,6 +613,7 @@ func (e *Engine) compactStreamed(
 		return outputs.written(), err
 	}
 
+	outputs.eof = true
 	if err := router.Close(); err != nil {
 		return outputs.written(), err
 	}
@@ -609,6 +634,30 @@ func (e *Engine) compactStreamed(
 	}
 
 	return out, nil
+}
+
+func (e *Engine) traceMergeWriterBudget(span trace.Span, src []*part, grant, encoder, writerLimit, appendReserve int64) {
+	if !span.IsRecording() {
+		return
+	}
+	var pending, compressedBytes int64
+	for _, p := range src {
+		if e.compressionForces(p) {
+			pending++
+		} else {
+			compressedBytes += p.sizeBytes()
+		}
+	}
+	span.SetAttributes(
+		attribute.Int("storage.merge.selected", len(src)),
+		attribute.Int64("storage.merge.recompression_inputs", pending),
+		attribute.Int64("storage.merge.current_codec_input_bytes", compressedBytes),
+		attribute.Int64("storage.merge.nominal_bytes", e.mergeMemoryBudgetBytes()),
+		attribute.Int64("storage.merge.grant_bytes", grant),
+		attribute.Int64("storage.merge.encoder_bytes", encoder),
+		attribute.Int64("storage.merge.writer_limit_bytes", writerLimit),
+		attribute.Int64("storage.merge.append_reserve_bytes", appendReserve),
+	)
 }
 
 // openSealed opens a merge's written parts once it holds nothing else. Keeping every sealed part
