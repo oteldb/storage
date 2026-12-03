@@ -35,10 +35,23 @@ func runMaintTasks(tasks []maintTask, limit int) {
 	parallel.ForEach(len(tasks), limit, func(i int) { tasks[i].run() })
 }
 
+// tryMaintenanceMerge leaves a busy engine's merge for catch-up after the periodic pass.
+func tryMaintenanceMerge(slots chan struct{}, merge func() error) {
+	if slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return
+		}
+	}
+	_ = merge()
+}
+
 func (s *Storage) appendRecordMaintTasks(
 	ctx context.Context, tasks []maintTask, engines map[signal.TenantID]*recordengine.Engine,
 	sig signal.Signal, signalPrefix string, owned map[signal.TenantID]struct{},
-	sizeCutoffs map[signal.TenantID]sizeRetentionDecision,
+	sizeCutoffs map[signal.TenantID]sizeRetentionDecision, mergeSlots chan struct{},
 ) []maintTask {
 	coldRecord := func(eng *recordengine.Engine) []ecPartRef {
 		ps := eng.Parts()
@@ -81,12 +94,13 @@ func (s *Storage) appendRecordMaintTasks(
 	for tid, eng := range engines {
 		tasks = append(tasks, maintTask{pressure: eng.HeadBytes(), deferred: eng.MergeDeferred(), run: func() {
 			s.maintainOneEngine(ctx, tid, signalPrefix, owned, engineOps{
-				flush:   func() error { return eng.Flush(ctx) },
-				merge:   func() error { return mergeRecords(tid, eng, sig) },
-				refresh: func() error { return refreshRecords(eng) },
-				reload:  func() error { return eng.ReloadFenced(ctx) },
-				adopt:   eng.AdoptWants,
-				ecParts: func() []ecPartRef { return coldRecord(eng) },
+				flush:      func() error { return eng.Flush(ctx) },
+				merge:      func() error { return mergeRecords(tid, eng, sig) },
+				mergeSlots: mergeSlots,
+				refresh:    func() error { return refreshRecords(eng) },
+				reload:     func() error { return eng.ReloadFenced(ctx) },
+				adopt:      eng.AdoptWants,
+				ecParts:    func() []ecPartRef { return coldRecord(eng) },
 			})
 		}})
 	}

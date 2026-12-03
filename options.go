@@ -171,7 +171,7 @@ type Options struct {
 	// Both reserve estimated working sets from the shared pool. An oversized indivisible
 	// operation runs alone, so this is an admission estimate rather than a hard RSS ceiling.
 	// Zero derives one eighth of the process limit; negative disables budgeting and build overlap.
-	// Memory and MaintenanceConcurrency jointly bound merge fan-out. Background merges defer when
+	// Memory and the merge concurrency limit jointly bound merge fan-out. Background merges defer when
 	// their allowance is unavailable; the independent pressure worker still services flush wakes.
 	MergeMemoryBytes int64
 
@@ -264,6 +264,10 @@ type Options struct {
 	// bounds the parallel compaction fan-out against the backend. Zero ⇒ a CPU-derived default.
 	// Between ticks, one catch-up batch takes at most this many single-group merges.
 	MaintenanceConcurrency int
+
+	// MergeConcurrency caps background compaction without reducing flush or WAL sync fan-out.
+	// Zero uses MaintenanceConcurrency or its CPU-derived default.
+	MergeConcurrency int
 
 	// QuerySplitInterval, when > 0, makes [Storage.Fetcher] split a query's time window
 	// into aligned sub-windows of this width (nanoseconds), fetched concurrently and merged
@@ -514,6 +518,11 @@ func WithMaintenanceConcurrency(n int) Option {
 	return func(o *Options) { o.MaintenanceConcurrency = n }
 }
 
+// WithMergeConcurrency caps background compaction. See [Options.MergeConcurrency].
+func WithMergeConcurrency(n int) Option {
+	return func(o *Options) { o.MergeConcurrency = n }
+}
+
 // WithLogger sets the zap logger the library logs through (DESIGN.md §16). nil ⇒ a no-op logger.
 func WithLogger(l *zap.Logger) Option { return func(o *Options) { o.Logger = l } }
 
@@ -576,6 +585,9 @@ func (o *Options) walEnabled() bool {
 
 // validate checks the option combination before construction.
 func (o *Options) validate() error {
+	if o.MergeConcurrency < 0 {
+		return errOptionInvalid("MergeConcurrency must not be negative")
+	}
 	if o.BuildMemoryBytes < 0 || o.MetricFlushMemoryBytes < 0 {
 		return errOptionInvalid("BuildMemoryBytes and MetricFlushMemoryBytes must not be negative")
 	}
