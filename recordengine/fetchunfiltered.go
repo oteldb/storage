@@ -9,6 +9,14 @@ import (
 func (p *fetchPlan) readUnfilteredPart(
 	ctx context.Context, part *part, reserve func(int64) error,
 ) error {
+	if len(p.matched) == 0 {
+		return nil
+	}
+	if !p.bulkFullPart(part) {
+		if handled, err := p.readRangedPart(ctx, part, reserve); handled || err != nil {
+			return err
+		}
+	}
 	getI64 := p.e.getI64
 	if p.memory != nil {
 		getI64 = nil
@@ -52,6 +60,26 @@ func (p *fetchPlan) readUnfilteredPart(
 		return err
 	}
 	return p.gatherUnfilteredRanges(lz)
+}
+
+// Bulk gathering pre-sizes the result once when a small part will be consumed in full.
+func (p *fetchPlan) bulkFullPart(part *part) bool {
+	const maxFullPartBytes = 32 << 20
+	if p.start > part.minTime || p.end < part.maxTime || len(p.matched) != len(part.ranges) ||
+		part.rawBytes <= 0 || part.rawBytes > maxFullPartBytes {
+		return false
+	}
+	if p.memory == nil {
+		return true
+	}
+	decode, err := p.fetchDecodeBytes(part, p.sel, true)
+	if err != nil {
+		return false
+	}
+	// Timestamp and payload decode reservations coexist and can each charge the decode workspace.
+	n := fetchAdd(fetchMul(2, decode), p.outputBytes(int64(part.reader.RowCount()), part.rawBytes))
+	return (p.memory.budget == nil || n <= p.memory.budget.Remaining()) &&
+		(p.memory.shared == nil || n <= p.memory.shared.Remaining())
 }
 
 func (p *fetchPlan) clipUnfilteredRanges(ts []int64) int {

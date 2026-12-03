@@ -85,6 +85,18 @@ func (b *byteCol) appendCell(cell []byte) {
 // lower it instead of allocating 2 GiB to reach it.
 var byteColCap = int64(math.MaxInt32)
 
+// growData uses the geometric growth accounted for by the fetch budget. Go's smaller growth for
+// large slices would copy much of the accumulated output again as each new granule arrives.
+func (b *byteCol) growData(extra int64) {
+	needed := int64(len(b.data)) + extra
+	if needed <= int64(cap(b.data)) {
+		return
+	}
+	grown := make([]byte, len(b.data), int(min(byteColCap, max(needed, 2*int64(cap(b.data))))))
+	copy(grown, b.data)
+	b.data = grown
+}
+
 // appendRangeOverflows reports whether appending cells [lo, hi) of src would push the blob past
 // [byteColCap].
 func (b *byteCol) appendRangeOverflows(src *byteCol, lo, hi int) bool {

@@ -189,11 +189,11 @@ Part reads resolve timestamp and predicate matches before opening projected payl
 An empty, non-nil granule selection skips all column reads. A nil selection leaves every granule
 eligible, including on old parts without marks.
 
-Unfiltered fetches in both admission modes gather only their in-window rows. Sparse results use
-bounded decoders for sized, fixed-row payload frames. Dense results and legacy columns use bulk
-decode with dictionary views, then copy only the selected cells into the result. Sparse byte views
-are copied once per hit granule before the decoder advances. The unfiltered timestamp scan can
-still read the full timestamp column when any granule survives.
+Unfiltered fetches over sized, fixed-row columns walk the matched stream ranges using one
+decoder per column. Timestamp marks skip granules and the timestamps are clipped before opening
+the payload. The query charges the decoder working set for the current part and copies only
+in-window cells into the result. Small parts selected in full can use bulk gather to size their
+output in one pass. Layouts without bounded decoders use the bulk and sparse projection paths.
 
 The plan charges its owned/adopted part references and per-stream metadata before allocating them.
 Head and flushing rows are filtered under the read lock. Only matching in-window selected cells are
@@ -723,15 +723,9 @@ does not repeat stream resolution. `nil` means
 whole-column path on its simpler route. Decoded rows land at their **part row offsets**, pruned or not,
 so the row-range index and `tsWindow` work unchanged; rows outside selected granules are *unspecified*.
 
-**Invariant: the timestamp column is never pruned** — it is decoded whole however narrow the window.
-Row selection reads timestamps directly (binary search over each stream's ts-ascending run, see
-`tsWindow`), so unspecified timestamps break the search's precondition and let it return rows the
-window never covered, whose value columns are equally unspecified. On the real log corpus, pruning the
-timestamp column makes a 15-minute level filter report **889,390 rows where the true answer is
-483,076**. Decoding it whole is what everything else rests on: selection is driven by real timestamps,
-so every row selection can reach lies in a granule overlapping the window — which is a granule pruning
-always keeps. The column is delta-of-delta int64 and tiny next to the bodies and attributes the pruning
-exists to skip.
+Timestamp pruning is safe when the ranged reader searches within each decoded granule and its
+intersection with the stream's row range. Bulk row selection searches the whole timestamp vector
+for a stream, so it decodes the full timestamp column to keep that vector sorted and valid.
 
 The stream id column stays unframed: a fetch resolves streams through the row-range index and never
 decodes it.
