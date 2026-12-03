@@ -527,6 +527,10 @@ func (e *Engine) compactStreamed(
 
 	defer closeMergeSources(sources)
 
+	writerLimit, err = e.topMergeWriter(ctx, grant, writerLimit, len(src))
+	if err != nil {
+		return nil, err
+	}
 	e.reportOverBudget(ctx, grant.bytes)
 
 	outputs := recordMergeOutputs{trial: trial}
