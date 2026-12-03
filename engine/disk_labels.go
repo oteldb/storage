@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"container/heap"
 	"context"
 	"slices"
 
@@ -17,13 +18,31 @@ type diskLabelCollector struct {
 	seen   map[string]struct{}
 	name   []byte
 	values bool
+	limit  int
+	keep   labelMaxHeap
+}
+
+type labelMaxHeap []string
+
+func (h *labelMaxHeap) Len() int           { return len(*h) }
+func (h *labelMaxHeap) Less(i, j int) bool { return (*h)[i] > (*h)[j] }
+func (h *labelMaxHeap) Swap(i, j int)      { (*h)[i], (*h)[j] = (*h)[j], (*h)[i] }
+func (h *labelMaxHeap) Push(x any)         { *h = append(*h, x.(string)) }
+
+func (h *labelMaxHeap) Pop() any {
+	last := len(*h) - 1
+	v := (*h)[last]
+	(*h)[last] = ""
+	*h = (*h)[:last]
+	return v
 }
 
 // diskLabels reads covered part dictionaries, resolving only selected identities for filtered reads.
 func (e *Engine) diskLabels(ctx context.Context, r fetch.Request, name []byte, values bool) ([]string, error) {
 	ctx, budget := diskQueryBudget(ctx)
 	c := &diskLabelCollector{
-		plan: &enginePlan{engine: e, selectionBudget: budget}, seen: make(map[string]struct{}), name: name, values: values,
+		plan: &enginePlan{engine: e, selectionBudget: budget},
+		seen: make(map[string]struct{}), name: name, values: values, limit: r.LabelLimit,
 	}
 	if len(r.Matchers) > 0 {
 		p, err := e.planDiskQuery(ctx, r, true, true, false)
@@ -43,6 +62,10 @@ func (e *Engine) diskLabels(ctx context.Context, r fetch.Request, name []byte, v
 		return nil, err
 	}
 
+	if c.limit > 0 {
+		slices.Sort(c.keep)
+		return c.keep, nil
+	}
 	if err := c.plan.reserveSelection(buildbudget.Mul(int64(len(c.seen)), memsize.Of[string]())); err != nil {
 		return nil, err
 	}
@@ -55,13 +78,48 @@ func (e *Engine) diskLabels(ctx context.Context, r fetch.Request, name []byte, v
 }
 
 func (c *diskLabelCollector) add(raw []byte) error {
+	full := c.limit > 0 && len(c.keep) == c.limit
+	if full && string(raw) >= c.keep[0] {
+		return nil
+	}
 	if _, ok := c.seen[string(raw)]; ok {
 		return nil
 	}
-	if err := c.plan.reserveSelection(int64(len(raw)) + 2*memsize.MapEntry[string, struct{}]()); err != nil {
+	if full {
+		return c.replaceLargest(raw)
+	}
+	charge := int64(len(raw)) + 2*memsize.MapEntry[string, struct{}]()
+	if c.limit > 0 {
+		charge += 2 * memsize.Of[string]() // The heap's amortized slice capacity.
+	}
+	if err := c.plan.reserveSelection(charge); err != nil {
 		return err
 	}
-	c.seen[string(raw)] = struct{}{}
+	v := string(raw)
+	c.seen[v] = struct{}{}
+	if c.limit > 0 {
+		heap.Push(&c.keep, v)
+	}
+	return nil
+}
+
+func (c *diskLabelCollector) replaceLargest(raw []byte) error {
+	old := c.keep[0]
+	delta := int64(len(raw)) - int64(len(old))
+	if delta > 0 {
+		if err := c.plan.reserveSelection(delta); err != nil {
+			return err
+		}
+	}
+	delete(c.seen, old)
+	v := string(raw)
+	c.seen[v] = struct{}{}
+	c.keep[0] = v
+	heap.Fix(&c.keep, 0)
+	if delta < 0 && c.plan.selectionBudget != nil {
+		c.plan.selectionBudget.Release(-delta)
+		c.plan.selectionBytes += delta
+	}
 	return nil
 }
 

@@ -252,14 +252,14 @@ func mergeSeriesLists(lists []seriesList) []signal.Series {
 // own fallback, so a partially-capable chain must not silently answer from a subset. That case is
 // kept out by construction — [LabelListerOf] finds this fan-out only when every child is capable.
 func (m mergeFetcher) LabelNames(ctx context.Context, r Request) ([]string, error) {
-	return m.mergeLabels(ctx, func(ctx context.Context, l LabelLister) ([]string, error) {
+	return m.mergeLabels(ctx, r.LabelLimit, func(ctx context.Context, l LabelLister) ([]string, error) {
 		return l.LabelNames(ctx, r)
 	})
 }
 
 // LabelValues is [mergeFetcher.LabelNames] for one name's values.
 func (m mergeFetcher) LabelValues(ctx context.Context, r Request, name []byte) ([]string, error) {
-	return m.mergeLabels(ctx, func(ctx context.Context, l LabelLister) ([]string, error) {
+	return m.mergeLabels(ctx, r.LabelLimit, func(ctx context.Context, l LabelLister) ([]string, error) {
 		return l.LabelValues(ctx, r, name)
 	})
 }
@@ -268,7 +268,7 @@ func (m mergeFetcher) LabelValues(ctx context.Context, r Request, name []byte) (
 // capability makes the whole call unsupported (ErrLabelsUnsupported), so the caller falls back to a
 // path that sees every child.
 func (m mergeFetcher) mergeLabels(
-	ctx context.Context, ask func(context.Context, LabelLister) ([]string, error),
+	ctx context.Context, limit int, ask func(context.Context, LabelLister) ([]string, error),
 ) ([]string, error) {
 	ctx, pf := profile.Begin(ctx, "fan-out")
 	pf.Add("children", int64(len(m)))
@@ -299,12 +299,12 @@ func (m mergeFetcher) mergeLabels(
 
 	var out []string
 	for _, list := range lists {
-		out = append(out, list...)
+		out = append(out, LimitLabels(list, limit)...)
 	}
 
 	slices.Sort(out)
 
-	return slices.Compact(out), nil
+	return LimitLabels(slices.Compact(out), limit), nil
 }
 
 // listSeries enumerates one child's matching identities: through its [SeriesLister] when it has

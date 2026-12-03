@@ -19,6 +19,7 @@ func TestValuesRequestRoundTrip(t *testing.T) {
 	for _, in := range []cluster.ValuesRequest{
 		{Signal: signal.Trace, Tenant: "acme", Column: "name", Start: -5, End: 900, Limit: 100},
 		{Signal: signal.Log, Tenant: "", AttrKey: []byte("http.method")},
+		{Signal: signal.Log, Tenant: "t", AttrKey: []byte("id"), Limit: 1000, StopAtLimit: true},
 		{Signal: signal.Profile, Tenant: "t", Column: "\x00\xff", Limit: -1},
 	} {
 		out, err := cluster.DecodeValuesRequest(cluster.EncodeValuesRequest(in))
@@ -54,7 +55,7 @@ func TestValuesHandlerRoundTrip(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	want := cluster.ValuesRequest{
-		Signal: signal.Log, Tenant: "acme", AttrKey: []byte("http.method"), Start: 10, End: 20, Limit: 5,
+		Signal: signal.Log, Tenant: "acme", AttrKey: []byte("http.method"), Start: 10, End: 20, Limit: 5, StopAtLimit: true,
 	}
 
 	out, err := cluster.FetchValues(context.Background(), srv.Client(), srv.Listener.Addr().String(), want)
@@ -86,6 +87,7 @@ func TestValuesHandlerRejectsGET(t *testing.T) {
 // never panic.
 func FuzzDecodeValues(f *testing.F) {
 	f.Add(cluster.EncodeValuesRequest(cluster.ValuesRequest{Signal: signal.Log, Tenant: "t", Column: "body"}))
+	f.Add(cluster.EncodeValuesRequest(cluster.ValuesRequest{Signal: signal.Log, Tenant: "t", Column: "body", Limit: 1, StopAtLimit: true}))
 	f.Add(cluster.EncodeValueList([][]byte{[]byte("v")}))
 	f.Add([]byte{0x02, 0xff})
 

@@ -69,7 +69,7 @@ func (e *Engine) LabelNames(ctx context.Context, r fetch.Request) ([]string, err
 
 	slices.Sort(out)
 
-	return out, nil
+	return fetch.LimitLabels(out, r.LabelLimit), nil
 }
 
 // LabelValues returns, sorted, the distinct canonical-text values of name across the series matching
@@ -128,7 +128,7 @@ func (e *Engine) LabelValues(ctx context.Context, r fetch.Request, name []byte) 
 
 	slices.Sort(out)
 
-	return slices.Compact(out), nil
+	return fetch.LimitLabels(slices.Compact(out), r.LabelLimit), nil
 }
 
 // matchedLabelNames is [Engine.LabelNames] restricted to a matcher set: the matched ids are the
@@ -161,7 +161,7 @@ func (e *Engine) matchedLabelNames(ctx context.Context, pr *labelProbe, r fetch.
 
 	slices.Sort(out)
 
-	return out, nil
+	return fetch.LimitLabels(out, r.LabelLimit), nil
 }
 
 // matchedLabelValues is [Engine.LabelValues] restricted to a matcher set: it reads only the
@@ -207,7 +207,7 @@ func (e *Engine) matchedLabelValues(
 
 	slices.Sort(out)
 
-	return out, nil
+	return fetch.LimitLabels(out, r.LabelLimit), nil
 }
 
 // forEachLabelName calls fn for every queryable label name of s, over the same flattened key space

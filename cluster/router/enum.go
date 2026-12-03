@@ -34,6 +34,15 @@ func (r *Router) Series(
 		}, attribute.String("storage.signal", sig.String()))
 }
 
+// Labels returns one shard's sorted label names or values from a complete owner.
+func (r *Router) Labels(ctx context.Context, req cluster.LabelsRequest, shardKey signal.TenantID) ([]string, error) {
+	req.Tenant = string(shardKey)
+	return hedgeOwners(ctx, r, "cluster.labels.hedge", shardKey,
+		func(ctx context.Context, addr string) ([]string, error) {
+			return cluster.FetchLabels(ctx, r.httpc, addr, req, r.clusterOpts...)
+		}, attribute.String("storage.signal", req.Signal.String()))
+}
+
 // Keys lists one shard's distinct record-attribute keys within the window, with the scope(s) each
 // was observed in, hedged across the shard's owners. Keys are window-scoped, not matcher-scoped, so
 // nothing is pushed down beyond the window.

@@ -306,12 +306,15 @@ func (q *querier) CountSeriesBy(
 // querier window. It backs the Prometheus /api/v1/label/<name>/values endpoint (and so Grafana's
 // metric/label browser). The promql.Engine never calls it for evaluation.
 func (q *querier) LabelValues(
-	ctx context.Context, name string, _ *storage.LabelHints, matchers ...*labels.Matcher,
+	ctx context.Context, name string, hints *storage.LabelHints, matchers ...*labels.Matcher,
 ) ([]string, annotations.Annotations, error) {
 	if lister, pushed, ok := q.labelLister(matchers); ok {
-		vals, err := lister.LabelValues(ctx, q.labelRequest(q.mint, q.maxt, pushed), []byte(name))
+		r := q.labelRequest(q.mint, q.maxt, pushed)
+		// One empty string can precede the visible results.
+		r.LabelLimit = labelLimit(hints, 1)
+		vals, err := lister.LabelValues(ctx, r, []byte(name))
 		if err == nil {
-			return nonEmpty(vals), nil, nil
+			return fetch.LimitLabels(nonEmpty(vals), labelLimit(hints, 0)), nil, nil
 		}
 
 		if !errors.Is(err, fetch.ErrLabelsUnsupported) {
@@ -331,18 +334,20 @@ func (q *querier) LabelValues(
 		}
 	}
 
-	return sortedKeys(seen), nil, nil
+	return fetch.LimitLabels(sortedKeys(seen), labelLimit(hints, 0)), nil, nil
 }
 
 // LabelNames returns the distinct label names across the series matching matchers over the querier
 // window. It backs the Prometheus /api/v1/labels endpoint.
 func (q *querier) LabelNames(
-	ctx context.Context, _ *storage.LabelHints, matchers ...*labels.Matcher,
+	ctx context.Context, hints *storage.LabelHints, matchers ...*labels.Matcher,
 ) ([]string, annotations.Annotations, error) {
 	if lister, pushed, ok := q.labelLister(matchers); ok {
-		names, err := lister.LabelNames(ctx, q.labelRequest(q.mint, q.maxt, pushed))
+		r := q.labelRequest(q.mint, q.maxt, pushed)
+		r.LabelLimit = labelLimit(hints, len(hiddenLabels))
+		names, err := lister.LabelNames(ctx, r)
 		if err == nil {
-			return visibleLabels(names), nil, nil
+			return fetch.LimitLabels(visibleLabels(names), labelLimit(hints, 0)), nil, nil
 		}
 
 		if !errors.Is(err, fetch.ErrLabelsUnsupported) {
@@ -360,7 +365,15 @@ func (q *querier) LabelNames(
 		lset.Range(func(l labels.Label) { seen[l.Name] = struct{}{} })
 	}
 
-	return sortedKeys(seen), nil, nil
+	return fetch.LimitLabels(sortedKeys(seen), labelLimit(hints, 0)), nil, nil
+}
+
+// labelLimit leaves room for entries filtered out of the native index result.
+func labelLimit(hints *storage.LabelHints, overfetch int) int {
+	if hints == nil || hints.Limit <= 0 {
+		return 0
+	}
+	return min(hints.Limit, math.MaxInt-overfetch) + overfetch
 }
 
 // nonEmpty drops the empty value from a listing: PromQL treats an empty label value as an absent

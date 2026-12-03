@@ -2,10 +2,12 @@ package recordengine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"slices"
 
 	"github.com/go-faster/errors"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/oteldb/storage/signal"
 )
@@ -24,6 +26,8 @@ type ValuesRequest struct {
 	AttrKey    []byte
 	Start, End int64
 	Limit      int
+	// StopAtLimit permits any sorted subset of Limit distinct values when Limit is positive.
+	StopAtLimit bool
 }
 
 // ColumnValues enumerates the distinct values a byte column — or one per-record attribute key —
@@ -34,7 +38,7 @@ type ValuesRequest struct {
 // a part whose bounds overlap the window contributes its whole dictionary, so a value that occurs
 // only outside the window may be returned. That matches the fetch contract and is what tag/label
 // autocomplete wants. Empty values are omitted. Limit truncates the sorted union, so the result is
-// the lexicographically smallest Limit values — truncation is not otherwise signaled.
+// the lexicographically smallest Limit values by default. StopAtLimit allows any subset.
 //
 // Attribute values are the canonical text projection ([signal.Value.AppendText]), the same form the
 // matching layer compares against. Safe for concurrent use.
@@ -44,8 +48,14 @@ func (e *Engine) ColumnValues(ctx context.Context, req ValuesRequest) ([][]byte,
 		return nil, err
 	}
 
+	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "recordengine.column_values")
+	defer span.End()
+
 	seen := make(map[string]struct{})
 	acc := valueAccumulator{seen: seen, attrKey: req.AttrKey}
+	if req.StopAtLimit {
+		acc.limit = req.Limit
+	}
 
 	parts := e.collectHeadValues(&acc, k, req)
 	defer func() {
@@ -54,9 +64,20 @@ func (e *Engine) ColumnValues(ctx context.Context, req ValuesRequest) ([][]byte,
 		}
 	}()
 
+	if acc.limit > 0 {
+		slices.SortFunc(parts, func(a, b *part) int {
+			if c := cmp.Compare(b.maxTime, a.maxTime); c != 0 {
+				return c
+			}
+			return cmp.Compare(b.prefix, a.prefix)
+		})
+	}
+
 	name := e.cfg.Schema.byteColumn(k).Name
+	read := 0
 
 	for _, p := range parts {
+		read++
 		dc, err := p.readDict(ctx, name, nil)
 		if err != nil {
 			return nil, errors.Wrapf(err, "read column %q of part %q", name, p.prefix)
@@ -66,9 +87,22 @@ func (e *Engine) ColumnValues(ctx context.Context, req ValuesRequest) ([][]byte,
 		// the flat fallback (IDWidth 0); the accumulator dedups, so both forms read the same way.
 		for _, entry := range dc.Entries {
 			acc.add(entry)
+			if acc.full() {
+				break
+			}
+		}
+		if acc.full() {
+			break
 		}
 	}
 
+	span.SetAttributes(
+		attribute.Int("storage.values.limit", req.Limit),
+		attribute.Bool("storage.values.stop_at_limit", req.StopAtLimit),
+		attribute.Int("storage.values.parts_read", read),
+		attribute.Int("storage.values.parts_in_window", len(parts)),
+		attribute.Int("storage.values.distinct", len(seen)),
+	)
 	return sortedValues(seen, req.Limit), nil
 }
 
@@ -106,7 +140,12 @@ func (e *Engine) collectHeadValues(acc *valueAccumulator, k int, req ValuesReque
 	defer e.mu.RUnlock()
 
 	acc.addBuffers(e.head.records, k, req.Start, req.End)
-	acc.addBuffers(e.flushing, k, req.Start, req.End)
+	if !acc.full() {
+		acc.addBuffers(e.flushing, k, req.Start, req.End)
+	}
+	if acc.full() {
+		return nil
+	}
 
 	var live []*part
 
@@ -128,8 +167,13 @@ func (e *Engine) collectHeadValues(acc *valueAccumulator, k int, req ValuesReque
 type valueAccumulator struct {
 	seen    map[string]struct{}
 	attrKey []byte
+	limit   int
 	attrs   signal.Attributes // reused decode buffer
 	text    []byte            // reused text-projection buffer
+}
+
+func (a *valueAccumulator) full() bool {
+	return a.limit > 0 && len(a.seen) >= a.limit
 }
 
 // add records one cell's contribution: the cell itself, or the values its attribute blob holds for
@@ -162,6 +206,9 @@ func (a *valueAccumulator) add(cell []byte) {
 		a.text = attrs[i].Value.AppendText(a.text[:0])
 		if len(a.text) > 0 {
 			a.seen[string(a.text)] = struct{}{}
+			if a.full() {
+				return
+			}
 		}
 	}
 }
@@ -185,6 +232,9 @@ func (a *valueAccumulator) addBuffers(records map[signal.SeriesID]*recordCols, k
 			}
 
 			a.add(cells.at(i))
+			if a.full() {
+				return
+			}
 		}
 	}
 }

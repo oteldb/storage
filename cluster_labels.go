@@ -30,6 +30,7 @@ func (s *Storage) localLabels(ctx context.Context, r cluster.LabelsRequest) ([]s
 	}
 
 	req := metricSeriesRequest(tid, r.Matchers(), r.Start, r.End)
+	req.LabelLimit = r.Limit
 	if len(r.Name) == 0 {
 		return eng.LabelNames(ctx, req)
 	}
@@ -71,17 +72,18 @@ func (s *Storage) clusterLabels(
 			End:    r.End,
 			Name:   name,
 			Equal:  eq,
+			Limit:  r.LabelLimit,
 		})
 		if err != nil {
 			return nil, err
 		}
 
-		all = append(all, vs...)
+		all = append(all, fetch.LimitLabels(vs, r.LabelLimit)...)
 	}
 
 	slices.Sort(all)
 
-	return slices.Compact(all), nil
+	return fetch.LimitLabels(slices.Compact(all), r.LabelLimit), nil
 }
 
 // shardLabels enumerates one metric shard's label metadata: locally if this node holds the shard,
