@@ -88,6 +88,8 @@ type Config struct {
 	MergeMemoryBytes int64
 	// ReadAdmission caps reads across engines sharing this budget. A nil budget adds no shared cap.
 	ReadAdmission *readbudget.Budget
+	// ScanCache shares immutable read-path data across queries and engines.
+	ScanCache *block.ScanCache
 	// MergeConcurrency reports how many merges may run concurrently in this process — the caller's
 	// fan-out, which *caps* how many the memory budget admits rather than dividing it. nil or ≤ 1 ⇒
 	// no cap beyond one.
@@ -351,6 +353,14 @@ func New(cfg Config) *Engine {
 	e := &Engine{
 		cfg: cfg, head: newEngineHead(cfg), mergeReadWindow: defaultMergeReadWindow, mergeGranule: mergeGranuleRows,
 		readCompressors: block.NewReadCompressors(),
+	}
+	if cfg.ScanCache != nil {
+		compressors := e.readCompressors
+		cache := block.WithScanCache(cfg.ScanCache)
+		e.readCompressors = func(r *block.PartReader) {
+			compressors(r)
+			cache(r)
+		}
 	}
 	e.space = diskguard.New(diskguard.Reserve{Bytes: cfg.MinFreeBytes, Inodes: cfg.MinFreeInodes})
 	e.recycle = func(b *fetch.Batch) {

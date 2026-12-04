@@ -18,6 +18,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
+	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/cluster"
 	"github.com/oteldb/storage/encoding/compress"
 	"github.com/oteldb/storage/engine"
@@ -88,6 +89,7 @@ type Storage struct {
 
 	// recordReadAdmission is shared by record engines across signals and tenants.
 	recordReadAdmission *readbudget.Budget
+	recordDecodeCache   *block.ScanCache
 
 	// mergePool is the process-wide merge-memory admission budget ([Options.MergeMemoryBytes]),
 	// shared by every engine of every signal: they run in one process against one memory limit, and
@@ -172,6 +174,7 @@ func Open(ctx context.Context, o Options, opts ...Option) (*Storage, error) {
 
 	s.maxQueryBytes = readbudget.ProcessShare(o.MaxQueryBytes)
 	s.recordReadAdmission = newRecordReadAdmission(o.MaxRecordReadBytes, s.maxQueryBytes)
+	s.recordDecodeCache = block.NewScanCache(o.RecordDecodeCacheBytes)
 	// An opted-out budget (MergeMemoryBytes < 0) is unbounded, and an unbounded pool is not the same
 	// thing as a very large one: each merge would ask for the whole of it and they would run one at a
 	// time. Install no pool instead.

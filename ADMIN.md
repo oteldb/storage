@@ -87,6 +87,10 @@ taking only a brief per-engine read lock to copy counters — safe to poll at da
   `Caches.ObjectRead` reports lookups, automatic evictions and residency for the shared backend
   object/page cache. Streaming and explicit uncached reads bypass these lookup counters. A nil
   snapshot means the cache is disabled or the backend is ephemeral.
+  `Caches.RecordDecode` reports lookup and residency counters for parsed directories and
+  decompressed frames. It is enabled by `Options.RecordDecodeCacheBytes`, with one budget
+  shared across record signals and tenants. Query memory admission still accounts for fetch
+  workspace and output separately.
 - `StoreStats.Maintenance` — the background maintenance loop: cumulative full `Cycles` (the loop-
   liveness probe), `LastCycleStartUnixNano` / `LastCycleDurationNano` (the full cycle's duration,
   excluding merge-only catch-up), `LastCycleTasks` (engine tasks dispatched in the most

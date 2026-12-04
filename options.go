@@ -118,6 +118,10 @@ type Options struct {
 	// RAM-fast). With it, a fetch also prefetches its parts' decodes concurrently. Zero disables it.
 	DecodeCacheBytes int64
 
+	// RecordDecodeCacheBytes bounds the shared cache of parsed column directories and decompressed
+	// frames for record queries. Zero disables it. The budget is capped just below 4 GiB.
+	RecordDecodeCacheBytes int64
+
 	// ProfileSymbolCacheBytes bounds the cache of decoded profile symbol tables that
 	// [Storage.ProfileResolver] reads, keyed by part: a part's tables decode once, not on every
 	// flamegraph query. Zero ⇒ [defaultProfileSymbolCacheBytes]; negative disables it. Budgets of
@@ -461,6 +465,11 @@ func WithPostingCache(maxBytes int64) Option {
 // concurrent prefetch of a fetch's parts. See [Options.DecodeCacheBytes].
 func WithDecodeCache(maxBytes int64) Option {
 	return func(o *Options) { o.DecodeCacheBytes = maxBytes }
+}
+
+// WithRecordDecodeCache shares one cache budget across all record engines in a store.
+func WithRecordDecodeCache(maxBytes int64) Option {
+	return func(o *Options) { o.RecordDecodeCacheBytes = maxBytes }
 }
 
 // WithDecodeMemory caps the process-wide in-flight decoded column bytes across concurrent queries
