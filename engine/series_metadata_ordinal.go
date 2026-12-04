@@ -10,7 +10,6 @@ import (
 	"github.com/go-faster/errors"
 
 	"github.com/oteldb/storage/backend"
-	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/sidecar"
 	"github.com/oteldb/storage/internal/watermark"
@@ -74,7 +73,7 @@ func (p *partStreamWriter) finishOrdinalMetadata(ctx context.Context) error {
 	if err := p.appendOrdinalMetadata(); err != nil {
 		return err
 	}
-	binding, err := block.BindManifest(ctx, p.e.cfg.Backend, p.prefix)
+	binding, err := p.sampleManifestDigest(ctx)
 	if err != nil {
 		return err
 	}
@@ -94,6 +93,9 @@ func (p *partStreamWriter) finishOrdinalMetadata(ctx context.Context) error {
 }
 
 func (p *partStreamWriter) writtenSeriesIndexCRC(ctx context.Context) ([4]byte, error) {
+	if p.haveIndexCRC {
+		return p.indexCRC, nil
+	}
 	var header [2 * binary.MaxVarintLen64]byte
 	raw := binary.AppendUvarint(header[:0], uint64(len(p.runs)))
 	raw = binary.AppendUvarint(raw, uint64(p.rows))

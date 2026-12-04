@@ -23,7 +23,7 @@ func seriesReferenceKey(prefix string) string { return prefix + "/series-ref" }
 // writeSeriesReference binds the numeric-only marker to the sample manifest and any required index.
 func (p *partStreamWriter) writeSeriesReference(ctx context.Context) error {
 	be := p.e.cfg.Backend
-	digest, err := block.BindManifest(ctx, be, p.prefix)
+	digest, err := p.sampleManifestDigest(ctx)
 	if err != nil {
 		return err
 	}

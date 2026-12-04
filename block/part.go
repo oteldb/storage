@@ -500,7 +500,10 @@ func OpenPart(ctx context.Context, b backend.Backend, prefix string, opts ...Rea
 	if err != nil {
 		return nil, err
 	}
+	return newPartReader(b, prefix, m, sha256.Sum256(raw), opts), nil
+}
 
+func newPartReader(b backend.Backend, prefix string, m Manifest, digest [32]byte, opts []ReadOption) *PartReader {
 	byName := make(map[string]int, len(m.Columns))
 	for i := range m.Columns {
 		byName[m.Columns[i].Name] = i
@@ -511,7 +514,7 @@ func OpenPart(ctx context.Context, b backend.Backend, prefix string, opts ...Rea
 		b:              b,
 		prefix:         prefix,
 		manifest:       m,
-		manifestDigest: sha256.Sum256(raw),
+		manifestDigest: digest,
 		byName:         byName,
 		comps:          make(map[compress.Algorithm]*compress.Compressor),
 		level:          compress.LevelDefault,
@@ -526,7 +529,7 @@ func OpenPart(ctx context.Context, b backend.Backend, prefix string, opts ...Rea
 		opt(r)
 	}
 
-	return r, nil
+	return r
 }
 
 // ReadOption configures a [PartReader].

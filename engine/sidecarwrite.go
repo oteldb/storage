@@ -55,7 +55,7 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 	header = binary.AppendUvarint(header, uint64(len(p.runs)))
 	header = binary.AppendUvarint(header, uint64(p.rows))
 	start := 0
-	if err := sidecar.Write(ctx, p.e.cfg.Backend, sidxKey(p.prefix), header, len(p.runs), width, func(dst []byte, i int) []byte {
+	crc, err := sidecar.WriteWithCRC(ctx, p.e.cfg.Backend, sidxKey(p.prefix), header, len(p.runs), width, func(dst []byte, i int) []byte {
 		r := p.runs[i]
 		dst = binary.BigEndian.AppendUint64(dst, r.Value.Hi)
 		dst = binary.BigEndian.AppendUint64(dst, r.Value.Lo)
@@ -64,9 +64,11 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 			start += r.Count
 		}
 		return dst
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	p.indexCRC, p.haveIndexCRC = crc, true
 	if p.ordinal != nil {
 		return p.finishOrdinalMetadata(ctx)
 	}
