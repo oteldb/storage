@@ -488,15 +488,21 @@ func openPart(
 	}
 	variable, shared, err := variableMetricSchema(r)
 	if err != nil {
+		_ = r.Close()
 		return nil, err
 	}
-
 	idx, err := openSamplePartIndex(ctx, b, prefix, r, corrupt)
 	if err != nil {
 		_ = r.Close()
 		return nil, err
 	}
+	return newSamplePart(ctx, b, prefix, r, idx, corrupt, variable, shared), nil
+}
 
+func newSamplePart(
+	ctx context.Context, b backend.Backend, prefix string, r *block.PartReader, idx partIndex, corrupt *obs.Corruption,
+	variable, shared bool,
+) *part {
 	rollup, rollupKnown := appliedRollup(r.Manifest().Rollup)
 
 	p := &part{
@@ -523,7 +529,7 @@ func openPart(
 			}
 		}
 	}
-	return p, nil
+	return p
 }
 
 func openSamplePartIndex(

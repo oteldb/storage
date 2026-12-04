@@ -34,7 +34,9 @@ type partStreamWriter struct {
 	runs                                []chunk.U128Run
 	indexOnly                           bool
 	indexCRC                            [4]byte
+	haveIndexCRC                        bool
 	tsColumn, valueColumn, weightColumn int
+	writtenReader                       *block.PartReader
 
 	stats []SeriesAgg
 
@@ -413,9 +415,15 @@ func (p *partStreamWriter) finishWithIdentities(ctx context.Context, identities 
 		return nil, err
 	}
 
-	if err := block.WriteStreamPartWithScratch(ctx, p.e.cfg.Backend, prefix, p.w, p.buildScratch); err != nil {
+	if err := p.writeSamplePart(ctx); err != nil {
 		return nil, errors.Wrapf(err, "write part %q", prefix)
 	}
+	defer func() {
+		if p.writtenReader != nil {
+			_ = p.writtenReader.Close()
+			p.writtenReader = nil
+		}
+	}()
 
 	if err := p.writeSeriesSidecars(ctx); err != nil {
 		return nil, errors.Wrapf(err, "write series sidecars %q", prefix)
@@ -439,7 +447,7 @@ func (p *partStreamWriter) finishWithIdentities(ctx context.Context, identities 
 		return nil, errors.Wrapf(err, "sync part %q", prefix)
 	}
 
-	part, err := openPart(ctx, p.e.cfg.Backend, prefix, p.e.cfg.Obs.Corruption, p.e.readCompressors)
+	part, err := p.openSamplePart(ctx)
 	if err != nil {
 		return nil, err
 	}

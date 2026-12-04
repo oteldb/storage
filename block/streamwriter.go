@@ -2,6 +2,8 @@ package block
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"hash/crc32"
 	"math"
@@ -35,9 +37,10 @@ type StreamWriter struct {
 
 	// Set by NewStreamWriterTo: where a column's sealed frames go. ctx is held because rows arrive
 	// through the Append methods, which take none; it spans the writer's life, which is one merge's.
-	ctx    context.Context //nolint:containedctx // appends carry no ctx, and they are what writes
-	b      backend.Backend
-	prefix string
+	ctx          context.Context //nolint:containedctx // appends carry no ctx, and they are what writes
+	b            backend.Backend
+	prefix       string
+	bindingNonce [16]byte
 
 	// omitConstAt is -1 when OmitConstColumn was not called.
 	omitConstAt   int
@@ -483,11 +486,12 @@ func (w *StreamWriter) buildInto(scratch *StreamBuildScratch) (builtPart, error)
 	}
 
 	m := Manifest{
-		Version:     w.manifestVersion(descs),
-		RowCount:    rows,
-		GranuleSize: w.granuleSize,
-		Columns:     descs,
-		Rollup:      w.rollup,
+		Version:      w.manifestVersion(descs),
+		RowCount:     rows,
+		GranuleSize:  w.granuleSize,
+		Columns:      descs,
+		Rollup:       w.rollup,
+		BindingNonce: w.bindingNonce,
 	}
 
 	marks := Marks{GranuleSize: w.granuleSize}
@@ -561,12 +565,35 @@ func WriteStreamPart(ctx context.Context, b backend.Backend, prefix string, w *S
 // WriteStreamPartWithScratch reuses caller-owned metadata buffers while writing w.
 // scratch must not be shared by concurrent writes; nil uses temporary buffers.
 func WriteStreamPartWithScratch(ctx context.Context, b backend.Backend, prefix string, w *StreamWriter, scratch *StreamBuildScratch) error {
+	return writeStreamPart(ctx, b, prefix, w, scratch, nil, nil)
+}
+
+// WriteBoundStreamPart writes a part with a unique manifest binding and builds its reader from
+// the final manifest bytes. The caller must sync the part before publishing it.
+func WriteBoundStreamPart(
+	ctx context.Context, b backend.Backend, prefix string, w *StreamWriter, scratch *StreamBuildScratch, opts ...ReadOption,
+) (*PartReader, error) {
+	var reader *PartReader
+	err := writeStreamPart(ctx, b, prefix, w, scratch, &reader, opts)
+	return reader, err
+}
+
+func writeStreamPart(
+	ctx context.Context, b backend.Backend, prefix string, w *StreamWriter, scratch *StreamBuildScratch,
+	reader **PartReader, opts []ReadOption,
+) error {
 	if scratch == nil {
 		scratch = &StreamBuildScratch{}
 	}
 	defer scratch.reset()
 	if w.b != nil && prefix != w.prefix {
 		return errors.Errorf("block: stream writer targets prefix %q, not %q", w.prefix, prefix)
+	}
+	if reader != nil {
+		if _, err := rand.Read(w.bindingNonce[:]); err != nil {
+			w.Abort()
+			return errors.Wrap(err, "part identity nonce")
+		}
 	}
 
 	built, err := w.buildInto(scratch)
@@ -575,6 +602,15 @@ func WriteStreamPartWithScratch(ctx context.Context, b backend.Backend, prefix s
 
 		return err
 	}
+	var manifest Manifest
+	if reader != nil {
+		// The decoded reader must outlive the reusable writer scratch.
+		manifest, err = DecodeManifest(slices.Clone(built.manifest))
+		if err != nil {
+			w.Abort()
+			return err
+		}
+	}
 
 	if err := built.write(ctx, b, prefix); err != nil {
 		return err
@@ -582,6 +618,9 @@ func WriteStreamPartWithScratch(ctx context.Context, b backend.Backend, prefix s
 	w.marks = Marks{GranuleSize: w.granuleSize}
 	if idx := w.sortKeyIndex(); idx >= 0 {
 		w.marks.Granules = w.cols[idx].granules
+	}
+	if reader != nil {
+		*reader = newPartReader(b, prefix, manifest, sha256.Sum256(built.manifest), opts)
 	}
 	return nil
 }
