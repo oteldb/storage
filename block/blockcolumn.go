@@ -920,12 +920,7 @@ func putWalkBuf(buf []byte) {
 func (s *blockStreams) granule(g int) ([]byte, error) {
 	f := s.dir.frameOf(g)
 	if f != s.frame {
-		raw, err := s.dir.frame(f)
-		if err != nil {
-			return nil, errors.Wrapf(err, "frame %d", f)
-		}
-
-		buf, err := s.dir.decompress(s.comp, s.buf, f, raw, !s.pooled)
+		buf, err := s.loadFrame(f)
 		if err != nil {
 			return nil, err
 		}
@@ -934,6 +929,18 @@ func (s *blockStreams) granule(g int) ([]byte, error) {
 	}
 
 	return s.dir.granuleStream(g, s.buf)
+}
+
+func (s *blockStreams) loadFrame(f int) ([]byte, error) {
+	// A pooled walk returns its frame buffer to scratch storage when it finishes.
+	if src := s.dir.src; !s.pooled && src != nil && src.cache != nil && s.comp != nil && s.comp.Algorithm() != compress.AlgorithmNone {
+		return s.cachedFrame(src, f)
+	}
+	raw, err := s.dir.frame(f)
+	if err != nil {
+		return nil, errors.Wrapf(err, "frame %d", f)
+	}
+	return s.dir.decompress(s.comp, s.buf, f, raw, !s.pooled)
 }
 
 // decodeBlockedBytes decodes a block-framed bytes column into one merged [chunk.DictColumn]. blocks

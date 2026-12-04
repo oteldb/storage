@@ -49,7 +49,13 @@ func (r *PartReader) openDecoder(ctx context.Context, name string, window int64)
 	if !ok {
 		return nil, errors.Errorf("block: no column %q", name)
 	}
+	if r.scanCache != nil && window == 0 && r.manifest.Columns[i].Framed {
+		return r.cachedDecoder(ctx, name, i)
+	}
+	return r.loadDecoder(ctx, name, i, window)
+}
 
+func (r *PartReader) loadDecoder(ctx context.Context, name string, i int, window int64) (*Decoder, error) {
 	var err error
 
 	desc := r.manifest.Columns[i]
@@ -441,10 +447,12 @@ type frameSource struct {
 	// ctx belongs to the operation that opened the decoder and bounds its reads; the decoder is
 	// built per fetch and must not outlive it. Held because the decode calls it serves take no ctx
 	// of their own — they are per block, well inside one fetch.
-	ctx  context.Context //nolint:containedctx // scoped to the fetch that opened the decoder
-	b    backend.Backend
-	key  string
-	base int64 // absolute offset of the frame data region within the object
+	ctx      context.Context //nolint:containedctx // scoped to the fetch that opened the decoder
+	b        backend.Backend
+	key      string
+	base     int64 // absolute offset of the frame data region within the object
+	cache    *ScanCache
+	cacheKey scanCacheKey
 
 	// Read-ahead, off when window is 0. frameOff is the directory's frame table, so a window is
 	// snapped to a frame boundary and a frame is never held in halves.

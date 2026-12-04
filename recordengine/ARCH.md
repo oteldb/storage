@@ -732,6 +732,11 @@ decodes it.
 
 ### The rest of the read path
 
+An optional store-wide decode cache retains parsed column directories and decompressed frames.
+Each ranged reader clones the directory's cursor state and uses its own request context. Cache
+keys include the immutable reader's generation, so reopening a repaired part cannot reuse stale
+data. Merge scans with read-ahead use their own working buffers.
+
 | optimization | what it does |
 |---|---|
 | lazy column decode | materialize only columns the conditions + projection reference |
