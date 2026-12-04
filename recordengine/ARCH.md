@@ -737,6 +737,11 @@ Each ranged reader clones the directory's cursor state and uses its own request 
 keys include the immutable reader's generation, so reopening a repaired part cannot reuse stale
 data. Merge scans with read-ahead use their own working buffers.
 
+For label-presence hints, a part lazily builds a Bloom filter from its record-key footer and
+stream identities. Raw and normalized names share a token, so aliases can keep an extra part.
+Parts without complete metadata remain candidates. This needs no additional backend object
+and never uses a separate key-enumeration snapshot to decide whether to drop a part.
+
 | optimization | what it does |
 |---|---|
 | lazy column decode | materialize only columns the conditions + projection reference |

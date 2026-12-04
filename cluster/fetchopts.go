@@ -12,10 +12,11 @@ import (
 func remoteFetchRequest(r fetch.Request) FetchRequest {
 	out := FetchRequest{
 		Signal: r.Signal, Tenant: string(r.Tenant), Start: r.Start, End: r.End,
-		Equal:          fetch.EqualitySpecs(r.Matchers),
-		StringMatchers: fetch.StringSpecs(r.Matchers),
-		Conditions:     ConditionHints(r.Conditions, r.AllConditions),
-		BloomHints:     slices.Clone(r.BloomHints),
+		Equal:             fetch.EqualitySpecs(r.Matchers),
+		StringMatchers:    fetch.StringSpecs(r.Matchers),
+		Conditions:        ConditionHints(r.Conditions, r.AllConditions),
+		BloomHints:        slices.Clone(r.BloomHints),
+		RequiredLogLabels: r.RequiredLogLabels,
 	}
 	if r.AllConditions {
 		for _, c := range r.Conditions {

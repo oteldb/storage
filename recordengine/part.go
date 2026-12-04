@@ -48,7 +48,9 @@ type part struct {
 
 	// recordKeys is the part's distinct per-record attribute keys (the "keys.bin" footer), for
 	// [Engine.Keys] enumeration. nil when the part has no record attributes (or predates the footer).
-	recordKeys [][]byte
+	recordKeys        [][]byte
+	logLabelBloomOnce sync.Once
+	logLabelBloom     *bloom.Filter
 
 	// marksOnce lazily loads the sparse granule index on the first fetch that can prune with it;
 	// granules is nil when the object is absent/corrupt or its granularity does not line up with the

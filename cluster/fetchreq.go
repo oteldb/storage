@@ -34,6 +34,8 @@ type FetchRequest struct {
 	Conditions []ConditionHint
 	// BloomHints only prune whole parts. The requester retains the exact row predicates.
 	BloomHints []fetch.BloomHint
+	// RequiredLogLabels prunes parts by label presence without filtering rows.
+	RequiredLogLabels []string
 
 	// Projection narrows the returned record columns. Limit and Reverse select an ordered
 	// top-N only after every row-selection predicate has been applied by the peer.
@@ -119,7 +121,8 @@ func (r FetchRequest) Encode() []byte {
 		buf = appendString(buf, m.Value)
 	}
 
-	options := len(r.Projection) > 0 || r.Limit > 0 || len(r.StringMatchers) > 0 || len(r.BloomHints) > 0
+	hasBloomTail := len(r.BloomHints) > 0 || len(r.RequiredLogLabels) > 0
+	options := len(r.Projection) > 0 || r.Limit > 0 || len(r.StringMatchers) > 0 || hasBloomTail
 	if len(r.Conditions) == 0 && !options {
 		return buf
 	}
@@ -136,14 +139,22 @@ func (r FetchRequest) Encode() []byte {
 		buf = r.appendOptions(buf)
 	}
 
-	if len(r.BloomHints) > 0 && len(r.StringMatchers) == 0 {
+	if hasBloomTail && len(r.StringMatchers) == 0 {
 		// An empty string-matcher section keeps the new tail at a distinct wire position.
 		buf = binary.AppendUvarint(buf, 0)
 	} else {
 		buf = appendStringMatchers(buf, r.StringMatchers)
 	}
 
-	return appendBloomHints(buf, r.BloomHints)
+	if len(r.RequiredLogLabels) == 0 {
+		return appendBloomHints(buf, r.BloomHints)
+	}
+	if len(r.BloomHints) == 0 {
+		buf = binary.AppendUvarint(buf, 0)
+	} else {
+		buf = appendBloomHints(buf, r.BloomHints)
+	}
+	return appendRequiredLogLabels(buf, r.RequiredLogLabels)
 }
 
 // appendConditionSets writes the [ConditionHint.AnyEqual] sets as a second append-only tail —
@@ -321,7 +332,11 @@ func ParseFetchRequest(data []byte) (FetchRequest, error) {
 	if err != nil {
 		return FetchRequest{}, err
 	}
-	r.BloomHints, err = takeBloomHints(data)
+	r.BloomHints, data, err = takeBloomHints(data)
+	if err != nil {
+		return FetchRequest{}, err
+	}
+	r.RequiredLogLabels, err = takeRequiredLogLabels(data)
 	if err != nil {
 		return FetchRequest{}, err
 	}
@@ -336,6 +351,7 @@ func (r FetchRequest) Request() fetch.Request {
 		Signal: r.Signal, Tenant: signal.TenantID(r.Tenant), Start: r.Start, End: r.End,
 		Matchers:   make([]fetch.Matcher, len(r.Equal)),
 		Projection: r.Projection, Limit: r.Limit, Reverse: r.Reverse, BloomHints: r.BloomHints,
+		RequiredLogLabels: r.RequiredLogLabels,
 	}
 
 	for i := range r.Equal {

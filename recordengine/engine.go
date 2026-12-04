@@ -1360,6 +1360,10 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 // grow from the actual ranges read, which can be much smaller than their streams' part rows.
 func (p *fetchPlan) selectParts(readable []*part, r fetch.Request) []int {
 	p.partsTotal = len(readable)
+	var requiredLabels [][]byte
+	if r.Signal == signal.Log {
+		requiredLabels = logLabelTokens(r.RequiredLogLabels)
+	}
 	var partRows []int
 	if p.memory == nil && len(p.conds) != 0 {
 		partRows = make([]int, len(p.sortedIDs))
@@ -1374,7 +1378,8 @@ func (p *fetchPlan) selectParts(readable []*part, r fetch.Request) []int {
 			p.partsPrunedTime++
 		case r.AllConditions && !part.rangesMayMatch(r.Conditions):
 			p.partsPrunedRange++
-		case !part.bloomHintsMayMatch(r.BloomHints) || (r.AllConditions && !part.mayContain(r.Conditions)):
+		case !part.bloomHintsMayMatch(r.BloomHints) || (r.AllConditions && !part.mayContain(r.Conditions)),
+			!p.logLabelsMayMatch(part, requiredLabels):
 			p.partsPrunedBloom++
 		case p.sizeStreams(part, partRows):
 			part.acquire()
