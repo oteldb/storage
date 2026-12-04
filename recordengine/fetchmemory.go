@@ -98,6 +98,10 @@ func (p *fetchPlan) accumulator(id signal.SeriesID) (*recordCols, error) {
 // reserveRows covers selected output, append growth/copy, stable sorting, byte views and top-N
 // scratch. It counts actual surviving cells rather than a source part's average row width.
 func (p *fetchPlan) reserveRows(rows, bytes int64) error {
+	return p.memory.reserve(p.outputBytes(rows, bytes))
+}
+
+func (p *fetchPlan) outputBytes(rows, bytes int64) int64 {
 	fixed, views := int64(8), int64(0)
 	for _, selected := range p.sel.ints {
 		if selected {
@@ -112,8 +116,7 @@ func (p *fetchPlan) reserveRows(rows, bytes int64) error {
 	}
 	// An append can hold old capacity plus its doubled replacement. Sorting needs the same
 	// three-copy allowance; indices, filtering and the two top-N heaps add at most 48 B/row.
-	n := fetchAdd(fetchMul(rows, fetchAdd(fetchMul(3, fixed), views+48)), fetchMul(3, bytes))
-	return p.memory.reserve(n)
+	return fetchAdd(fetchMul(rows, fetchAdd(fetchMul(3, fixed), views+48)), fetchMul(3, bytes))
 }
 
 func (p *fetchPlan) seedBudgetedHead() error {
@@ -233,7 +236,7 @@ func (p *fetchPlan) prepareRows(acc *recordCols, rows int, cells []int64) error 
 	for k, selected := range acc.sel.bytes {
 		if selected {
 			acc.bytes[k].offsets = slices.Grow(acc.bytes[k].offsets, rows)
-			acc.bytes[k].data = slices.Grow(acc.bytes[k].data, int(cells[k]))
+			acc.bytes[k].growData(cells[k])
 		}
 	}
 	return nil

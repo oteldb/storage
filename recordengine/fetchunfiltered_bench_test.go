@@ -58,6 +58,7 @@ func BenchmarkUnfilteredFileRead(b *testing.B) {
 			at, count int
 		}{
 			{name: "narrow", at: rows / 2, count: width},
+			{name: "quarter", at: rows / 2, count: rows / 4},
 			{name: "wide", at: 0, count: rows},
 		} {
 			b.Run(fmt.Sprintf("%s/budgeted=%t", window.name, budgeted), func(b *testing.B) {
