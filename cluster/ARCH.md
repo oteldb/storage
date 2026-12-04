@@ -331,12 +331,18 @@ Record fetches append a projection/ordered-limit tail after the condition sets. 
 and set counts frame that tail when no predicates precede it; older peers ignore the tail and
 return the same correct superset. A narrow projection is sent only without conditions or
 `SecondPass`: a residual predicate may need a schema-defined attributes column, and an opaque
-second pass can inspect any column. A limit is sent only when every matcher has an equality spec,
+second pass can inspect any column. An exact limit is sent when every matcher has an equality spec,
 there are no row conditions, and no second pass remains. Condition hints are necessary tests,
 not equivalent predicates, so limiting their superset could underfill a correct answer. Each shard
 keeps the full requested N and timestamp boundary ties; the consumer still orders and truncates
 globally. Malformed option counts, names, limits and directions are validated before projection
 metadata is allocated.
+
+For logs with finite string hints and no row predicates, the requester can also probe the owner
+with a limit. It checks returned identities using the original matcher callbacks. It accepts a
+short answer when the owner exhausted the window. A full candidate batch must contain enough
+exact matches, otherwise the requester retries without the limit. This keeps non-string label
+rendering and timestamp ties correct.
 
 The log byte-volume RPC uses the window aggregate codec on its own endpoint. Owners compute
 per-stream body byte totals and row counts. Stream identities let the querier apply matcher

@@ -496,8 +496,6 @@ func NewRemoteFetcher(sig signal.Signal, addr string, client *http.Client, opts 
 // matchers and the columnar condition hints — to the peer and returns the decoded batches. The
 // non-serializable predicates (a regex matcher, a condition's Match closure) stay behind, so the
 // answer is a superset the requester re-applies them to.
-//
-//nolint:spancheck // ended by the deferred endSpan below, on every return path
 func (f *RemoteFetcher) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, err error) {
 	ctx, span := f.obs.Tracer.Start(ctx, "cluster.fetch", trace.WithAttributes(
 		attribute.String("storage.rpc.peer", f.addr),
@@ -506,7 +504,52 @@ func (f *RemoteFetcher) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Ite
 	defer func() { endSpan(span, err) }()
 
 	r.Signal = f.sig
-	payload := remoteFetchRequest(r).Encode()
+	wire := remoteFetchRequest(r)
+	probe := f.sig == signal.Log && wire.Limit == 0 && r.Limit > 0 &&
+		len(wire.StringMatchers) > 0 && len(r.Conditions) == 0 && len(wire.BloomHints) == 0 && r.SecondPass == nil
+	if probe {
+		wire.Limit, wire.Reverse = r.Limit, r.Reverse
+		span.SetAttributes(attribute.Bool("storage.rpc.limit_probe", true))
+	}
+	batches, err := f.fetchBatches(ctx, wire)
+	if err != nil {
+		return nil, err
+	}
+	if probe && needsUnlimitedFetch(batches, r) {
+		for _, batch := range batches {
+			batch.Release()
+		}
+		wire.Limit, wire.Reverse = 0, false
+		span.SetAttributes(attribute.Bool("storage.rpc.limit_retry", true))
+		batches, err = f.fetchBatches(ctx, wire)
+		if err != nil {
+			return nil, err
+		}
+	}
+	span.SetAttributes(attribute.Int("storage.rows", len(batches)))
+	return fetch.NewSliceIterator(batches), nil
+}
+
+// A limited response ranks candidate rows and includes boundary ties. A response shorter than the
+// limit has exhausted the window. Otherwise the exact check must find enough matching rows before
+// the caller can discard older candidates safely.
+func needsUnlimitedFetch(batches []*fetch.Batch, r fetch.Request) bool {
+	var received, matched int
+	for _, batch := range batches {
+		rows := len(batch.Timestamps)
+		received += rows
+		if fetch.MatchesSeries(batch.Series, r.Matchers) {
+			matched += rows
+			if matched >= r.Limit {
+				return false
+			}
+		}
+	}
+	return received >= r.Limit
+}
+
+func (f *RemoteFetcher) fetchBatches(ctx context.Context, wire FetchRequest) ([]*fetch.Batch, error) {
+	payload := wire.Encode()
 
 	u := (&url.URL{Scheme: httpScheme, Host: f.addr}).JoinPath(ReadPath)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
@@ -555,14 +598,7 @@ func (f *RemoteFetcher) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Ite
 		decode = DecodeLogBatches
 	}
 
-	batches, err := decode(body)
-	if err != nil {
-		return nil, err
-	}
-
-	span.SetAttributes(attribute.Int("storage.rows", len(batches)))
-
-	return fetch.NewSliceIterator(batches), nil
+	return decode(body)
 }
 
 // graftProfile strips the [uvarint len][profile] frame the peer prepended (see [profileHeader]),
