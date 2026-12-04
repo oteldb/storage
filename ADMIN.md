@@ -28,6 +28,7 @@ rollback logs its cleanup phase even when the flush began before shutdown.
 
 Backend read-cache statistics include whole objects and immutable index pages in one byte budget.
 `CacheStats.Items` counts cache entries, including pages; `Bytes` counts their retained value bytes.
+Page entries also charge an allowance for cache metadata.
 
 ### `Storage.Inspect() StoreStats` — store-wide snapshot (`inspect.go`)
 
@@ -83,6 +84,9 @@ taking only a brief per-engine read lock to copy counters — safe to poll at da
   all zeros when the cache is disabled.
   `Caches.Postings` reports exact posting bitmap builds, reuse, skipped entries, posting chunks
   visited and avoided, and current weighted occupancy.
+  `Caches.ObjectRead` reports lookups, automatic evictions and residency for the shared backend
+  object/page cache. Streaming and explicit uncached reads bypass these lookup counters. A nil
+  snapshot means the cache is disabled or the backend is ephemeral.
 - `StoreStats.Maintenance` — the background maintenance loop: cumulative full `Cycles` (the loop-
   liveness probe), `LastCycleStartUnixNano` / `LastCycleDurationNano` (the full cycle's duration,
   excluding merge-only catch-up), `LastCycleTasks` (engine tasks dispatched in the most

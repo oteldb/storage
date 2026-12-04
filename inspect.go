@@ -254,6 +254,9 @@ type RebalanceMove struct {
 
 // CacheStats aggregates the read-path caches.
 type CacheStats struct {
+	// ObjectRead reports the shared backend cache of whole objects and immutable pages.
+	// It is nil when the cache is disabled or the backend is ephemeral.
+	ObjectRead *backend.CacheStats
 	// Postings measures shared exact posting bitmap reuse.
 	Postings backend.PostingCacheStats
 	// Decode is the decoded-column cache, summed across metric engines (zero when unconfigured).
@@ -352,6 +355,12 @@ func (s *Storage) Inspect() StoreStats {
 
 	// Attach per-tenant admission and order each tenant's signals deterministically.
 	out := StoreStats{Caches: CacheStats{Decode: decode, ProfileSymbols: s.profileSymbols.Stats()}}
+	if c, ok := s.backend.(interface {
+		Stats() backend.CacheStats
+	}); ok {
+		stats := c.Stats()
+		out.Caches.ObjectRead = &stats
+	}
 	if p, ok := s.backend.(interface {
 		PostingStats() backend.PostingCacheStats
 	}); ok {
