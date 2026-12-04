@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -43,6 +44,7 @@ func TestInspectInMemory(t *testing.T) {
 	empty := s.Inspect()
 	assert.Empty(t, empty.Tenants)
 	assert.Nil(t, empty.Cluster, "single-node ⇒ no cluster section")
+	assert.Nil(t, empty.Caches.ObjectRead)
 
 	// Ingest metrics (two series) and logs (one stream) for the default tenant.
 	_, err = s.WriteMetrics(ctx, gaugeBatch("api", "m1", []int64{100, 200}, []float64{1, 2}))
@@ -103,6 +105,42 @@ func TestInspectReflectsFlush(t *testing.T) {
 	assert.Equal(t, int64(100), after.MinTimeUnixNano, "part time bounds")
 	assert.Equal(t, int64(200), after.MaxTimeUnixNano)
 	assert.Equal(t, int64(1), after.Series, "series index spans flushed data (one series, two samples)")
+}
+
+func TestInspectObjectReadCache(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	b, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	s, err := Open(ctx, Options{}, WithBackend(b), WithReadCache(1024))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close(ctx)) })
+
+	cold := s.Inspect().Caches.ObjectRead
+	require.NotNil(t, cold)
+	require.Zero(t, cold.Items)
+
+	data := make([]byte, 700)
+	require.NoError(t, b.Write(ctx, "object-a", data))
+	for range 2 {
+		_, err := s.backend.Read(ctx, "object-a")
+		require.NoError(t, err)
+	}
+	warm := s.Inspect().Caches.ObjectRead
+	require.NotNil(t, warm)
+	assert.Equal(t, int64(1), warm.Hits-cold.Hits)
+	assert.Equal(t, int64(1), warm.Misses-cold.Misses)
+	assert.Equal(t, int64(len(data)), warm.Bytes)
+	assert.Equal(t, 1, warm.Items)
+
+	require.NoError(t, b.Write(ctx, "object-b", data))
+	_, err = s.backend.Read(ctx, "object-b")
+	require.NoError(t, err)
+	after := s.Inspect().Caches.ObjectRead
+	require.NotNil(t, after)
+	assert.Equal(t, uint64(1), after.Evictions-warm.Evictions)
+	assert.Equal(t, 1, after.Items)
 }
 
 func mustTenant(t *testing.T, ss StoreStats, tid signal.TenantID) TenantStats {

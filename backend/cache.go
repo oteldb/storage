@@ -123,8 +123,9 @@ func weighCacheEntry(key readCacheKey, value []byte) uint32 {
 // CacheStats is a snapshot of a cached backend's effectiveness.
 type CacheStats struct {
 	Hits, Misses int64
-	Bytes        int64 // Resident value bytes plus the page-entry metadata allowance.
-	Items        int   // resident cache entries (whole objects or pages)
+	Evictions    uint64 // Automatic evictions, excluding explicit invalidations.
+	Bytes        int64  // Resident value bytes plus the page-entry metadata allowance.
+	Items        int    // resident cache entries (whole objects or pages)
 }
 
 type cachedBackend struct {
@@ -361,10 +362,11 @@ func (c *cachedBackend) Stats() CacheStats {
 	s := c.stats.Snapshot()
 
 	return CacheStats{
-		Hits:   int64(s.Hits),
-		Misses: int64(s.Misses),
-		Bytes:  int64(c.values.WeightedSize()),
-		Items:  c.values.EstimatedSize(),
+		Hits:      int64(s.Hits),
+		Misses:    int64(s.Misses),
+		Evictions: s.Evictions,
+		Bytes:     int64(c.values.WeightedSize()),
+		Items:     c.values.EstimatedSize(),
 	}
 }
 
