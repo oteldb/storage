@@ -1560,10 +1560,8 @@ func (e *Engine) flush(ctx context.Context) (rows int, written int64, err error)
 	defer release()
 	idents := e.identitiesOf(detached)
 
-	// Build (lock-free): lay out the detached buffers as part columns, write the part (columns +
-	// blooms + record-key footer), read it back, and write the side-store sidecars. These are the
-	// large I/Os that previously blocked the whole engine. The detached buffers must be treated as
-	// read-only here: a concurrent fetch still reads them through e.flushing until the part publishes.
+	// Build off-lock: write the detached buffers as part columns with their sidecars.
+	// Concurrent fetches still read the detached buffers until the parts are published.
 	defer e.releaseFlushScratch()
 	phaseDone(nil)
 	phaseDone = obs.ShutdownPhase(ctx, log, "flush_build_columns",
@@ -1579,6 +1577,14 @@ func (e *Engine) flush(ctx context.Context) (rows int, written int64, err error)
 	ranges := byteRanges(f, e.cfg.MaxPartBytes)
 
 	newParts := make([]*part, 0, len(ranges))
+	published := false
+	defer func() {
+		if !published {
+			for _, p := range newParts {
+				p.closeReaders()
+			}
+		}
+	}()
 
 	var storedSide map[string][]byte
 
@@ -1598,35 +1604,10 @@ func (e *Engine) flush(ctx context.Context) (rows int, written int64, err error)
 			sub = f.slice(rg[0], rg[1])
 		}
 
-		prefix := e.newPartPrefix()
-
-		// Flush writes columns codec-only (no block compression) to keep ingest cheap; the cold merge
-		// recompresses. See [Config.MergeCompression].
-		if err := writePart(ctx, e.cfg.Backend, e.cfg.Schema, prefix, sub, idents,
-			compress.AlgorithmNone, 0, e.blooms()); err != nil {
-			return 0, 0, e.abortFlush(ctx, detached, detachedBytes, side, err)
-		}
-
-		p, err := openPart(ctx, e.cfg.Backend, e.cfg.Schema, prefix, e.cfg.Obs.Corruption, e.readCompressors)
+		p, err := e.writeFlushedPart(ctx, e.newPartPrefix(), sub, idents, storedSide)
 		if err != nil {
 			return 0, 0, e.abortFlush(ctx, detached, detachedBytes, side, err)
 		}
-
-		p.minTime, p.maxTime = colsTimeRange(sub)
-		planFlushBlocks(p)
-
-		// Each part carries its own copy of the side-store delta: a part's columns reference symbols
-		// by id, so every part a split produces must resolve them on its own.
-		if storedSide != nil {
-			if err := writeSidecars(ctx, e.cfg.Backend, prefix, storedSide); err != nil {
-				return 0, 0, e.abortFlush(ctx, detached, detachedBytes, side, err)
-			}
-		}
-
-		if err := backend.SyncPrefix(ctx, e.cfg.Backend, prefix); err != nil {
-			return 0, 0, e.abortFlush(ctx, detached, detachedBytes, side, errors.Wrapf(err, "sync part %q", prefix))
-		}
-
 		newParts = append(newParts, p)
 	}
 
@@ -1645,6 +1626,7 @@ func (e *Engine) flush(ctx context.Context) (rows int, written int64, err error)
 	}
 
 	err = e.publishFlushLocked(ctx, newParts, epoch, checkpointSeq)
+	published = true
 	e.mu.Unlock()
 
 	written = partsBytes(newParts)

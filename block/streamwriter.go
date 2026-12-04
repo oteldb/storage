@@ -565,7 +565,7 @@ func WriteStreamPart(ctx context.Context, b backend.Backend, prefix string, w *S
 // WriteStreamPartWithScratch reuses caller-owned metadata buffers while writing w.
 // scratch must not be shared by concurrent writes; nil uses temporary buffers.
 func WriteStreamPartWithScratch(ctx context.Context, b backend.Backend, prefix string, w *StreamWriter, scratch *StreamBuildScratch) error {
-	return writeStreamPart(ctx, b, prefix, w, scratch, nil, nil)
+	return writeStreamPart(ctx, b, prefix, w, scratch, false, nil, nil)
 }
 
 // WriteBoundStreamPart writes a part with a unique manifest binding and builds its reader from
@@ -574,13 +574,23 @@ func WriteBoundStreamPart(
 	ctx context.Context, b backend.Backend, prefix string, w *StreamWriter, scratch *StreamBuildScratch, opts ...ReadOption,
 ) (*PartReader, error) {
 	var reader *PartReader
-	err := writeStreamPart(ctx, b, prefix, w, scratch, &reader, opts)
+	err := writeStreamPart(ctx, b, prefix, w, scratch, true, &reader, opts)
+	return reader, err
+}
+
+// WriteStreamPartWithReader writes the part and returns a reader built from its finalized manifest.
+// The caller must sync the part before publishing it.
+func WriteStreamPartWithReader(
+	ctx context.Context, b backend.Backend, prefix string, w *StreamWriter, opts ...ReadOption,
+) (*PartReader, error) {
+	var reader *PartReader
+	err := writeStreamPart(ctx, b, prefix, w, nil, false, &reader, opts)
 	return reader, err
 }
 
 func writeStreamPart(
 	ctx context.Context, b backend.Backend, prefix string, w *StreamWriter, scratch *StreamBuildScratch,
-	reader **PartReader, opts []ReadOption,
+	bound bool, reader **PartReader, opts []ReadOption,
 ) error {
 	if scratch == nil {
 		scratch = &StreamBuildScratch{}
@@ -589,7 +599,7 @@ func writeStreamPart(
 	if w.b != nil && prefix != w.prefix {
 		return errors.Errorf("block: stream writer targets prefix %q, not %q", w.prefix, prefix)
 	}
-	if reader != nil {
+	if bound {
 		if _, err := rand.Read(w.bindingNonce[:]); err != nil {
 			w.Abort()
 			return errors.Wrap(err, "part identity nonce")
@@ -604,8 +614,12 @@ func writeStreamPart(
 	}
 	var manifest Manifest
 	if reader != nil {
-		// The decoded reader must outlive the reusable writer scratch.
-		manifest, err = DecodeManifest(slices.Clone(built.manifest))
+		raw := built.manifest
+		if bound {
+			// The bound writer can borrow scratch that will be reused by another part.
+			raw = slices.Clone(raw)
+		}
+		manifest, err = DecodeManifest(raw)
 		if err != nil {
 			w.Abort()
 			return err

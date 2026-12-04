@@ -413,14 +413,15 @@ func identityBytes(s signal.Series, scratch *[]byte) int64 {
 // abort releases the part's in-flight column objects; a no-op once the part is written.
 func (w *recordPartStreamWriter) abort() { w.w.Abort() }
 
-// sealedPart is a merge output part written and synced but not yet opened: its prefix, time bounds
-// and row count, which is all a merge keeps of it until its writers and sources are gone
-// ([Engine.openSealed]).
+// sealedPart is a synced private merge output. If its metadata fits the handoff budget, part
+// holds its reader and indexes. Other outputs open after the merge has finished its input scan.
 type sealedPart struct {
-	prefix     string
-	minT, maxT int64
-	rows       int
-	diskSealed bool
+	prefix       string
+	minT, maxT   int64
+	rows         int
+	diskSealed   bool
+	part         *part
+	handoffBytes int64
 }
 
 // sealedPartBytes is what a merge keeps per [sealedPart]: the struct and its prefix string.
@@ -429,7 +430,7 @@ const sealedPartBytes = int64(unsafe.Sizeof(sealedPart{})) + 64
 // finish writes the part and its sidecars in the order [writePart] does. The router opens a writer
 // only for rows it is about to append, so an empty one is a bug: it would burn a part id and leave an
 // unreadable prefix.
-func (w *recordPartStreamWriter) finish(ctx context.Context) (sealedPart, error) {
+func (w *recordPartStreamWriter) finish(ctx context.Context, handoffLimit int64) (_ sealedPart, err error) {
 	if w.rows == 0 {
 		w.abort()
 
@@ -444,7 +445,16 @@ func (w *recordPartStreamWriter) finish(ctx context.Context) (sealedPart, error)
 		return sealedPart{}, err
 	}
 
-	if err := block.WriteStreamPart(ctx, b, prefix, w.w); err != nil {
+	var p *part
+	defer func() {
+		if err != nil && p != nil {
+			p.closeReaders()
+		}
+	}()
+	if w.handoffFits(handoffLimit) {
+		p = &part{schema: schema, be: b, prefix: prefix}
+	}
+	if err := w.writeColumns(ctx, p); err != nil {
 		return sealedPart{}, errors.Wrapf(err, "write part %q", prefix)
 	}
 
@@ -458,9 +468,11 @@ func (w *recordPartStreamWriter) finish(ctx context.Context) (sealedPart, error)
 		}
 
 		name := schema.byteColumn(k).Name
-		if err := backend.WriteDeferred(ctx, b, bloomKey(prefix, name), s.bloom.encode()); err != nil {
+		filter := s.bloom.filter()
+		if err := backend.WriteDeferred(ctx, b, bloomKey(prefix, name), filter.Encode(nil)); err != nil {
 			return sealedPart{}, errors.Wrapf(err, "write bloom %q", name)
 		}
+		p.rememberBloom(name, filter)
 	}
 
 	if err := backend.WriteDeferred(ctx, b, watermark.Key(prefix), watermark.Encode(nil, w.wmarks)); err != nil {
@@ -468,10 +480,12 @@ func (w *recordPartStreamWriter) finish(ctx context.Context) (sealedPart, error)
 	}
 
 	if k, ok := schema.attrsByteCol(); ok {
-		if keys := w.sinks[k].keys.sorted(); len(keys) > 0 {
-			if err := backend.WriteDeferred(ctx, b, recordKeysKey(prefix), encodeRecordKeys(keys)); err != nil {
-				return sealedPart{}, errors.Wrap(err, "write record-keys footer")
-			}
+		keys := w.sinks[k].keys.sorted()
+		if err := writeRecordKeyFooter(ctx, b, prefix, keys); err != nil {
+			return sealedPart{}, err
+		}
+		if p != nil {
+			p.recordKeys = keys
 		}
 	}
 
@@ -485,7 +499,51 @@ func (w *recordPartStreamWriter) finish(ctx context.Context) (sealedPart, error)
 		return sealedPart{}, errors.Wrapf(err, "sync part %q", prefix)
 	}
 
-	return sealedPart{prefix: prefix, minT: w.minT, maxT: w.maxT, rows: w.rows, diskSealed: w.diskSealed}, nil
+	sealed := sealedPart{prefix: prefix, minT: w.minT, maxT: w.maxT, rows: w.rows, diskSealed: w.diskSealed}
+	if p != nil {
+		if bytes := p.residentBytes(); bytes <= handoffLimit {
+			sealed.part, sealed.handoffBytes = p, bytes
+		} else {
+			p.closeReaders()
+		}
+	}
+	return sealed, nil
+}
+
+// handoffFits screens the ranges and sidecars before allocating metadata for an output.
+// The finished part is also checked so large manifest constants cannot exceed the limit.
+func (w *recordPartStreamWriter) handoffFits(limit int64) bool {
+	if limit <= 0 {
+		return false
+	}
+	estimate := partOverheadBytes + int64(len(w.wmarks))*int64(unsafe.Sizeof(streamRange{}))
+	for _, sink := range w.sinks {
+		estimate += sink.finishBytes() / 3
+	}
+	return estimate <= limit
+}
+
+func (w *recordPartStreamWriter) writeColumns(ctx context.Context, p *part) error {
+	b := w.e.cfg.Backend
+	if p == nil {
+		return block.WriteStreamPart(ctx, b, w.prefix, w.w)
+	}
+	reader, err := block.WriteStreamPartWithReader(ctx, b, w.prefix, w.w, w.e.readCompressors)
+	if err != nil {
+		return err
+	}
+	p.setReader(reader)
+	runs, err := w.w.U128Runs(colStreamIdx)
+	if err != nil {
+		return err
+	}
+	p.ranges = make([]streamRange, len(runs))
+	row := 0
+	for i, run := range runs {
+		p.ranges[i] = streamRange{id: u128ToID(run.Value), rowRange: rowRange{start: row, end: row + run.Count}}
+		row += run.Count
+	}
+	return nil
 }
 
 // identityEntries resolves the part's streams in bounded lock sections. Caller holds flushMu.

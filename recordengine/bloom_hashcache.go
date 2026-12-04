@@ -12,7 +12,7 @@ const maxFlushTokenWorkspace = (maxFlushTokenSlots + maxFlushTokenSlots/2) * 16
 
 // buildCachedFullText saves distinct probe hashes during sizing. If they exhaust the scratch
 // budget, the sketch still sees the whole token stream and the fill walks the column again.
-func (bb *bloomBuilder) buildCachedFullText(values *byteCol) []byte {
+func (bb *bloomBuilder) buildCachedFullText(values *byteCol) *bloom.Filter {
 	bb.distinct.Reset()
 	pairs := &bb.fullTextPairs
 	clear(pairs.slots)
@@ -43,5 +43,5 @@ func (bb *bloomBuilder) buildCachedFullText(values *byteCol) []byte {
 	} else {
 		bb.forEachToken(BloomFullText, values, f.Add)
 	}
-	return f.Encode(nil)
+	return f
 }

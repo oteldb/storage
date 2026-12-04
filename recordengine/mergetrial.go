@@ -70,24 +70,33 @@ func (t *recordMergeTrial) finished(w *recordPartStreamWriter) {
 }
 
 type recordMergeOutputs struct {
-	trial     *recordMergeTrial
-	sealed    []sealedPart
-	finishing []string
-	eof       bool
-	bounded   int
-	disk      int
+	trial        *recordMergeTrial
+	sealed       []sealedPart
+	finishing    []string
+	eof          bool
+	bounded      int
+	disk         int
+	handoffLimit int64
+	handoffBytes int64
 }
 
 func (o *recordMergeOutputs) finish(ctx context.Context, w *recordPartStreamWriter) error {
 	if err := o.trial.beforeFinish(w, len(o.sealed)); err != nil {
 		return err
 	}
-	p, err := w.finish(ctx)
+	// Holding completed metadata while the router is still appending can make it seal
+	// otherwise fitting writers early. Hand it off only after the last input row.
+	var limit int64
+	if o.eof {
+		limit = o.handoffLimit - o.handoffBytes
+	}
+	p, err := w.finish(ctx, limit)
 	if err != nil {
 		o.finishing = append(o.finishing, w.prefix)
 		return err
 	}
 	o.sealed = append(o.sealed, p)
+	o.handoffBytes += p.handoffBytes
 	switch {
 	case w.diskSealed:
 		o.disk++
@@ -102,6 +111,9 @@ func (o *recordMergeOutputs) finish(ctx context.Context, w *recordPartStreamWrit
 func (o *recordMergeOutputs) written() []*part {
 	out := make([]*part, 0, len(o.sealed)+len(o.finishing))
 	for _, p := range o.sealed {
+		if p.part != nil {
+			p.part.closeReaders()
+		}
 		out = append(out, &part{prefix: p.prefix})
 	}
 	for _, prefix := range o.finishing {

@@ -118,9 +118,16 @@ func decodeRecordKeys(src []byte) ([][]byte, error) {
 // writeRecordKeys persists the part's distinct record-attribute keys as the "{prefix}/keys.bin"
 // footer sidecar. No-op when the schema has no attrs column or the part holds no record attributes.
 func writeRecordKeys(ctx context.Context, b backend.Backend, prefix string, cols *recordCols) error {
-	keys := cols.distinctAttrKeys()
+	return writeRecordKeyFooter(ctx, b, prefix, cols.distinctAttrKeys())
+}
+
+func writeRecordKeyFooter(ctx context.Context, b backend.Backend, prefix string, keys [][]byte) error {
 	if len(keys) == 0 {
 		return nil
+	}
+	// Empty keys sort first. Catch a footer the disk opener would reject before handing it off.
+	if len(keys[0]) == 0 {
+		return errors.Wrap(ErrCorruptKeys, "key length")
 	}
 
 	if err := backend.WriteDeferred(ctx, b, recordKeysKey(prefix), encodeRecordKeys(keys)); err != nil {

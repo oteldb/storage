@@ -258,7 +258,9 @@ per-row form, so writing a part never materializes a view per row.
 **Every bulk accumulation is pre-sized.** A `byteCol` grown from nothing doubles its way to size,
 re-copying its blob ~log₂(size) times and leaving each intermediate for the collector. So the flush
 buffer is sized from the head's tracked per-stream byte counts, and re-armed after each part rather
-than reallocated — the part is read back from the backend, so nothing outlives the write holding it.
+than reallocated. On a durable node-local backend, the part takes the finalized manifest, stream
+ranges, Bloom filters, and record keys from the writer. Its columns remain on disk and the
+handoff retains no references to the flush buffers.
 
 **Per-stream ts ordering is applied at copy time:** the flush computes each stream's ts permutation and
 gathers rows into the flush buffer through it, never sorting the source. That is a correctness
@@ -369,12 +371,13 @@ sources report, and `TestScanBoundCoversOpenPeak` a large incompressible diction
 
 The writers get what the grant leaves beside the opened sources and the encoders
 (`mergeWriterBudget`), less what it keeps of the parts sealed so far (the router's `Held`). That is
-only each part's prefix, bounds and row count (`sealedPart`): a part is opened — its reader, ranges,
-blooms and record keys — only once every writer is finished and the sources and coders are released
-(`openSealed`), so a merge spanning years of sparse days does not hold a part's metadata per day
-beside its writers. Opening them, one stream id column read back at a time, is checked against the
-grant, which is topped up without waiting and past that counted in `merge.over_budget_bytes` with a
-warning, since the parts are already written (`TestMergeSparseYearsHoldsItsGrant`: 700 days, 1,400
+each part's prefix, bounds and row count (`sealedPart`) during the input scan. After the last input
+row, durable node-local outputs may keep writer metadata up to 8 MiB in total, capped at one
+sixteenth of the writer allowance when set. This keeps the handoff from forcing the router to seal
+other parts during the scan. The other outputs open after all writers finish (`openSealed`).
+Opening them, one stream id column read back at a time, is checked against the grant including
+metadata already retained. The merge tops up without waiting and reports under
+`merge.over_budget_bytes` when the grant cannot grow (`TestMergeSparseYearsHoldsItsGrant`: 700 days, 1,400
 parts, heap 5.9 MiB within a 6.3 MiB grant). Of that the router keeps room for one append
 (`timebucket.Router.ReserveRun`): a writer binding every source's shared and frame-backed tables, at most 16 B an entry, plus
 one run and the least a writer charges for its finish, or the largest append so far if that is more.
@@ -526,8 +529,8 @@ first, the bucket index last, then checkpoints the WAL through the sealed sequen
 segments that hold records appended during the part write (`wal/ARCH.md`, "Epochs"). The bucket index carries the flush watermark replay starts from — one slot per
 writer, since the index is shared and the watermark is not (`wal/ARCH.md`, "Epochs") — so
 writing it is the commit point and only what is already durable may be committed — each part is
-written deferred and synced once with `backend.SyncPrefix` after its last sidecar (the `sym-*.bin`
-side data lands after `openPart`, so the sync follows it). A committed part
+written deferred and synced once with `backend.SyncPrefix` after its last sidecar, including any
+`sym-*.bin` side data. A committed part
 whose identities were missing would be **unrecoverable**: it holds rows no matcher can name, while the
 advanced watermark makes replay skip the WAL records that would have re-registered them. The reverse
 leftover is harmless — an uncommitted part is an orphan a later open sweeps, its identities never
