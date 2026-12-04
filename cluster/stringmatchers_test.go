@@ -115,11 +115,12 @@ func TestStringMatchersFetchSafety(t *testing.T) {
 	m := stringHint().Matcher()
 	it, err := cluster.NewRemoteFetcher(signal.Log, strings.TrimPrefix(srv.URL, "http://"), srv.Client()).Fetch(t.Context(), fetch.Request{
 		Signal: signal.Log, Matchers: []fetch.Matcher{m}, Limit: 1, Reverse: true,
+		SecondPass: func(*fetch.Batch) bool { return true },
 	})
 	require.NoError(t, err)
 	_, err = fetch.Drain(t.Context(), it)
 	require.NoError(t, err)
-	assert.Zero(t, owner.Limit, "necessary string hints do not make an ordered limit exact")
+	assert.Zero(t, owner.Limit, "an opaque second pass prevents a limited probe")
 	assert.False(t, owner.Reverse)
 	assert.Equal(t, []fetch.StringSetMatcher{stringHint()}, owner.StringMatchers)
 }
