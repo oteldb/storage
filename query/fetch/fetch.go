@@ -84,6 +84,10 @@ type Request struct {
 	// BloomHints are additional required tokens used to prune whole parts. The caller
 	// verifies the row predicate on any returned candidates.
 	BloomHints []BloomHint
+	// RequiredLogLabels names labels that must exist in a stored log record or its stream.
+	// Record engines may prune whole parts, including by normalized attribute aliases. Callers
+	// must exclude synthesized labels and retain their exact predicates.
+	RequiredLogLabels []string
 	// Projection names the columns to materialize for surviving rows (the second pass). Empty ⇒
 	// the fetcher's default column set. Filter columns are decoded regardless of Projection.
 	Projection []string

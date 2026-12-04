@@ -27,19 +27,49 @@ func appendBloomHints(dst []byte, hints []fetch.BloomHint) []byte {
 	return dst
 }
 
-func takeBloomHints(data []byte) ([]fetch.BloomHint, error) {
-	hints, _, err := takeStringMatchers(data)
+func takeBloomHints(data []byte) ([]fetch.BloomHint, []byte, error) {
+	hints, rest, err := takeStringMatchers(data)
 	if err != nil {
-		return nil, errors.Wrap(err, "cluster: bloom hints")
+		return nil, nil, errors.Wrap(err, "cluster: bloom hints")
 	}
 
 	if len(hints) == 0 {
-		return nil, nil
+		return nil, rest, nil
 	}
 	out := make([]fetch.BloomHint, 0, len(hints))
 	for _, h := range hints {
 		out = append(out, fetch.BloomHint{Column: h.Name, Tokens: h.Values})
 	}
 
-	return out, nil
+	return out, rest, nil
+}
+
+// Required labels follow the Bloom hints and are ignored by older peers.
+func appendRequiredLogLabels(dst []byte, labels []string) []byte {
+	dst = binary.AppendUvarint(dst, uint64(len(labels)))
+	for _, name := range labels {
+		dst = appendString(dst, name)
+	}
+	return dst
+}
+
+func takeRequiredLogLabels(data []byte) ([]string, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	count, n := binary.Uvarint(data)
+	if n <= 0 || count > uint64(len(data)-n) {
+		return nil, errors.New("cluster: malformed required log label count")
+	}
+	data = data[n:]
+	var labels []string
+	for range count {
+		name, rest, err := takeString(data)
+		if err != nil {
+			return nil, errors.Wrap(err, "cluster: required log label")
+		}
+		labels = append(labels, name)
+		data = rest
+	}
+	return labels, nil
 }

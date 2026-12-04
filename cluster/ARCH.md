@@ -327,6 +327,10 @@ reject whole parts, so it can skip payload decoding when a token is missing. Par
 rows in the head remain candidates for the requester's exact predicate. Older peers can ignore
 the token trailer and return the usual superset.
 
+Required log label names follow the Bloom hints in the request trailer. They check part-level
+attribute presence, including normalized aliases. A peer that predates label presence pruning
+ignores the additional trailer and leaves the original selector to the requester.
+
 Record fetches append a projection/ordered-limit tail after the condition sets. Empty condition
 and set counts frame that tail when no predicates precede it; older peers ignore the tail and
 return the same correct superset. A narrow projection is sent only without conditions or

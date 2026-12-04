@@ -25,6 +25,8 @@ Limit, Reverse, Recycle, Scope}` carries two **operator-free** predicate familie
   Unknown/missing/wrong-kind column statistics retain parts; the callback still judges rows.
 
 `BloomHints` are required tokens used by the record planner to reject parts before opening columns.
+`RequiredLogLabels` similarly tests key presence across stream and record attributes. The
+requester rechecks the actual label value, and callers omit labels that can be synthesized.
 The cluster RPC uses them where the caller's exact row predicate cannot travel over the wire.
 The requester still verifies the surviving rows.
 

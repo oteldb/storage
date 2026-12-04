@@ -111,6 +111,9 @@ func (f CacheFetcher) now() int64 {
 // sorted by (name, value) so matcher order does not change the key. A zero-matcher request
 // (select-all in the window) is cacheable.
 func cacheKey(r fetch.Request) (string, bool) {
+	if len(r.RequiredLogLabels) != 0 {
+		return "", false
+	}
 	specs := make([]string, 0, len(r.Matchers))
 
 	for i := range r.Matchers {
