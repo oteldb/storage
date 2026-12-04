@@ -11,26 +11,32 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
+func (p *fetchPlan) fixedEqualityColumn(part *part) (block.ColumnDesc, bool) {
+	if len(p.conds) != 1 {
+		return block.ColumnDesc{}, false
+	}
+	cond := &p.conds[0]
+	if cond.Equal == nil || cond.Equal.Name != cond.Column || len(cond.Equal.Value) != 16 {
+		return block.ColumnDesc{}, false
+	}
+	ref, ok := part.schema.ref(cond.Column)
+	if !ok || ref.kind != KindBytes {
+		return block.ColumnDesc{}, false
+	}
+	desc, ok := part.reader.ColumnDescByName(cond.Column)
+	return desc, ok && desc.Codec == chunk.CodecBytesRaw && !desc.SharedDict
+}
+
 // readFixedEqualityPart scans one framed ID column. The cursor keeps one window and the hit list
 // grows with matches. Timestamps and other columns are read only for hit granules.
 func (p *fetchPlan) readFixedEqualityPart(
 	ctx context.Context, part *part, reserve func(int64) error,
 ) (bool, error) {
-	if len(p.conds) != 1 {
+	desc, ok := p.fixedEqualityColumn(part)
+	if !ok {
 		return false, nil
 	}
 	cond := &p.conds[0]
-	if cond.Equal == nil || cond.Equal.Name != cond.Column || len(cond.Equal.Value) != 16 {
-		return false, nil
-	}
-	ref, ok := part.schema.ref(cond.Column)
-	if !ok || ref.kind != KindBytes {
-		return false, nil
-	}
-	desc, ok := part.reader.ColumnDescByName(cond.Column)
-	if !ok || desc.Codec != chunk.CodecBytesRaw || desc.SharedDict {
-		return false, nil
-	}
 
 	d, closeDecoder, err := openFetchDecoder(ctx, part, p.memory, desc, 1<<20)
 	if err != nil || d == nil {

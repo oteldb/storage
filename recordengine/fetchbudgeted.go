@@ -72,17 +72,8 @@ func (p *fetchPlan) fetchDecodeBytes(part *part, sel colSel, timestamps bool) (i
 	return fetchAdd(n.resident, fetchAdd(n.sourceWide, n.workspace)), nil
 }
 
-func (p *fetchPlan) readBudgetedParts(ctx context.Context) error {
-	for _, part := range p.liveParts {
-		if err := p.readBudgetedPart(ctx, part); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
-	var temporary int64
+func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part, prepared preparedPart) error {
+	temporary := prepared.held
 	defer func() {
 		// Compiled predicates retain their dictionaries; do not carry one part's decode into
 		// the next after returning its temporary reservation.
@@ -97,33 +88,36 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
 		temporary = fetchAdd(temporary, n)
 		return nil
 	}
+	if prepared.err != nil {
+		return prepared.err
+	}
 	p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
 	if len(p.conds) == 0 {
-		return p.readUnfilteredPart(ctx, part, reserve)
+		if prepared.held == 0 {
+			return p.readUnfilteredPart(ctx, part, reserve)
+		}
+		p.clipUnfilteredRanges(prepared.cols.ts)
+		return p.gatherUnfilteredRanges(prepared.cols)
 	}
-	if handled, err := p.readFixedEqualityPart(ctx, part, reserve); handled || err != nil {
-		return err
+	if prepared.held == 0 {
+		if handled, err := p.readFixedEqualityPart(ctx, part, reserve); handled || err != nil {
+			return err
+		}
+		first, err := p.filterDecodeBytes(part)
+		if err != nil {
+			return err
+		}
+		if err := reserve(first); err != nil {
+			return err
+		}
+		prepared = p.decodeFilterInputs(ctx, part, p.matched)
+		if prepared.err != nil {
+			return prepared.err
+		}
 	}
-	first, err := p.fetchDecodeBytes(part, p.condSel, true)
-	if err != nil {
-		return err
-	}
-	granules := int64(part.reader.RowCount())
-	if size := int64(part.reader.Manifest().GranuleSize); size > 0 {
-		granules = granules/size + 1
-	}
-	first = fetchAdd(first, fetchMul(int64(len(p.conds)), int64(part.reader.RowCount())))
-	if err := reserve(fetchAdd(first, fetchMul(granules, 64))); err != nil {
-		return err
-	}
-	blocks := part.windowGranules(ctx, p.matched, p.start, p.end)
-	if blocks != nil && len(blocks) == 0 {
+	lz, blocks := prepared.cols, prepared.blocks
+	if lz == nil {
 		return nil
-	}
-	// Fresh buffers make the reservation match this decode rather than a larger pooled buffer.
-	lz, err := part.readLazyConds(ctx, p.condSel, p.conds, nil, blocks)
-	if err != nil {
-		return err
 	}
 	var candidates int64
 	for _, sr := range p.matched {
@@ -155,6 +149,28 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part) error {
 		return err
 	}
 	return p.gatherProjectedHits(lz)
+}
+
+func (p *fetchPlan) filterDecodeBytes(part *part) (int64, error) {
+	first, err := p.fetchDecodeBytes(part, p.condSel, true)
+	if err != nil {
+		return 0, err
+	}
+	granules := int64(part.reader.RowCount())
+	if size := int64(part.reader.Manifest().GranuleSize); size > 0 {
+		granules = granules/size + 1
+	}
+	first = fetchAdd(first, fetchMul(int64(len(p.conds)), int64(part.reader.RowCount())))
+	return fetchAdd(first, fetchMul(granules, 64)), nil
+}
+
+func (p *fetchPlan) decodeFilterInputs(ctx context.Context, part *part, matched []streamRange) preparedPart {
+	blocks := part.windowGranules(ctx, matched, p.start, p.end)
+	if blocks != nil && len(blocks) == 0 {
+		return preparedPart{}
+	}
+	cols, err := part.readLazyConds(ctx, p.condSel, p.conds, nil, blocks)
+	return preparedPart{cols: cols, blocks: blocks, err: err}
 }
 
 func (p *fetchPlan) remainingProjection() colSel {

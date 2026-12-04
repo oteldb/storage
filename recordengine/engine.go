@@ -648,6 +648,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 			pf.Add("parts_pruned_bloom", int64(plan.partsPrunedBloom))
 			pf.Add("parts_pruned_range", int64(plan.partsPrunedRange))
 			pf.Add("parts_live", int64(len(plan.liveParts)))
+			pf.Add("parts_read_ahead", int64(plan.partsReadAhead))
 			pf.Add("parts_skipped_limit", int64(plan.partsSkippedLimit))
 			pf.Add("rows_total", plan.rowsTotal)
 			pf.Add("rows_live", plan.rowsLive)
@@ -1190,6 +1191,7 @@ type fetchPlan struct {
 	// parts that survived" — e.g. whether a part is too small for a whole-column SIMD scan to
 	// matter relative to per-part fixed costs (decompression, bloom decode, stream setup).
 	partsTotal, partsPrunedTime, partsPrunedBloom, partsPrunedRange int
+	partsReadAhead                                                  int
 
 	// rowsTotal/rowsLive sum every scanned part's [block.PartReader.RowCount] (cheap: cached from
 	// the manifest at part-open, no extra backend I/O) — rowsTotal over every part considered,

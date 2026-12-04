@@ -531,6 +531,7 @@ per-operator timing tree; distributed reads graft each peer's subtree under a `r
 Record fetches expose `parts_pruned_range` separately from `parts_pruned_bloom`; the corresponding
 trace attribute is `storage.parts_pruned_range`. It counts parts rejected by persisted physical
 int64 column extrema before any condition-column decode.
+The `parts_read_ahead` counter counts parts consumed from an admitted read-ahead.
 
 ## Act
 

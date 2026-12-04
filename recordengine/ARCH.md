@@ -750,6 +750,13 @@ and never uses a separate key-enumeration snapshot to decide whether to drop a p
 | top-N pushdown (`fetchtopn.go`) | find the timestamp cutoff for an unfiltered limit before decoding part payloads |
 | recycling | `Recycle` pools the per-stream accumulator via `Batch.SetReleaseState` |
 
+Budgeted scans can decode inputs for one following part while gathering the current part. Filtered
+scans read ahead only the timestamp and predicate columns. A fully covered small unfiltered part
+can read ahead its projection. Callback evaluation and result assembly stay in original part order.
+The read-ahead allowance is at most 16 MiB and one eighth of each remaining read budget. Foreground
+allocations can reclaim the allowance. Ranged scans, fixed-width ID lookups, and top-N use their
+selective reads.
+
 A body search projecting body touches just `ts`+`body`. Distribution bulk-appends in-window ranges,
 filters in place, and skips the sort when already ts-ordered. Bloom pruning re-checks per row after the
 skip ([`../index/ARCH.md`](../index/ARCH.md)).

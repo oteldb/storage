@@ -155,7 +155,7 @@ func (p *fetchPlan) trimLimitedHead() {
 
 func (p *fetchPlan) projectLimitedPart(ctx context.Context, part *part) error {
 	if p.memory != nil {
-		return p.readBudgetedPart(ctx, part)
+		return p.readBudgetedPart(ctx, part, preparedPart{})
 	}
 	p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
 	return p.readUnfilteredPart(ctx, part, p.memory.reserve)
