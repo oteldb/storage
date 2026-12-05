@@ -211,6 +211,7 @@ func (w *StreamWriter) AddColumn(c Column) error {
 		}
 
 		sc.bytes = newStreamBytes(codec == chunk.CodecBytesRaw, c.Observer, w.dictCap)
+		sc.bytes.granuleObs = c.GranuleObserver
 		sc.blk = newBlockAccum(frames, w.compressBytes)
 		sc.open = w.objectOpener(len(w.cols))
 	default:

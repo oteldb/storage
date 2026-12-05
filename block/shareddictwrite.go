@@ -299,7 +299,7 @@ func encodeTrailerDictBytes(
 	modes := make([]byte, (n+l.blockRows-1)/l.blockRows)
 	used := false
 
-	b := newSharedDictBuilder(l.dictCap, c.Observer != nil)
+	b := newSharedDictBuilder(l.dictCap, c.Observer != nil || c.GranuleObserver != nil)
 	defer b.release()
 
 	for g := range modes {
@@ -311,6 +311,9 @@ func encodeTrailerDictBytes(
 			joined = b.addIDs(c.BytesDict, c.BytesIDs, lo, hi, ids[lo:hi])
 		} else {
 			joined = b.addValues(c, lo, hi, ids[lo:hi])
+		}
+		if c.GranuleObserver != nil {
+			c.GranuleObserver(hi-lo, b.gVals)
 		}
 
 		switch {

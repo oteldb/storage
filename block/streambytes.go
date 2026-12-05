@@ -21,6 +21,7 @@ type streamBytes struct {
 	stagedBytes int
 	raw         bool
 	obs         BytesObserver
+	granuleObs  func(int, [][]byte)
 	finished    bool
 
 	rawBlob []byte
@@ -162,6 +163,7 @@ func (bc *streamBytes) release() {
 	bc.d, bc.gOfD, bc.ids = nil, nil, nil
 	bc.darena.release()
 	bc.rawBlob, bc.rawOffs = nil, nil
+	bc.granuleObs = nil
 
 	for _, b := range bc.bindings {
 		b.entries, b.stamp, b.gid, b.did = nil, nil, nil, nil
@@ -369,6 +371,9 @@ func (c *streamColumn) sealDict() error {
 		return err
 	}
 
+	if bc.granuleObs != nil {
+		bc.granuleObs(rows, g.vals)
+	}
 	c.trackBytesGranule(g.vals)
 	c.encoded += rows
 	bc.resetGranule()

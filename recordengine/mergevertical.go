@@ -463,6 +463,10 @@ func (v *verticalMerge) bytes(ctx context.Context, t *mergeTape, k int) error {
 		}
 		*sb = sourceBindings{}
 	}
+	if err := w.granuleBlooms[k].write(ctx, v.e.cfg.Backend, w.prefix, name); err != nil {
+		return errors.Wrap(err, "write granule bloom")
+	}
+	w.granuleBlooms[k] = nil
 	if s == nil || s.bloom == nil {
 		return nil
 	}

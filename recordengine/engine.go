@@ -651,6 +651,9 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 			pf.Add("parts_pruned_range", int64(plan.partsPrunedRange))
 			pf.Add("parts_live", int64(len(plan.liveParts)))
 			pf.Add("parts_read_ahead", int64(plan.partsReadAhead))
+			pf.Add("parts_filtered_ranged", int64(plan.partsFilteredRanged))
+			pf.Add("ranged_filter_rows", plan.rangedFilterRows)
+			pf.Add("granule_bloom_rows_skipped", plan.granuleBloomRowsSkipped)
 			pf.Add("parts_skipped_limit", int64(plan.partsSkippedLimit))
 			pf.Add("rows_total", plan.rowsTotal)
 			pf.Add("rows_live", plan.rowsLive)
@@ -659,12 +662,16 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 				attribute.Int("storage.parts_pruned_bloom", plan.partsPrunedBloom),
 				attribute.Int("storage.parts_pruned_range", plan.partsPrunedRange),
 				attribute.Int("storage.parts_live", len(plan.liveParts)),
+				attribute.Int("storage.parts_filtered_ranged", plan.partsFilteredRanged),
+				attribute.Int64("storage.ranged_filter_rows", plan.rangedFilterRows),
+				attribute.Int64("storage.granule_bloom_rows_skipped", plan.granuleBloomRowsSkipped),
 				attribute.Int("storage.parts_skipped_limit", plan.partsSkippedLimit),
 				attribute.Int64("storage.rows_total", plan.rowsTotal),
 				attribute.Int64("storage.rows_live", plan.rowsLive),
 			)
 		}
 
+		span.SetAttributes(attribute.Int64("storage.read_budget_peak_bytes", readbudget.From(ctx).Peak()))
 		e.cfg.Obs.Fetch.Record(ctx, e.cfg.Signal, time.Since(startNs), int64(len(ids)), int64(partsScanned), int64(rows))
 		log.Debug("fetch done",
 			zap.String("signal", e.cfg.Signal), zap.String("prefix", e.cfg.Prefix),
@@ -1194,6 +1201,9 @@ type fetchPlan struct {
 	// matter relative to per-part fixed costs (decompression, bloom decode, stream setup).
 	partsTotal, partsPrunedTime, partsPrunedBloom, partsPrunedRange int
 	partsReadAhead                                                  int
+	partsFilteredRanged                                             int
+	rangedFilterRows                                                int64
+	granuleBloomRowsSkipped                                         int64
 
 	// rowsTotal/rowsLive sum every scanned part's [block.PartReader.RowCount] (cheap: cached from
 	// the manifest at part-open, no extra backend I/O) — rowsTotal over every part considered,
@@ -1205,8 +1215,9 @@ type fetchPlan struct {
 
 	// Filtered path (AllConditions with conditions): conds are applied during the part scan so only
 	// matching rows materialize; condSel is the columns those conditions read (see fetchlazy.go).
-	conds   []fetch.Condition
-	condSel colSel
+	conds      []fetch.Condition
+	bloomHints []fetch.BloomHint
+	condSel    colSel
 
 	// headRows is each stream's head/flushing-seeded prefix length, captured before the part scan
 	// appends to the accumulator. The post-scan filter applies the conditions to that prefix only —
@@ -1294,6 +1305,7 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	}
 
 	p.condSel = conditionSel(e.cfg.Schema, p.conds)
+	p.bloomHints = r.BloomHints
 
 	// The top-N scan needs to know a part's contribution the moment it is read, which conditions
 	// defer to the filter pass — so it applies only to unfiltered requests (see limitscan.go).

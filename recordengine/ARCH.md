@@ -235,8 +235,7 @@ Part reads resolve timestamp and predicate matches before opening projected payl
 An empty, non-nil granule selection skips all column reads. A nil selection leaves every granule
 eligible, including on old parts without marks.
 
-Unfiltered fetches over sized, fixed-row columns walk the matched stream ranges using one
-decoder per column. Timestamp marks skip granules and the timestamps are clipped before opening
+Ranged fetches over sized columns walk the matched stream ranges using one decoder per column. Timestamp marks skip granules and the timestamps are clipped before opening
 the payload. The query charges the decoder working set for the current part and copies only
 in-window cells into the result. Small parts selected in full can use bulk gather to size their
 output in one pass. Layouts without bounded decoders use the bulk and sparse projection paths.
@@ -248,7 +247,11 @@ dictionary IDs and entry tables, whole encoded objects, directories and decoder 
 `ColumnInputSize`; a legacy column without sizing falls back to its whole-part bound. Granule
 pruning reduces work but does not pretend the row-aligned decode arrays are packed selections.
 
-The generic predicate path sizes match indices to the candidate rows within the window. Output grows only for actual
+For sized filter and projection columns, budgeted predicate scans keep one granule per column
+and skip time ranges using the timestamp marks. The filter opens its own columns first and
+memoizes predicate results while the same dictionary is bound. Other projected columns open on
+the first matching span and decode only its granules. Legacy layouts use the whole-column
+predicate path, whose match indices are sized to the candidate rows within the window. Output grows only for actual
 surviving projected/condition cells, charged before append: three copies of vector/blob data bound
 append replacement and stable-sort permutation; byte views and filter/top-N indices are separate
 terms. The watermark heap grows with observed rows, never with an arbitrary requested limit.
@@ -779,6 +782,12 @@ for a stream, so it decodes the full timestamp column to keep that vector sorted
 
 The stream id column stays unframed: a fetch resolves streams through the row-range index and never
 decodes it.
+
+Dictionary-framed body and attribute columns report the distinct values in each granule to a
+bounded Bloom writer. It stores a checksummed, optional sidecar of filters and row counts for a
+column. Large vocabularies can omit a filter, and the sidecar size cap can omit the column's tail.
+Filtered reads intersect the rejected row ranges with their time and stream windows before decoding
+the condition or payload columns. Old parts and unreadable sidecars keep their original scan path.
 
 ### The rest of the read path
 

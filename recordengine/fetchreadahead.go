@@ -71,7 +71,7 @@ func (p *fetchPlan) prefetchPart(ctx context.Context, part *part) <-chan prepare
 		}
 	}
 
-	n, bulkOutput := p.prefetchPartBytes(part)
+	n, bulkOutput := p.prefetchPartBytes(ctx, part)
 	if n == 0 || n > limit || p.memory.reserve(n) != nil {
 		return nil
 	}
@@ -94,11 +94,14 @@ func (p *fetchPlan) prefetchPart(ctx context.Context, part *part) <-chan prepare
 	return next
 }
 
-func (p *fetchPlan) prefetchPartBytes(part *part) (decode, output int64) {
+func (p *fetchPlan) prefetchPartBytes(ctx context.Context, part *part) (decode, output int64) {
 	if len(p.conds) == 0 {
 		return p.prefetchBulkPartBytes(part)
 	}
 	if _, ok := p.fixedEqualityColumn(part); ok {
+		return 0, 0
+	}
+	if _, ranged := p.rangedFilterBounds(ctx, part); ranged {
 		return 0, 0
 	}
 	size, err := p.filterDecodeBytes(part)

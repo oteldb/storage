@@ -100,7 +100,7 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part, prepared p
 		return p.gatherUnfilteredRanges(prepared.cols)
 	}
 	if prepared.held == 0 {
-		if handled, err := p.readFixedEqualityPart(ctx, part, reserve); handled || err != nil {
+		if handled, err := p.readBoundedFilteredPart(ctx, part, reserve); handled || err != nil {
 			return err
 		}
 		first, err := p.filterDecodeBytes(part)
@@ -149,6 +149,13 @@ func (p *fetchPlan) readBudgetedPart(ctx context.Context, part *part, prepared p
 		return err
 	}
 	return p.gatherProjectedHits(lz)
+}
+
+func (p *fetchPlan) readBoundedFilteredPart(ctx context.Context, part *part, reserve func(int64) error) (bool, error) {
+	if handled, err := p.readFixedEqualityPart(ctx, part, reserve); handled || err != nil {
+		return handled, err
+	}
+	return p.readRangedFilteredPart(ctx, part, reserve, false)
 }
 
 func (p *fetchPlan) filterDecodeBytes(part *part) (int64, error) {

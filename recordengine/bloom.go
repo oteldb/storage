@@ -528,11 +528,7 @@ func (p *part) conditionMayMatch(c *fetch.Condition) bool {
 
 	mode := p.schema.byteColumn(ref.idx).Bloom
 	if mode == BloomFullText {
-		for _, tok := range c.Tokens {
-			if !f.Test(tok) {
-				return false
-			}
-		}
+		return tokensMayMatch(f, c.Tokens)
 	}
 
 	// An equality hint may only be tested against a filter that holds whole values. A
@@ -551,6 +547,15 @@ func (p *part) conditionMayMatch(c *fetch.Condition) bool {
 	return anyTokenPresent(f, c.AnyEqual, nil)
 }
 
+func tokensMayMatch(f *bloom.Filter, tokens [][]byte) bool {
+	for _, tok := range tokens {
+		if !f.Test(tok) {
+			return false
+		}
+	}
+	return true
+}
+
 // attrConditionMayMatch is [part.conditionMayMatch] for a column the schema does not carry: a
 // per-record attribute, consulted against the Attrs-column bloom with key-scoped tokens.
 func (p *part) attrConditionMayMatch(c *fetch.Condition) bool {
@@ -563,7 +568,10 @@ func (p *part) attrConditionMayMatch(c *fetch.Condition) bool {
 	if f == nil {
 		return true
 	}
+	return attributeBloomMayMatch(f, c)
+}
 
+func attributeBloomMayMatch(f *bloom.Filter, c *fetch.Condition) bool {
 	if c.Equal != nil && !f.Test(attrToken([]byte(c.Equal.Name), []byte(c.Equal.Value))) {
 		return false
 	}

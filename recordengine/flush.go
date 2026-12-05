@@ -353,18 +353,9 @@ func writeRecordPart(
 		}
 	}
 
-	for k := range schema.byteCols {
-		// Passed through as blob+offsets, so a part write materializes no per-row [][]byte view.
-		col := schema.byteColumn(k)
-		bc := &f.cols.bytes[k]
-
-		if err := w.AddColumn(block.Column{
-			Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true,
-			BytesBlob: bc.data, BytesOffsets: bc.offsets,
-			RawFallback: col.Bloom == BloomFullText && len(bc.data) > largeBodyBytes,
-		}); err != nil {
-			return err
-		}
+	granuleBlooms, err := addFlushedByteColumns(w, schema, f.cols.bytes, largeBodyBytes)
+	if err != nil {
+		return err
 	}
 
 	for k := range schema.byteCols {
@@ -394,7 +385,33 @@ func writeRecordPart(
 	} else if err := block.WritePart(ctx, b, prefix, w); err != nil {
 		return errors.Wrapf(err, "write part %q", prefix)
 	}
+	if err := writeGranuleBlooms(ctx, b, prefix, schema, granuleBlooms); err != nil {
+		return err
+	}
 	return writeFlushedRecordSidecars(ctx, b, schema, prefix, f, idents, bb, p)
+}
+
+func addFlushedByteColumns(w *block.PartWriter, schema *Schema, values []byteCol, largeBodyBytes int) ([]*granuleBloomWriter, error) {
+	granuleBlooms := make([]*granuleBloomWriter, schema.numBytes())
+	for k := range schema.byteCols {
+		col, bc := schema.byteColumn(k), &values[k]
+		granule := newGranuleBloomWriter(col)
+		granuleBlooms[k] = granule
+		var observe func(int, [][]byte)
+		if granule != nil {
+			observe = granule.observe
+		}
+		// Pass through the blob and offsets without materializing per-row views.
+		if err := w.AddColumn(block.Column{
+			Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true,
+			BytesBlob: bc.data, BytesOffsets: bc.offsets,
+			RawFallback:     col.Bloom == BloomFullText && len(bc.data) > largeBodyBytes,
+			GranuleObserver: observe,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return granuleBlooms, nil
 }
 
 func writeFlushedRecordSidecars(

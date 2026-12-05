@@ -22,6 +22,11 @@ func (e *Engine) flushObjectsPerPart() int64 {
 	var cols int64
 	if e.cfg.Schema != nil {
 		cols = int64(e.cfg.Schema.numInts() + e.cfg.Schema.numBytes() + e.cfg.Schema.numLengthColumns() + 1)
+		for k := range e.cfg.Schema.byteCols {
+			if supportsGranuleBloom(e.cfg.Schema.byteColumn(k)) {
+				cols++
+			}
+		}
 	}
 
 	return cols + fixed

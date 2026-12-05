@@ -57,6 +57,11 @@ func (e *Engine) reserveFlush(
 	}
 	columns := int64(1 + e.cfg.Schema.numInts() + e.cfg.Schema.numBytes() + e.cfg.Schema.numLengthColumns())
 	workspace = buildbudget.Add(workspace, max(8192, buildbudget.Mul(int64(len(detached)), 32)))
+	for k := range e.cfg.Schema.byteCols {
+		if supportsGranuleBloom(e.cfg.Schema.byteColumn(k)) {
+			workspace = buildbudget.Add(workspace, granuleBloomWorkspace)
+		}
+	}
 	if values > countingWorthwhileBytes {
 		for k := range e.cfg.Schema.byteCols {
 			if e.cfg.Schema.byteColumn(k).Bloom == BloomFullText {
