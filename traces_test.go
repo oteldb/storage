@@ -165,7 +165,11 @@ func testFacadeTraceCompaction(t *testing.T, disabled bool) {
 	ctx := t.Context()
 	be, err := file.New(t.TempDir())
 	require.NoError(t, err)
-	s, err := Open(ctx, Options{Backend: be, FlushInterval: -1, DisableTraceVerticalMerge: disabled})
+	opts := Options{Backend: be, FlushInterval: -1}
+	if disabled {
+		opts.RecordVerticalMergeSignals = []signal.Signal{}
+	}
+	s, err := Open(ctx, opts)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
 

@@ -274,13 +274,11 @@ type Options struct {
 	// Zero uses MaintenanceConcurrency or its CPU-derived default.
 	MergeConcurrency int
 	// RecordVerticalMergeSignals selects workspace-based compaction for eligible log,
-	// trace, and exemplar parts. Nil uses the trace default and the legacy switches.
+	// trace, and exemplar parts. Nil enables traces and honors the legacy log switch.
 	// An explicit empty slice disables it for all signals.
 	RecordVerticalMergeSignals []signal.Signal
 	// RecordVerticalMerge is the legacy log switch when RecordVerticalMergeSignals is nil.
 	RecordVerticalMerge bool
-	// DisableTraceVerticalMerge is the legacy trace opt-out when RecordVerticalMergeSignals is nil.
-	DisableTraceVerticalMerge bool
 
 	// QuerySplitInterval, when > 0, makes [Storage.Fetcher] split a query's time window
 	// into aligned sub-windows of this width (nanoseconds), fetched concurrently and merged
@@ -718,13 +716,10 @@ func (o *Options) nodeLocalBackendUnshared() bool {
 // applyDefaults fills nil/zero fields with the documented defaults.
 func (o *Options) applyDefaults() {
 	if o.RecordVerticalMergeSignals == nil {
-		o.RecordVerticalMergeSignals = []signal.Signal{}
 		if o.RecordVerticalMerge {
 			o.RecordVerticalMergeSignals = append(o.RecordVerticalMergeSignals, signal.Log)
 		}
-		if !o.DisableTraceVerticalMerge {
-			o.RecordVerticalMergeSignals = append(o.RecordVerticalMergeSignals, signal.Trace)
-		}
+		o.RecordVerticalMergeSignals = append(o.RecordVerticalMergeSignals, signal.Trace)
 	} else {
 		o.RecordVerticalMergeSignals = slices.Clone(o.RecordVerticalMergeSignals)
 	}
