@@ -368,6 +368,23 @@ func WritePart(ctx context.Context, b backend.Backend, prefix string, w *PartWri
 	return built.write(ctx, b, prefix)
 }
 
+// WritePartWithReader writes the part and returns a reader built from its finalized manifest.
+// The caller must sync the part before publishing it.
+func WritePartWithReader(ctx context.Context, b backend.Backend, prefix string, w *PartWriter, opts ...ReadOption) (*PartReader, error) {
+	built, err := w.build()
+	if err != nil {
+		return nil, err
+	}
+	m, err := DecodeManifest(built.manifest)
+	if err != nil {
+		return nil, err
+	}
+	if err := built.write(ctx, b, prefix); err != nil {
+		return nil, err
+	}
+	return newPartReader(b, prefix, m, sha256.Sum256(built.manifest), opts), nil
+}
+
 // objectBytes totals the part's column and marks objects; a constant-collapsed column has none.
 func objectBytes(objects [][]byte, marks []byte) int64 {
 	total := int64(len(marks))

@@ -299,6 +299,14 @@ func writePart(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, f *flushColumns,
 	idents identitySet, comp compress.Algorithm, level compress.Level, bb *bloomBuilder, extra ...block.PartOption,
 ) error {
+	return writeRecordPart(ctx, b, schema, prefix, f, idents, comp, level, bb, nil, nil, extra...)
+}
+
+func writeRecordPart(
+	ctx context.Context, b backend.Backend, schema *Schema, prefix string, f *flushColumns,
+	idents identitySet, comp compress.Algorithm, level compress.Level, bb *bloomBuilder,
+	p *part, readOpts []block.ReadOption, extra ...block.PartOption,
+) error {
 	opts := []block.PartOption{block.WithSortKey(colTs), block.WithSizingStats()}
 	const largeBodyBytes = 8 << 20
 	const granulePayloadBytes = 2 << 20
@@ -376,10 +384,23 @@ func writePart(
 		}
 	}
 
-	if err := block.WritePart(ctx, b, prefix, w); err != nil {
+	if p != nil {
+		reader, err := block.WritePartWithReader(ctx, b, prefix, w, readOpts...)
+		if err != nil {
+			return errors.Wrapf(err, "write part %q", prefix)
+		}
+		p.setReader(reader)
+		p.ranges = buildRanges(f.stream)
+	} else if err := block.WritePart(ctx, b, prefix, w); err != nil {
 		return errors.Wrapf(err, "write part %q", prefix)
 	}
+	return writeFlushedRecordSidecars(ctx, b, schema, prefix, f, idents, bb, p)
+}
 
+func writeFlushedRecordSidecars(
+	ctx context.Context, b backend.Backend, schema *Schema, prefix string, f *flushColumns,
+	idents identitySet, bb *bloomBuilder, p *part,
+) error {
 	// Identity object: the identities of this part's streams, so the part carries what names its
 	// own rows (see partidentity.go). Written before the part is committed to the bucket index,
 	// which is what makes it visible — a readable part always has its identities.
@@ -387,7 +408,7 @@ func writePart(
 		return err
 	}
 
-	if err := writeBlooms(ctx, b, schema, prefix, f.cols, bb); err != nil {
+	if err := writePartBlooms(ctx, b, schema, prefix, f.cols, bb, p); err != nil {
 		return err
 	}
 
@@ -397,7 +418,54 @@ func writePart(
 		return errors.Wrapf(err, "write watermark sidecar %q", prefix)
 	}
 
-	return writeRecordKeys(ctx, b, prefix, f.cols)
+	keys := f.cols.distinctAttrKeys()
+	if len(keys) > 0 && p != nil {
+		p.recordKeys = keys
+	}
+	return writeRecordKeyFooter(ctx, b, prefix, keys)
+}
+
+func (e *Engine) canHandoffWrittenPart() bool {
+	b := e.cfg.Backend
+	return b != nil && !b.IsEphemeral() && backend.IsNodeLocal(b)
+}
+
+func (e *Engine) writeFlushedPart(
+	ctx context.Context, prefix string, f *flushColumns, idents identitySet, sidecars map[string][]byte,
+) (_ *part, err error) {
+	b, schema := e.cfg.Backend, e.cfg.Schema
+	var p *part
+	if e.canHandoffWrittenPart() {
+		p = &part{schema: schema, be: b, prefix: prefix}
+	}
+	defer func() {
+		if err != nil && p != nil {
+			p.closeReaders()
+		}
+	}()
+	// Flush writes codec-only columns; cold merges handle recompression.
+	if err := writeRecordPart(ctx, b, schema, prefix, f, idents,
+		compress.AlgorithmNone, 0, e.blooms(), p, []block.ReadOption{e.readCompressors}); err != nil {
+		return nil, err
+	}
+	if p == nil {
+		p, err = openPart(ctx, b, schema, prefix, e.cfg.Obs.Corruption, e.readCompressors)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// A split profile part needs its own copy of the side-store delta to resolve its symbols.
+	if sidecars != nil {
+		if err := writeSidecars(ctx, b, prefix, sidecars); err != nil {
+			return nil, err
+		}
+	}
+	if err := backend.SyncPrefix(ctx, b, prefix); err != nil {
+		return nil, errors.Wrapf(err, "sync part %q", prefix)
+	}
+	p.minTime, p.maxTime = colsTimeRange(f)
+	planFlushBlocks(p)
+	return p, nil
 }
 
 // computeWatermarks folds the (stream, ts)-sorted flush columns into one newest timestamp per

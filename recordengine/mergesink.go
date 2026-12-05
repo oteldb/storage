@@ -168,6 +168,10 @@ func (a *bloomAccum) filterBytes() int64 {
 }
 
 func (a *bloomAccum) encode() []byte {
+	return a.filter().Encode(nil)
+}
+
+func (a *bloomAccum) filter() *bloom.Filter {
 	n := filterItems(a.mode, a.bytes,
 		func() int { return a.occurrences },
 		a.distinct.Estimate)
@@ -175,7 +179,7 @@ func (a *bloomAccum) encode() []byte {
 	f := bloom.New(n, falsePositiveRate(a.mode))
 	a.pairs.each(f.AddHashes)
 
-	return f.Encode(nil)
+	return f
 }
 
 // hashPairs is a set of [bloom.Hashes] pairs, open-addressed so a token costs its 16 bytes and the

@@ -517,7 +517,7 @@ func TestFinishRefusesEmptyPart(t *testing.T) {
 	w, err := newRecordPartStreamWriter(context.Background(), e, nil, nil)
 	require.NoError(t, err)
 
-	_, err = w.finish(context.Background())
+	_, err = w.finish(context.Background(), 0)
 	require.Error(t, err)
 
 	keys, err := be.List(context.Background(), "")

@@ -152,15 +152,28 @@ func openPart(
 		return nil, err
 	}
 
-	var diskBytes int64
+	p := &part{schema: schema, be: b, prefix: prefix, ranges: ranges, blooms: blooms, recordKeys: recordKeys}
+	p.setReader(r)
+	return p, nil
+}
+
+func (p *part) setReader(r *block.PartReader) {
+	p.reader = r
+	p.rawBytes = r.Manifest().RawBytes
 	columns := r.Manifest().Columns
 	for i := range columns {
-		diskBytes += columns[i].Bytes
+		p.diskBytes += columns[i].Bytes
 	}
-	return &part{
-		schema: schema, reader: r, be: b, prefix: prefix, ranges: ranges,
-		blooms: blooms, recordKeys: recordKeys, rawBytes: r.Manifest().RawBytes, diskBytes: diskBytes,
-	}, nil
+}
+
+func (p *part) rememberBloom(name string, filter *bloom.Filter) {
+	if p == nil {
+		return
+	}
+	if p.blooms == nil {
+		p.blooms = make(map[string]*bloom.Filter)
+	}
+	p.blooms[name] = filter
 }
 
 // streamWatermarks returns, aligned with p.ranges, the newest timestamp each stream has in this

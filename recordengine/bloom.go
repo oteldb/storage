@@ -374,7 +374,10 @@ func (bb *bloomBuilder) build(mode BloomMode, values *byteCol) []byte {
 	if mode == BloomNone {
 		return nil
 	}
+	return bb.buildFilter(mode, values).Encode(nil)
+}
 
+func (bb *bloomBuilder) buildFilter(mode BloomMode, values *byteCol) *bloom.Filter {
 	// The row selection is computed once and drives both the sizing walk and the filling one.
 	bb.selectRows(mode, values)
 	if mode == BloomFullText && bloomColumnBytes(values) > countingWorthwhileBytes {
@@ -384,7 +387,7 @@ func (bb *bloomBuilder) build(mode BloomMode, values *byteCol) []byte {
 	f := bloom.New(bb.sizeTokens(mode, values), falsePositiveRate(mode))
 	bb.forEachToken(mode, values, f.Add)
 
-	return f.Encode(nil)
+	return f
 }
 
 // buildColumnBloom is [bloomBuilder.build] on a throwaway builder, for callers with a single column
@@ -401,6 +404,12 @@ func buildColumnBloom(mode BloomMode, values *byteCol) []byte {
 func writeBlooms(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, cols *recordCols, bb *bloomBuilder,
 ) error {
+	return writePartBlooms(ctx, b, schema, prefix, cols, bb, nil)
+}
+
+func writePartBlooms(
+	ctx context.Context, b backend.Backend, schema *Schema, prefix string, cols *recordCols, bb *bloomBuilder, p *part,
+) error {
 	attrs, hasAttrs := schema.attrsByteCol()
 	for k := range schema.byteCols {
 		col := schema.byteColumn(k)
@@ -411,14 +420,15 @@ func writeBlooms(
 		if hasAttrs && k == attrs {
 			bb.keys = make(recordKeySet)
 		}
-		data := bb.build(col.Bloom, &cols.bytes[k])
+		filter := bb.buildFilter(col.Bloom, &cols.bytes[k])
 		if bb.keys != nil {
 			cols.keyCache, cols.keyCacheValid = bb.keys.sorted(), true
 			bb.keys = nil
 		}
-		if err := backend.WriteDeferred(ctx, b, bloomKey(prefix, col.Name), data); err != nil {
+		if err := backend.WriteDeferred(ctx, b, bloomKey(prefix, col.Name), filter.Encode(nil)); err != nil {
 			return errors.Wrapf(err, "write bloom %q", col.Name)
 		}
+		p.rememberBloom(col.Name, filter)
 	}
 
 	return nil

@@ -534,6 +534,13 @@ func (e *Engine) compactStreamed(
 	e.reportOverBudget(ctx, grant.bytes)
 
 	outputs := recordMergeOutputs{trial: trial}
+	if e.canHandoffWrittenPart() {
+		const maxHandoffBytes = 8 << 20
+		outputs.handoffLimit = maxHandoffBytes
+		if writerLimit > 0 {
+			outputs.handoffLimit = min(outputs.handoffLimit, writerLimit/16)
+		}
+	}
 	span := trace.SpanFromContext(ctx)
 	e.traceMergeWriterBudget(span, src, grant.bytes, coders.workspace(), writerLimit, appendReserve)
 
@@ -660,22 +667,32 @@ func (e *Engine) traceMergeWriterBudget(span trace.Span, src []*part, grant, enc
 	)
 }
 
-// openSealed opens a merge's written parts once it holds nothing else. Keeping every sealed part
-// open until commit would hold their ranges, blooms and record keys for however many days the merge
-// spans; opened last, they are what the part set holds once the merge commits, in place of the
-// sources'. Each open reads the stream id column back, 16 B a row, beside what the parts opened
-// before it keep. Past its grant the merge tops the grant up without waiting, and past that counts
-// the excess as over budget and warns: the parts are written, and dropping them would only redo the
-// work.
-func (e *Engine) openSealed(ctx context.Context, sealed []sealedPart, grant *mergeGrant) ([]*part, error) {
+// openSealed opens outputs whose metadata did not fit the writer's handoff budget after the merge
+// has finished scanning inputs. A disk open needs a temporary stream-id array beside the metadata
+// of the other outputs. Top up without waiting and report any excess when the grant cannot grow.
+func (e *Engine) openSealed(ctx context.Context, sealed []sealedPart, grant *mergeGrant) (_ []*part, err error) {
 	const idBytes = 16
 
 	out := make([]*part, 0, len(sealed))
+	defer func() {
+		if err != nil {
+			for _, p := range out {
+				p.closeReaders()
+			}
+		}
+	}()
 
 	var held int64
+	for _, s := range sealed {
+		held += s.handoffBytes
+	}
 
 	for _, s := range sealed {
-		if need := held + int64(s.rows)*idBytes; grant.bytes > 0 && need > grant.bytes {
+		need := held
+		if s.part == nil {
+			need += int64(s.rows) * idBytes
+		}
+		if grant.bytes > 0 && need > grant.bytes {
 			topped, err := grant.top(ctx, need-grant.bytes)
 			if err != nil {
 				return nil, err
@@ -691,14 +708,17 @@ func (e *Engine) openSealed(ctx context.Context, sealed []sealedPart, grant *mer
 			}
 		}
 
-		p, err := openPart(ctx, e.cfg.Backend, e.cfg.Schema, s.prefix, e.cfg.Obs.Corruption, e.readCompressors)
-		if err != nil {
-			return nil, err
+		p := s.part
+		if p == nil {
+			p, err = openPart(ctx, e.cfg.Backend, e.cfg.Schema, s.prefix, e.cfg.Obs.Corruption, e.readCompressors)
+			if err != nil {
+				return nil, err
+			}
+			held += p.residentBytes()
 		}
 
 		p.minTime, p.maxTime = s.minT, s.maxT
 		p.mergeDiskSealed = s.diskSealed
-		held += p.residentBytes()
 		out = append(out, p)
 	}
 
