@@ -56,7 +56,7 @@ func (e *Engine) shapeOf(src []*part, opts MergeOptions, capBytes int64) MergeSh
 	opts = e.retentionOptions(opts)
 	unsealed := unsealedOf(src, capBytes)
 	bySize, _ := eligibleBySize(src, capBytes)
-	_, _, best := scanRuns(bySize, capBytes, nil)
+	_, _, best := scanRuns(bySize, capBytes, maxTierParts, nil)
 
 	var bytes int64
 	for _, p := range src {

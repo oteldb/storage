@@ -12,6 +12,7 @@ import (
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/encoding/chunk"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/internal/buildbudget"
 )
 
 // sourceBudget is what a merge source costs, bounded from its part's manifest: steady is what it
@@ -208,6 +209,10 @@ func writerFinishBase(schema *Schema) int64 {
 // the writer finish floor ([Engine.writerFinishFloor]).
 // ok is false when a source's manifest cannot say.
 func (e *Engine) mergeNeed(ctx context.Context, src []*part) (int64, bool) {
+	return e.mergeNeedWithGrowth(ctx, src, 0)
+}
+
+func (e *Engine) mergeNeedWithGrowth(ctx context.Context, src []*part, growth int64) (int64, bool) {
 	var (
 		steady, open int64
 		entries      int
@@ -232,7 +237,7 @@ func (e *Engine) mergeNeed(ctx context.Context, src []*part) (int64, bool) {
 	writers := coders.workspace() + e.writerFinishFloor(src) +
 		2*appendReserve(e.cfg.Schema, entries, e.mergeRunBytes())
 
-	return steady + max(open, writers), true
+	return buildbudget.Add(steady, max(open, buildbudget.Add(writers, growth))), true
 }
 
 // mergeCoders is what a merge's day writers share: the compressors — frames go through a 1 MiB-window

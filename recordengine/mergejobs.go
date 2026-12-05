@@ -25,21 +25,49 @@ type recordMergeJob struct {
 }
 
 func (e *Engine) admitMergeJob(
-	ctx context.Context, src []*part, capBytes, start int64, opts MergeOptions,
+	ctx context.Context, src []*part, capBytes int64, opts MergeOptions, reduce bool,
 ) (recordMergeJob, error) {
-	plan := e.planMergePath(ctx, src, capBytes)
+	plan := e.planMergePath(ctx, src, capBytes, reduce && e.cfg.MergeAdmission != nil)
 	e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "selected")
+	if plan.writerGrowth > 0 && plan.bytes > memlimit.MergeBudget(e.cfg.MergeMemoryBytes) {
+		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "deferred")
+		return recordMergeJob{}, nil
+	}
 	grant, admitted, err := e.admitMerge(ctx, plan.bytes, opts.Background)
 	if err != nil || !admitted {
 		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "deferred")
 		return recordMergeJob{}, err
 	}
-	grant.vertical, grant.tight = plan.vertical, plan.tight
+	grant.vertical, grant.tight, grant.writerGrowth = plan.vertical, plan.tight, plan.writerGrowth
 	job := recordMergeJob{parts: src, grant: grant}
-	if opts.Background && !opts.Force && e.requiresReduction(src, start) {
+	if reduce {
 		job.trial = &recordMergeTrial{maxOutputs: len(src) - 1}
 	}
 	return job, nil
+}
+
+// admitFittingMergeJob retries the ladder with less fan-in before spending a build slot.
+// Limiting the retries geometrically keeps manifest planning off the full candidate scan.
+func (e *Engine) admitFittingMergeJob(
+	ctx context.Context, src, selected []*part, opts MergeOptions, capBytes, start int64,
+	profile mergeProfile, parallel bool,
+) (recordMergeJob, error) {
+	for len(selected) > 0 {
+		if parallel && !parallelMergeGroup(selected, opts.RetainFrom) {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return recordMergeJob{}, err
+		}
+		reduce := opts.Background && !opts.Force && e.requiresReduction(selected, start)
+		job, err := e.admitMergeJob(ctx, selected, capBytes, opts, reduce)
+		if job.grant != nil || err != nil || !reduce {
+			return job, err
+		}
+		maxRun := (len(selected) + 1) / 2
+		selected = e.selectMergePartsProfile(src, opts, capBytes, profile, maxRun)
+	}
+	return recordMergeJob{}, nil
 }
 
 // mergeJobs plans under mergeRun using the same pinned snapshot for every job.
@@ -65,19 +93,17 @@ func (e *Engine) mergeJobs(
 	objects := e.flushObjectsPerPart() + tapeObjects
 	bytes, inodes := parallelMergeDiskBytes(first.parts), int64(len(first.parts))*objects
 	for range limit - 1 {
-		next := e.selectMergePartsProfile(remaining, opts, capBytes, profile)
-		if !parallelMergeGroup(next, opts.RetainFrom) {
-			break
-		}
-		remove(next)
-		nextBytes, nextInodes := parallelMergeDiskBytes(next), int64(len(next))*objects
-		if err := space.Admit(ctx, e.cfg.Backend, buildbudget.Add(bytes, nextBytes), inodes+nextInodes); err != nil {
-			break
-		}
-		job, err := e.admitMergeJob(ctx, next, capBytes, start, opts)
+		next := e.selectMergePartsProfile(remaining, opts, capBytes, profile, maxTierParts)
+		job, err := e.admitFittingMergeJob(ctx, remaining, next, opts, capBytes, start, profile, true)
 		if err != nil || job.grant == nil {
-			continue
+			break
 		}
+		nextBytes, nextInodes := parallelMergeDiskBytes(job.parts), int64(len(job.parts))*objects
+		if err := space.Admit(ctx, e.cfg.Backend, buildbudget.Add(bytes, nextBytes), inodes+nextInodes); err != nil {
+			job.grant.done()
+			break
+		}
+		remove(job.parts)
 		bytes += nextBytes
 		inodes += nextInodes
 		jobs = append(jobs, job)
@@ -175,6 +201,7 @@ func (e *Engine) buildMergeJob(ctx context.Context, job *recordMergeJob, start, 
 	attrs := []attribute.KeyValue{
 		attribute.String("storage.merge.planned_mode", job.grant.mode()),
 		attribute.Int64("storage.merge.planned_workspace_bytes", job.grant.bytes),
+		attribute.Int64("storage.merge.horizontal_writer_growth_bytes", job.grant.writerGrowth),
 	}
 	if parallel {
 		var span trace.Span

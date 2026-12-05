@@ -113,14 +113,20 @@ Half a share, divided among selected source columns, limits read-ahead to at mos
 window. One append has an independent decoded limit of at most 1 MiB or share / 16, plus one row.
 Neither quantity grows with the disk target or cumulative decoded rows.
 
-Manifest sizing bounds source decoders before they open. Admission reserves at least one share,
-or the source/encoder/writer floor when larger. Sources and encoder workspace leave the remaining
-grant to the day writers; the router seals writers on measured resident state, including binding
-caches, bloom builders and finish scratch. The finish floor reserves bounded stream-id scratch
-(up to share / 8), source sidecars, identities and capped dictionaries, without translating the
-disk target into a decoded size. Legacy unsized sources are measured after opening and top up their
-grant; a background merge defers rather than waiting. An indivisible merge needing more than the
-whole pool runs alone and reports the excess; the pool is admission, not a hard allocation limit.
+Manifest sizing bounds source decoders before they open. Ordinary background jobs reserve
+reader and encoder workspace, the writer finish floor and estimated output growth before starting
+a build. The growth estimate uses dictionary and frame sizing, buffered output where applicable and input
+Bloom sizes as a proxy for the writer's token tables. Smaller ranked runs get a chance when a grant
+is refused. Once readers are open, the horizontal path checks the measured footprint against the
+grant with the same writer allowance. Retention and required compression use the minimum workspace
+to make progress, including the exclusive oversized-source path.
+
+Sources and encoders leave the remaining grant to the day writers. The router seals writers on
+measured resident state, including binding caches, Bloom builders and finish scratch. The finish
+floor covers bounded stream-id scratch (up to share / 8), source sidecars, identities and capped
+dictionaries. Sources with missing bounds are measured after opening and can top up their grant.
+Background callers defer if the top-up fails. The pool limits reservations while runtime
+accounting checks the live working set.
 
 The stream union is `mergestream.Keys` over each part's sorted ranges, a k-way heap rather than a
 set of every stream. Day writers share compressors, stream their frames to capable backends and
@@ -394,9 +400,10 @@ steady figures plus the larger of the biggest such open peak and the writers' sh
 encoders' workspace (`compress.Compressor.EncodeWorkspace`, below) and the writers' floor: two
 appends and `writerFinishFloor`: bounded stream-id scratch, the capped source dictionaries and
 source sidecars/identities. Actual finish state is charged by each writer as it grows; the floor is
-independent of the disk cutoff. A merge reserves that through `Config.MergeAdmission` when it is more than its share
-(`admitMerge`). A manifest that cannot bound a source (no sizing stats, a leading dictionary) leaves
-the share reserved; once the sources are open and measured the merge tops the grant up without
+independent of the disk cutoff. Ordinary background compaction adds a writer growth estimate
+before asking `Config.MergeAdmission` for the grant. A manifest that cannot bound a source (no sizing
+stats, a leading dictionary) uses the nominal share as its initial reader estimate. Once the
+sources are open and measured, the merge tops the grant up without
 waiting, since waiting while holding could deadlock two merges, and a merge that may wait otherwise
 drops its sources, hands the grant back and queues for the whole (`openGranted`); a background merge
 is deferred. `TestSourceBoundCoversOpened` holds the manifest bound at or above what the opened

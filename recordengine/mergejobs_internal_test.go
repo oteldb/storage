@@ -47,13 +47,12 @@ func TestMergeJobsShareWorkspaceAndKeepRowOrder(t *testing.T) {
 			be, err := file.New(t.TempDir())
 			require.NoError(t, err)
 			gate := &mergeManifestGate{File: be}
-			pool := memlimit.NewPool(int64(tc.jobs) * (64 << 20))
 			buildPool := memlimit.NewPool(256 << 20)
 			e := New(Config{
 				Schema: streamedSchema, Backend: gate, Prefix: "t/concurrent",
 				VerticalMerge: true, MergeMemoryBytes: 512 << 20,
 				MinFreeBytes: -1, MinFreeInodes: -1,
-				MergeAdmission: poolAdmission(pool), FlushAdmission: buildPool.Acquire,
+				FlushAdmission: buildPool.Acquire,
 			})
 			e.mergeCap = 32 << 20
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -77,12 +76,17 @@ func TestMergeJobsShareWorkspaceAndKeepRowOrder(t *testing.T) {
 				}
 			}
 			want := rowsByStream(t, e.parts, minInt64)
+			// Bound the workspace by the size of one or two independently planned jobs.
+			opts := MergeOptions{Background: true, Parallelism: 2}
+			plan := e.planMergePath(ctx, e.parts[:2], e.mergeCap, true)
+			pool := memlimit.NewPool(int64(tc.jobs) * plan.bytes)
+			e.cfg.MergeAdmission = poolAdmission(pool)
 			if tc.jobs == 2 {
 				arrive, resume := make(chan struct{}, 2), make(chan struct{})
 				gate.arrive, gate.resume = arrive, resume
 				done := make(chan error, 1)
 				go func() {
-					_, err := e.MergeStep(ctx, MergeOptions{Background: true, Parallelism: 2})
+					_, err := e.MergeStep(ctx, opts)
 					done <- err
 				}()
 				for range 2 {
@@ -98,14 +102,14 @@ func TestMergeJobsShareWorkspaceAndKeepRowOrder(t *testing.T) {
 				require.NoError(t, <-done)
 				gate.arrive = nil
 			} else {
-				changed, err := e.MergeStep(ctx, MergeOptions{Background: true, Parallelism: 2})
+				changed, err := e.MergeStep(ctx, opts)
 				require.NoError(t, err)
 				require.True(t, changed)
 			}
 			require.Len(t, e.parts, 6-tc.jobs)
 			require.Equal(t, want, rowsByStream(t, e.parts, minInt64))
 			require.Empty(t, unindexedParts(t, e))
-			release, ok := pool.TryAcquire(int64(tc.jobs) * (64 << 20))
+			release, ok := pool.TryAcquire(pool.Total())
 			require.True(t, ok, "all reservations must be returned")
 			release()
 		})
