@@ -53,23 +53,23 @@ func appendRequiredLogLabels(dst []byte, labels []string) []byte {
 	return dst
 }
 
-func takeRequiredLogLabels(data []byte) ([]string, error) {
+func takeRequiredLogLabels(data []byte) ([]string, []byte, error) {
 	if len(data) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	count, n := binary.Uvarint(data)
 	if n <= 0 || count > uint64(len(data)-n) {
-		return nil, errors.New("cluster: malformed required log label count")
+		return nil, nil, errors.New("cluster: malformed required log label count")
 	}
 	data = data[n:]
 	var labels []string
 	for range count {
 		name, rest, err := takeString(data)
 		if err != nil {
-			return nil, errors.Wrap(err, "cluster: required log label")
+			return nil, nil, errors.Wrap(err, "cluster: required log label")
 		}
 		labels = append(labels, name)
 		data = rest
 	}
-	return labels, nil
+	return labels, data, nil
 }

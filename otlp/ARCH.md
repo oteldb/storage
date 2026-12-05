@@ -29,3 +29,8 @@ Pdata stays outside the core storage dependency graph, and canonical IDs/WAL for
 
 Point-attribute maps with at most 32 entries sort in bounded stack scratch; larger maps reuse
 projector scratch. Nested maps sort independently, while canonical preimage buffers retain capacity.
+
+
+`pdatavalue` converts an individual storage value back to its OTLP type. The cluster text matcher
+and the embedder share that conversion so rendered attribute predicates agree on missing values,
+bytes, and compound values.

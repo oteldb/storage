@@ -36,6 +36,8 @@ type FetchRequest struct {
 	BloomHints []fetch.BloomHint
 	// RequiredLogLabels prunes parts by label presence without filtering rows.
 	RequiredLogLabels []string
+	// TextConditions carry comparisons the owner can evaluate before projecting rows.
+	TextConditions []TextCondition
 
 	// Projection narrows the returned record columns. Limit and Reverse select an ordered
 	// top-N only after every row-selection predicate has been applied by the peer.
@@ -121,7 +123,8 @@ func (r FetchRequest) Encode() []byte {
 		buf = appendString(buf, m.Value)
 	}
 
-	hasBloomTail := len(r.BloomHints) > 0 || len(r.RequiredLogLabels) > 0
+	hasTextTail := len(r.TextConditions) > 0
+	hasBloomTail := len(r.BloomHints) > 0 || len(r.RequiredLogLabels) > 0 || hasTextTail
 	options := len(r.Projection) > 0 || r.Limit > 0 || len(r.StringMatchers) > 0 || hasBloomTail
 	if len(r.Conditions) == 0 && !options {
 		return buf
@@ -146,7 +149,7 @@ func (r FetchRequest) Encode() []byte {
 		buf = appendStringMatchers(buf, r.StringMatchers)
 	}
 
-	if len(r.RequiredLogLabels) == 0 {
+	if len(r.RequiredLogLabels) == 0 && !hasTextTail {
 		return appendBloomHints(buf, r.BloomHints)
 	}
 	if len(r.BloomHints) == 0 {
@@ -154,7 +157,11 @@ func (r FetchRequest) Encode() []byte {
 	} else {
 		buf = appendBloomHints(buf, r.BloomHints)
 	}
-	return appendRequiredLogLabels(buf, r.RequiredLogLabels)
+	buf = appendRequiredLogLabels(buf, r.RequiredLogLabels)
+	if hasTextTail {
+		buf = appendTextConditions(buf, r.TextConditions)
+	}
+	return buf
 }
 
 // appendConditionSets writes the [ConditionHint.AnyEqual] sets as a second append-only tail —
@@ -336,11 +343,15 @@ func ParseFetchRequest(data []byte) (FetchRequest, error) {
 	if err != nil {
 		return FetchRequest{}, err
 	}
-	r.RequiredLogLabels, err = takeRequiredLogLabels(data)
+	r.RequiredLogLabels, data, err = takeRequiredLogLabels(data)
 	if err != nil {
 		return FetchRequest{}, err
 	}
 
+	r.TextConditions, err = takeTextConditions(data)
+	if err != nil {
+		return FetchRequest{}, err
+	}
 	return r, nil
 }
 
@@ -363,13 +374,20 @@ func (r FetchRequest) Request() fetch.Request {
 		out.Matchers = append(out.Matchers, spec.Matcher())
 	}
 
-	if len(r.Conditions) > 0 {
-		out.Conditions = make([]fetch.Condition, len(r.Conditions))
-		for i, h := range r.Conditions {
-			out.Conditions[i] = h.Condition()
+	if n := len(r.Conditions) + len(r.TextConditions); n > 0 {
+		out.Conditions = make([]fetch.Condition, 0, n)
+		for _, h := range r.Conditions {
+			out.Conditions = append(out.Conditions, h.Condition())
 		}
-
-		out.AllConditions = true
+		for _, c := range r.TextConditions {
+			match, err := c.Text.Compile()
+			if err != nil {
+				// An unsupported expression keeps the request a superset.
+				continue
+			}
+			out.Conditions = append(out.Conditions, fetch.Condition{Column: c.Column, Match: match})
+		}
+		out.AllConditions = len(out.Conditions) > 0
 	}
 
 	return out

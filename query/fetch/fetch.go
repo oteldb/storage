@@ -156,6 +156,10 @@ type Condition struct {
 	Tokens [][]byte
 	Equal  *EqualMatcher
 
+	// Text describes a serializable necessary test for Match. The owner can use it to filter
+	// rows before returning them. The requester still rechecks Match for older peers.
+	Text *TextPredicate
+
 	// AnyEqual is the set-membership hint: the column's value must equal one of these members. It
 	// exists because an N-value equality is otherwise expressible only as a Match closure, which
 	// reaches neither the per-part equality bloom nor a dictionary-level test — see

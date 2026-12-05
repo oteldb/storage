@@ -20,6 +20,9 @@ func remoteFetchRequest(r fetch.Request) FetchRequest {
 	}
 	if r.AllConditions {
 		for _, c := range r.Conditions {
+			if c.Text != nil {
+				out.TextConditions = append(out.TextConditions, TextCondition{Column: c.Column, Text: *c.Text})
+			}
 			if len(c.Tokens) > 0 {
 				out.BloomHints = append(out.BloomHints, fetch.BloomHint{Column: c.Column, Tokens: c.Tokens})
 			}
