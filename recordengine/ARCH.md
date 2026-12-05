@@ -136,13 +136,15 @@ of their sorted stream runs. The run-boundary scratch is included in flush admis
 
 ### Hybrid log and trace compaction
 
-`RecordVerticalMerge` enables workspace-based compaction for log and trace parts on
-streaming, node-local backends. Horizontal jobs read all columns in one pass.
+Workspace-based compaction is enabled by default for trace parts on streaming,
+node-local backends. `DisableTraceVerticalMerge` opts out for traces.
+`RecordVerticalMerge` opts in for log parts. Horizontal jobs read all columns in one pass.
 Eligible single-day, forward-readable groups can merge one column group at a
 time when projected reads save enough workspace. The key pass produces a
 checksummed source-row plan in the private output prefix. Each payload pass replays
 it with projected cursors. The scratch object is removed before publication.
-Each byte column starts a new chunk before staging more than 2 MiB of values.
+Horizontal log merges stage up to 8 MiB of values per byte chunk. Trace merges
+and vertical log merges stage up to 2 MiB.
 A larger cell occupies its own chunk. Each column can therefore cut at different
 rows while still using the same output row order. These parts use manifest
 version 6 and independently seekable byte chunks. Bloom sidecars keep the existing

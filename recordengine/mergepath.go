@@ -35,7 +35,7 @@ func (e *Engine) planMergePath(ctx context.Context, src []*part, capBytes int64)
 	}
 	// Allow room for dictionaries, bounded chunks and their sealing buffers.
 	// The writer tracks actual growth and seals early if it reaches the allowance.
-	perColumn := int64(block.DefaultSharedDictBytes + 4*verticalByteGranuleBytes)
+	perColumn := int64(block.DefaultSharedDictBytes + 4*e.horizontalByteGranuleBytes())
 	writer := max(16<<20, min(buildbudget.Mul(decoded, 2),
 		buildbudget.Mul(int64(e.cfg.Schema.numBytes()), perColumn)))
 	horizontal := max(64<<20, buildbudget.Add(need, writer))

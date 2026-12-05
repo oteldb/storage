@@ -145,10 +145,27 @@ func TestFacadeTraceByID(t *testing.T) {
 func TestFacadeHybridTraceCompaction(t *testing.T) {
 	t.Parallel()
 
+	for _, tc := range []struct {
+		name     string
+		disabled bool
+	}{
+		{name: "default"},
+		{name: "opt out", disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testFacadeTraceCompaction(t, tc.disabled)
+		})
+	}
+}
+
+func testFacadeTraceCompaction(t *testing.T, disabled bool) {
+	t.Helper()
+
 	ctx := t.Context()
 	be, err := file.New(t.TempDir())
 	require.NoError(t, err)
-	s, err := Open(ctx, Options{Backend: be, FlushInterval: -1, RecordVerticalMerge: true})
+	s, err := Open(ctx, Options{Backend: be, FlushInterval: -1, DisableTraceVerticalMerge: disabled})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
 
@@ -177,7 +194,7 @@ func TestFacadeHybridTraceCompaction(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, part.Close()) })
 	name, ok := part.ColumnDescByName(trace.ColName)
 	require.True(t, ok)
-	require.Positive(t, name.MaxBlockRows, "the compacted spans use independent byte chunks")
+	require.Equal(t, !disabled, name.MaxBlockRows > 0, "independent trace byte chunks")
 
 	got, err := s.Trace(ctx, "default", []byte("trace-A"))
 	require.NoError(t, err)

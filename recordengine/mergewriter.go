@@ -29,6 +29,8 @@ const (
 // rows a source run hands the merge at once.
 const mergeGranuleRows = 8192
 
+const horizontalLogByteGranuleBytes = 8 << 20
+
 // recordPartStreamWriter writes one output part of a merge as its rows arrive: a
 // [block.StreamWriter] whose compression frames go to the backend as they seal, plus the part's
 // sidecars built from the same rows, O(distinct streams) for the stream-keyed ones and O(distinct
@@ -177,14 +179,22 @@ func (e *Engine) newHorizontalWriter(
 	if err != nil || !e.hybridMerge() {
 		return w, err
 	}
+	byteLimit := e.horizontalByteGranuleBytes()
 	for k := range e.cfg.Schema.numBytes() {
 		col := colSchemaIdx + e.cfg.Schema.numInts() + k
-		if err := w.w.BoundByteGranules(col, verticalByteGranuleBytes); err != nil {
+		if err := w.w.BoundByteGranules(col, byteLimit); err != nil {
 			w.abort()
 			return nil, err
 		}
 	}
 	return w, nil
+}
+
+func (e *Engine) horizontalByteGranuleBytes() int {
+	if e.cfg.Signal == signal.Log.String() {
+		return horizontalLogByteGranuleBytes
+	}
+	return verticalByteGranuleBytes
 }
 
 // appendRows starts a stream run; the remaining columns follow through appendInts and appendBytes.

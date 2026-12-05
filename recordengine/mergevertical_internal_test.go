@@ -228,6 +228,53 @@ func mixedWidthParts(tb testing.TB) *Engine {
 	return e
 }
 
+func TestHorizontalMergeByteGranuleSize(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		signal signal.Signal
+		bytes  int64
+	}{
+		{signal: signal.Log, bytes: 8 << 20},
+		{signal: signal.Trace, bytes: 2 << 20},
+	} {
+		t.Run(tc.signal.String(), func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			be, err := file.New(t.TempDir())
+			require.NoError(t, err)
+			e := New(Config{
+				Schema:  NewSchema(Column{Name: "payload", Kind: KindBytes, Codec: chunk.CodecBytesRaw}),
+				Backend: be, Prefix: "t/chunk-size", Signal: tc.signal.String(), VerticalMerge: true,
+			})
+			id := signal.Series{}
+			for part := range 2 {
+				b := Batch{Stream: id.Hash(), Identity: func() signal.Series { return id }, Bytes: make([][][]byte, 1)}
+				for i := range 5 {
+					n := part*5 + i
+					value := make([]byte, 1<<20)
+					value[0] = byte(n)
+					b.Ts = append(b.Ts, streamedDay+int64(n))
+					b.Bytes[0] = append(b.Bytes[0], value)
+				}
+				_, err := e.AppendBatch(&b, AppendLimits{})
+				require.NoError(t, err)
+				require.NoError(t, e.Flush(ctx))
+			}
+			out, err := e.compactStreamed(ctx, e.parts, minInt64, 0, &mergeGrant{bytes: 256 << 20}, nil)
+			require.NoError(t, err)
+			require.Len(t, out, 1)
+			t.Cleanup(out[0].closeReaders)
+			desc, ok := out[0].reader.ColumnDescByName("payload")
+			require.True(t, ok)
+			require.Equal(t, 10, out[0].reader.RowCount())
+			require.GreaterOrEqual(t, desc.Sizing.MaxGranuleRaw, tc.bytes)
+			require.Less(t, desc.Sizing.MaxGranuleRaw, tc.bytes+4096)
+		})
+	}
+}
+
 func TestVerticalMergeBoundsMixedWidthColumns(t *testing.T) {
 	t.Parallel()
 

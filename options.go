@@ -272,8 +272,10 @@ type Options struct {
 	// MergeConcurrency caps background compaction without reducing flush or WAL sync fan-out.
 	// Zero uses MaintenanceConcurrency or its CPU-derived default.
 	MergeConcurrency int
-	// RecordVerticalMerge enables experimental workspace-based compaction for eligible log and trace parts.
+	// RecordVerticalMerge enables workspace-based compaction for eligible log parts.
 	RecordVerticalMerge bool
+	// DisableTraceVerticalMerge turns off workspace-based compaction for trace parts.
+	DisableTraceVerticalMerge bool
 
 	// QuerySplitInterval, when > 0, makes [Storage.Fetcher] split a query's time window
 	// into aligned sub-windows of this width (nanoseconds), fetched concurrently and merged
