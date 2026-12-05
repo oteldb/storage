@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend/file"
+	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/index/bloom"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
@@ -138,6 +140,49 @@ func TestFacadeTraceByID(t *testing.T) {
 	}
 
 	assert.ElementsMatch(t, []string{"GET /", "rpc"}, names, "trace-by-id returns the trace's spans across services, not trace-B")
+}
+
+func TestFacadeHybridTraceCompaction(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	be, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	s, err := Open(ctx, Options{Backend: be, FlushInterval: -1, RecordVerticalMerge: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
+
+	for _, spans := range [][]spanSpec{
+		{
+			{traceID: "trace-A", spanID: "root", name: "GET /", start: 100, end: 900},
+			{traceID: "trace-B", spanID: "other", name: "GET /other", start: 100, end: 200},
+		},
+		{
+			{traceID: "trace-A", spanID: "child", parent: "root", name: "rpc", start: 200, end: 400},
+		},
+	} {
+		_, err := s.WriteTraces(ctx, traceBatch("api", spans...))
+		require.NoError(t, err)
+		require.NoError(t, s.Admin().Flush(ctx, "default", signal.Trace))
+	}
+
+	e, ok := s.lookupTraceEngine("default")
+	require.True(t, ok)
+	require.Len(t, e.Parts(), 2)
+	require.NoError(t, s.Admin().CompactNow(ctx, "default", signal.Trace))
+	parts := e.Parts()
+	require.Len(t, parts, 1)
+	part, err := block.OpenPart(ctx, be, parts[0].ID)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, part.Close()) })
+	name, ok := part.ColumnDescByName(trace.ColName)
+	require.True(t, ok)
+	require.Positive(t, name.MaxBlockRows, "the compacted spans use independent byte chunks")
+
+	got, err := s.Trace(ctx, "default", []byte("trace-A"))
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.ElementsMatch(t, []string{"GET /", "rpc"}, spanNames(got[0]))
 }
 
 func TestFacadeTracesLogsMetricsCoexist(t *testing.T) {

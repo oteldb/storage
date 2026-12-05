@@ -45,78 +45,62 @@ func (e *Engine) sourceBoundWindow(ctx context.Context, p *part, window int64) (
 		longest = max(longest, r.end-r.start)
 	}
 
-	rows := int64(p.reader.RowCount())
-
-	intCol := func(name string, fillRows int) bool {
-		desc, ok := p.reader.ColumnDescByName(name)
-		switch {
-		case !ok:
-			return false
-		case desc.Const:
-			b.steady += int64(fillRows) * 8
-		case !desc.Blocked:
-			if !desc.HasSizing {
-				return false
-			}
-
-			b.steady += rows * 8
-			b.open = max(b.open, wholeReadOpen(desc))
-		default:
-			steady, open, ok := p.reader.ScanBound(ctx, name, window)
-			if !ok {
-				return false
-			}
-
-			b.steady += steady
-			b.open = max(b.open, open)
-		}
-
-		return true
-	}
-
-	if !intCol(colTs, longest) {
+	b, ok = mergeColumnBound(ctx, p, colTs, false, longest, window)
+	if !ok {
 		return sourceBudget{}, false
 	}
-
-	for k := range p.schema.numInts() {
-		if !intCol(p.schema.intColumn(k).Name, mergeGranuleRows) {
-			return sourceBudget{}, false
+	for k := range p.schema.numInts() + p.schema.numBytes() {
+		isBytes := k >= p.schema.numInts()
+		var name string
+		if isBytes {
+			name = p.schema.byteColumn(k - p.schema.numInts()).Name
+		} else {
+			name = p.schema.intColumn(k).Name
 		}
-	}
-
-	for k := range p.schema.numBytes() {
-		name := p.schema.byteColumn(k).Name
-
-		desc, ok := p.reader.ColumnDescByName(name)
+		col, ok := mergeColumnBound(ctx, p, name, isBytes, mergeGranuleRows, window)
 		if !ok {
 			return sourceBudget{}, false
 		}
+		b.steady += col.steady
+		b.open = max(b.open, col.open)
+		b.entries += col.entries
+	}
+	return b, true
+}
 
-		switch {
-		case desc.Const:
-			b.steady += mergeGranuleRows
-			b.entries++
-		case !desc.Blocked:
-			if !desc.HasSizing {
-				return sourceBudget{}, false
-			}
-
-			b.steady += desc.Sizing.StreamRaw + rows*(viewBytes+binary.MaxVarintLen32+4)
-			b.open = max(b.open, wholeReadOpen(desc))
-			b.entries += int(rows)
-		default:
-			steady, open, ok := p.reader.ScanBound(ctx, name, window)
-			if !ok {
-				return sourceBudget{}, false
-			}
-
-			b.steady += steady
-			b.open = max(b.open, open)
-			b.entries += int(desc.DictEntries) + min(p.reader.RowCount(), p.reader.Manifest().GranuleSize, 1<<16)
+func mergeColumnBound(
+	ctx context.Context, p *part, name string, isBytes bool, fillRows int, window int64,
+) (b sourceBudget, ok bool) {
+	desc, ok := p.reader.ColumnDescByName(name)
+	if !ok {
+		return b, false
+	}
+	rows := int64(p.reader.RowCount())
+	switch {
+	case desc.Const:
+		if isBytes {
+			b.steady, b.entries = int64(fillRows), 1
+		} else {
+			b.steady = int64(fillRows) * 8
+		}
+	case !desc.Blocked:
+		if !desc.HasSizing {
+			return b, false
+		}
+		b.open = wholeReadOpen(desc)
+		if isBytes {
+			b.steady = desc.Sizing.StreamRaw + rows*(viewBytes+binary.MaxVarintLen32+4)
+			b.entries = int(rows)
+		} else {
+			b.steady = rows * 8
+		}
+	default:
+		b.steady, b.open, ok = p.reader.ScanBound(ctx, name, window)
+		if isBytes {
+			b.entries = int(desc.DictEntries) + min(p.reader.RowCount(), p.reader.Manifest().GranuleSize, 1<<16)
 		}
 	}
-
-	return b, true
+	return b, ok
 }
 
 // wholeBound is [Engine.sourceBound] for a part decoded whole: its columns as [part.readForMerge]

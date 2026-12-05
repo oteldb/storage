@@ -73,7 +73,7 @@ func mergeWriterBudget(
 // topMergeWriter reserves spare capacity for a background merge whose sources leave little
 // room for output. A busy pool still gets the bounded writer, and flush waiters keep priority.
 func (e *Engine) topMergeWriter(ctx context.Context, grant *mergeGrant, limit int64, sources int) (int64, error) {
-	if grant.admit == nil || grant.wait || limit <= 0 || sources < minTierParts {
+	if grant.tight || grant.admit == nil || grant.wait || limit <= 0 || sources < minTierParts {
 		return limit, nil
 	}
 	share := e.mergeMemoryBudgetBytes()
@@ -94,10 +94,12 @@ func (e *Engine) topMergeWriter(ctx context.Context, grant *mergeGrant, limit in
 // mergeGrant is the memory a merge holds admission for: sources, encoder and writers together.
 // bytes 0 bounds nothing.
 type mergeGrant struct {
-	bytes   int64
-	release func()
-	wait    bool
-	admit   func(ctx context.Context, bytes int64, wait bool) (func(), bool, error)
+	bytes    int64
+	release  func()
+	wait     bool
+	vertical bool
+	tight    bool
+	admit    func(ctx context.Context, bytes int64, wait bool) (func(), bool, error)
 }
 
 // done hands the grant back.
@@ -221,8 +223,8 @@ func (e *Engine) mergeMemoryBudgetBytes() int64 {
 // waiting merge delays its own engine's flush for as long as it queues. The pool admits no new
 // holders while anyone is queued, so the wait is bounded by the merges already running plus
 // whatever is queued ahead.
-func (e *Engine) admitMerge(ctx context.Context, src []*part, background bool) (*mergeGrant, bool, error) {
-	g := &mergeGrant{bytes: e.mergeGrantBytes(ctx, src), wait: !background, admit: e.cfg.MergeAdmission}
+func (e *Engine) admitMerge(ctx context.Context, bytes int64, background bool) (*mergeGrant, bool, error) {
+	g := &mergeGrant{bytes: bytes, wait: !background, admit: e.cfg.MergeAdmission}
 	if e.cfg.MergeAdmission == nil {
 		return g, true, nil
 	}

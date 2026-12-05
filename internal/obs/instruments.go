@@ -179,6 +179,19 @@ type Merge struct {
 	planBytes      metric.Int64Histogram
 	outputs        metric.Int64Histogram
 	refused        metric.Int64Counter
+	recordPaths    metric.Int64Counter
+	recordBatch    metric.Int64Histogram
+}
+
+// RecordPath counts decisions, starts, fallbacks and publications by record merge path.
+func (m *Merge) RecordPath(ctx context.Context, sig, mode, stage string) {
+	m.recordPaths.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("signal", sig), attribute.String("mode", mode), attribute.String("stage", stage)))
+}
+
+// RecordBatch records how many jobs were admitted to the same record merge turn.
+func (m *Merge) RecordBatch(ctx context.Context, sig string, jobs int64) {
+	m.recordBatch.Record(ctx, jobs, sigAttr(sig))
 }
 
 // Plan separates memory selection from process-pool admission for numeric merges.
@@ -700,6 +713,8 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		bytes:             b.counter("storage.flush.bytes", "part bytes written by flushes", "By"),
 	}
 	merge := &Merge{
+		recordPaths:   b.counter("storage.merge.record.path", "record merge paths by execution stage", "{merge}"),
+		recordBatch:   b.i64hist("storage.merge.record.batch_size", "jobs admitted in one record merge turn", "{merge}", 1, 2, 3, 4, 6, 8, 16),
 		refused:       b.counter("storage.merge.admission_refused", "process-pool merge refusals by pool, across signals", "{attempt}"),
 		plans:         b.counter("storage.merge.plans", "numeric merge planning outcomes and process-pool refusals", "{attempt}"),
 		planParts:     b.i64hist("storage.merge.plan.parts", "numeric merge structural and memory-bounded inputs", "{part}"),

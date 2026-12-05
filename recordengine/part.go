@@ -124,23 +124,36 @@ func deletePart(ctx context.Context, b backend.Backend, prefix string) error {
 // openPart opens the part at prefix and builds its StreamID → row-range index and bloom set.
 func openPart(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, corrupt *obs.Corruption, opts ...block.ReadOption,
-) (*part, error) {
+) (_ *part, err error) {
 	r, err := block.OpenPart(ctx, b, prefix, opts...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			_ = r.Close()
+		}
+	}()
 
 	col, err := r.Column(ctx, colStream)
 	if err != nil {
 		return nil, err
 	}
 
-	ids, err := col.ID128(nil)
-	if err != nil {
+	ranges := make([]streamRange, 0, 64)
+	pos := 0
+	if err := col.VisitID128Runs(func(id chunk.U128, n int) {
+		sid := u128ToID(id)
+		if i := len(ranges) - 1; i >= 0 && ranges[i].id == sid {
+			ranges[i].end += n
+		} else {
+			ranges = append(ranges, streamRange{id: sid, rowRange: rowRange{start: pos, end: pos + n}})
+		}
+		pos += n
+	}); err != nil {
 		return nil, err
 	}
-
-	ranges := buildRanges(ids)
+	orderRanges(ranges)
 
 	blooms, err := loadBlooms(ctx, b, schema, prefix, corrupt)
 	if err != nil {
@@ -155,6 +168,21 @@ func openPart(
 	p := &part{schema: schema, be: b, prefix: prefix, ranges: ranges, blooms: blooms, recordKeys: recordKeys}
 	p.setReader(r)
 	return p, nil
+}
+
+// buildRanges indexes the stream IDs already held by a flush writer.
+func buildRanges(ids []chunk.U128) []streamRange {
+	ranges := make([]streamRange, 0, 64)
+	for i := 0; i < len(ids); {
+		j := i + 1
+		for j < len(ids) && ids[j] == ids[i] {
+			j++
+		}
+		ranges = append(ranges, streamRange{id: u128ToID(ids[i]), rowRange: rowRange{start: i, end: j}})
+		i = j
+	}
+	orderRanges(ranges)
+	return ranges
 }
 
 func (p *part) setReader(r *block.PartReader) {
@@ -258,27 +286,12 @@ func (p *part) streamMaxTimes(ctx context.Context) ([]watermark.Entry, error) {
 	return out, nil
 }
 
-// buildRanges turns a part's stream column into the sorted stream → row-span index. A part written
-// by flush or merge is already (stream, ts)-ordered, so the runs come out ascending; a part whose
-// stream column is ordered otherwise is sorted here, once, rather than at every query.
-func buildRanges(ids []chunk.U128) []streamRange {
-	ranges := make([]streamRange, 0, 64)
-
-	for i := 0; i < len(ids); {
-		j := i + 1
-		for j < len(ids) && ids[j] == ids[i] {
-			j++
-		}
-
-		ranges = append(ranges, streamRange{id: u128ToID(ids[i]), rowRange: rowRange{start: i, end: j}})
-		i = j
+// orderRanges sorts legacy parts whose stream runs were written out of order.
+func orderRanges(ranges []streamRange) {
+	cmp := func(a, b streamRange) int { return a.id.Compare(b.id) }
+	if !slices.IsSortedFunc(ranges, cmp) {
+		slices.SortFunc(ranges, cmp)
 	}
-
-	if !slices.IsSortedFunc(ranges, func(a, b streamRange) int { return a.id.Compare(b.id) }) {
-		slices.SortFunc(ranges, func(a, b streamRange) int { return a.id.Compare(b.id) })
-	}
-
-	return ranges
 }
 
 // disjointIDs reports whether a sorted id set and a part's sorted stream list cannot overlap, so a

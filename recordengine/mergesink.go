@@ -172,13 +172,11 @@ func (a *bloomAccum) encode() []byte {
 }
 
 func (a *bloomAccum) filter() *bloom.Filter {
-	n := filterItems(a.mode, a.bytes,
+	items := filterItems(a.mode, a.bytes,
 		func() int { return a.occurrences },
 		a.distinct.Estimate)
-
-	f := bloom.New(n, falsePositiveRate(a.mode))
+	f := bloom.New(items, falsePositiveRate(a.mode))
 	a.pairs.each(f.AddHashes)
-
 	return f
 }
 

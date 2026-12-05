@@ -305,6 +305,9 @@ func (p *part) readDict(ctx context.Context, name string, blocks []int) (*chunk.
 	if err != nil {
 		return nil, err
 	}
+	if desc, ok := p.reader.ColumnDescByName(name); blocks != nil && ok && desc.MaxBlockRows > 0 {
+		return col.DecodeByteRowGroups(blocks, p.reader.Manifest().GranuleSize)
+	}
 
 	return decodeDict(col, blocks)
 }

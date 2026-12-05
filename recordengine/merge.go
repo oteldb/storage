@@ -45,6 +45,10 @@ type MergeOptions struct {
 	// source count and the time-bucket ladder still bound the merge.
 	Force bool
 
+	// Parallelism sets the maximum number of disjoint jobs in a background hybrid turn.
+	// The default is one. Each job must independently reserve its workspace.
+	Parallelism int
+
 	retentionNow time.Time
 }
 
@@ -68,8 +72,8 @@ func (e *Engine) MergeStep(ctx context.Context, opts MergeOptions) (changed bool
 		trace.WithAttributes(attribute.String("storage.prefix", e.cfg.Prefix)))
 	defer span.End()
 
-	e.mergeRunning.Store(true)
-	defer e.mergeRunning.Store(false)
+	e.mergeRunning.Add(1)
+	defer e.mergeRunning.Add(-1)
 
 	startNs := time.Now()
 	log := zctx.From(ctx)
@@ -98,17 +102,13 @@ func (e *Engine) MergeStep(ctx context.Context, opts MergeOptions) (changed bool
 		log.Error("merge failed",
 			zap.String("signal", e.cfg.Signal), zap.String("prefix", e.cfg.Prefix), zap.Error(err), zap.Duration("elapsed", time.Since(startNs)))
 
-		return false, err
+		return res.parts > 0, err
 	}
 
 	if res.parts > 0 {
 		span.SetAttributes(attribute.Int("storage.merge.parts_in", res.parts),
 			attribute.Int("storage.merge.parts_out", res.outputs),
 			attribute.Int64("storage.merge.bytes_out", res.bytesOut))
-		e.cfg.Obs.Merge.Record(ctx, e.cfg.Signal, time.Since(startNs), int64(res.parts), res.bytesIn, res.bytesOut)
-		if res.outputs > 0 {
-			e.cfg.Obs.Merge.Outputs(ctx, e.cfg.Signal, int64(res.outputs))
-		}
 		// deferred says those parts were dropped by retention, not compacted; see the metric engine.
 		log.Debug("merged parts",
 			zap.Bool("deferred", res.deferred),
@@ -137,6 +137,7 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 // mergeHeld is [Engine.merge] under flushMu and the merge's grant. It leaves the outputs a failure
 // abandons in abandoned.
 func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]*part) (mergeResult, error) {
+	started := time.Now()
 	opts = e.retentionOptions(opts)
 	retainFrom := opts.RetainFrom
 
@@ -197,65 +198,59 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 		e.mergeDeferred.Store(false)
 		e.reclaimRetired(ctx) // nothing to compact, but still sweep pending deletions
 
+		if dropped > 0 {
+			e.cfg.Obs.Merge.Record(ctx, e.cfg.Signal, time.Since(started), int64(dropped), 0, 0)
+		}
 		return mergeResult{parts: dropped}, nil
 	}
-
-	// Past here the merge reads the selected parts and writes its output, so this is where its memory
-	// allowance must be one it actually holds rather than one it assumed.
-	grant, admitted, err := e.admitMerge(ctx, selected, opts.Background)
-	if err != nil {
-		e.mergeDeferred.Store(false)
-
-		return mergeResult{parts: dropped}, err
-	}
-
-	if !admitted {
-		return e.deferMerge(ctx, dropped, len(selected)), nil
-	}
-
-	e.mergeDeferred.Store(false)
-
-	defer grant.done()
 
 	start := minInt64
 	if retainFrom > 0 {
 		start = retainFrom
 	}
 
-	// Build (lock-free): compact the selected parts into bounded output part(s), reading them back and
-	// unioning the side-store sidecars. The selected parts stay live (not retired) until publish, so
-	// they cannot be reclaimed underneath this read.
-	bytesIn := partsBytes(selected)
-
-	var trial *recordMergeTrial
-	if opts.Background && !opts.Force && e.requiresReduction(selected, start) {
-		trial = &recordMergeTrial{maxOutputs: len(selected) - 1}
+	first, err := e.admitMergeJob(ctx, selected, capBytes, start, opts)
+	if err != nil || first.grant == nil {
+		if err == nil {
+			if dropped > 0 {
+				e.cfg.Obs.Merge.Record(ctx, e.cfg.Signal, time.Since(started), int64(dropped), 0, 0)
+			}
+			return e.deferMerge(ctx, dropped, len(selected)), nil
+		}
+		e.mergeDeferred.Store(false)
+		return mergeResult{parts: dropped}, err
 	}
-	newParts, discard, err := e.compact(ctx, selected, start, capBytes, grant, trial)
-	*abandoned = discard
+	jobs := e.mergeJobs(ctx, first, src, opts, capBytes, start, profile)
+	return e.runMergeJobs(ctx, jobs, src, profile, stamp, capBytes, start, retainFrom, dropped, started, abandoned)
+}
+
+func (e *Engine) publishMergeJob(
+	ctx context.Context, src []*part, job *recordMergeJob, profile mergeProfile, stamp uint64,
+	capBytes, retainFrom int64, abandoned *[]*part,
+) (mergeResult, error) {
+	selected, trial, newParts, err := job.parts, job.trial, job.out, job.err
+
 	if errors.Is(err, errMergeNoGain) {
 		e.cfg.Obs.Merge.EarlyStop(ctx, e.cfg.Signal, trial.limit)
 		e.rejectMerge(ctx, src, selected, profile, capBytes, len(selected), trial.diskLimited, trial.discarded, trial.rowsPerOutput)
-		return mergeResult{parts: dropped}, nil
+		return mergeResult{}, nil
 	}
 
 	if errors.Is(err, errMergeDeclined) {
-		return e.deferMerge(ctx, dropped, len(selected)), nil
+		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, job.grant.mode(), "deferred")
+		return e.deferMerge(ctx, 0, len(selected)), nil
 	}
 
 	if err != nil {
-		return mergeResult{parts: dropped}, err
+		return mergeResult{}, err
 	}
 
 	if !e.usefulMerge(selected, newParts) {
 		diskLimited := slices.ContainsFunc(newParts, func(p *part) bool { return p.mergeDiskSealed })
 		e.rejectMerge(ctx, src, selected, profile, capBytes, len(newParts), diskLimited, partsBytes(newParts),
 			partRows(newParts)/int64(len(newParts)))
-		for _, p := range newParts {
-			p.closeReaders()
-		}
 		*abandoned = append(*abandoned, newParts...)
-		return mergeResult{parts: dropped}, nil
+		return mergeResult{}, nil
 	}
 	e.idleMerges.Store(0)
 
@@ -279,7 +274,7 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 	if !e.mergeSourcesLive(selected) {
 		*abandoned = append(*abandoned, newParts...)
 		e.mu.Unlock()
-		return mergeResult{parts: dropped}, nil
+		return mergeResult{}, nil
 	}
 	next := replaceParts(e.parts, removed, newParts...)
 
@@ -288,9 +283,13 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 
 		if !commitMayHaveLanded(err) {
 			*abandoned = append(*abandoned, newParts...)
+		} else {
+			for _, p := range newParts {
+				p.closeReaders()
+			}
 		}
 
-		return mergeResult{parts: dropped + len(selected), bytesIn: bytesIn, bytesOut: partsBytes(newParts)}, err
+		return mergeResult{}, err
 	}
 
 	e.parts = next
@@ -304,13 +303,14 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 	}
 
 	e.mu.Unlock()
+	e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, job.grant.mode(), "published")
 	if retentionStraddler(selected, retainFrom) {
 		e.cfg.Obs.Retention.Rewritten(ctx, e.cfg.Signal)
 	}
 
 	e.reclaimRetired(ctx)
 
-	return mergeResult{parts: dropped + len(selected), outputs: len(newParts), bytesIn: bytesIn, bytesOut: partsBytes(newParts)}, nil
+	return mergeResult{parts: len(selected), outputs: len(newParts), bytesIn: partsBytes(selected), bytesOut: partsBytes(newParts)}, nil
 }
 
 // deferMerge records a merge the process merge budget could not admit. It is remembered so the
@@ -453,9 +453,19 @@ func (e *Engine) compact(
 	ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant, trial *recordMergeTrial,
 ) (out, abandoned []*part, err error) {
 	if grant == nil {
-		grant = &mergeGrant{bytes: e.mergeGrantBytes(ctx, src)}
+		plan := e.planMergePath(ctx, src, capBytes)
+		grant = &plan
 	}
 
+	if grant.vertical {
+		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, "vertical", "started")
+		out, abandoned, err = e.tryVertical(ctx, src, start, capBytes, grant)
+		if !errors.Is(err, errVerticalLimit) {
+			return out, abandoned, err
+		}
+		grant.vertical = false
+	}
+	e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, "horizontal", "started")
 	for {
 		out, err = e.compactStreamed(ctx, src, start, capBytes, grant, trial)
 		if err == nil {
@@ -490,6 +500,7 @@ func (e *Engine) discardOutputs(ctx context.Context, parts []*part) {
 	defer cancel()
 
 	for i, p := range parts {
+		p.closeReaders()
 		if err := deletePart(dctx, e.cfg.Backend, p.prefix); err != nil {
 			zctx.From(ctx).Warn("merge could not delete an output part it abandoned",
 				zap.String("signal", e.cfg.Signal), zap.String("part", p.prefix),
@@ -549,7 +560,7 @@ func (e *Engine) compactStreamed(
 			if err := trial.open(len(outputs.sealed)); err != nil {
 				return nil, err
 			}
-			return newRecordPartStreamWriter(ctx, e, src, coders)
+			return e.newHorizontalWriter(ctx, src, coders)
 		},
 		Finish: func(w *recordPartStreamWriter) error {
 			return outputs.finish(ctx, w)
@@ -626,6 +637,7 @@ func (e *Engine) compactStreamed(
 	}
 
 	// The writers are finished; the sources and the coders go before the outputs open.
+	closeMergeSources(sources)
 	clear(sources)
 
 	coders = nil

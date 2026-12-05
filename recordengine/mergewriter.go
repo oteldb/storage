@@ -170,6 +170,23 @@ func newRecordPartStreamWriter(
 	return w, nil
 }
 
+func (e *Engine) newHorizontalWriter(
+	ctx context.Context, src []*part, coders *mergeCoders,
+) (*recordPartStreamWriter, error) {
+	w, err := newRecordPartStreamWriter(ctx, e, src, coders)
+	if err != nil || !e.hybridMerge() {
+		return w, err
+	}
+	for k := range e.cfg.Schema.numBytes() {
+		col := colSchemaIdx + e.cfg.Schema.numInts() + k
+		if err := w.w.BoundByteGranules(col, verticalByteGranuleBytes); err != nil {
+			w.abort()
+			return nil, err
+		}
+	}
+	return w, nil
+}
+
 // appendRows starts a stream run; the remaining columns follow through appendInts and appendBytes.
 func (w *recordPartStreamWriter) appendRows(u chunk.U128, ts []int64) error {
 	if w.curRows == 0 || u != w.cur {

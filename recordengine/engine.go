@@ -112,6 +112,8 @@ type Config struct {
 	// It is called *after* selection, so a cycle with nothing to compact never consults it at all.
 	// nil admits every merge, which is the single-engine and test default.
 	MergeAdmission func(ctx context.Context, bytes int64, wait bool) (release func(), ok bool, err error)
+	// VerticalMerge lets eligible local compactions choose between horizontal and vertical streaming.
+	VerticalMerge bool
 	// FlushAdmission reserves the estimated resident flush working set. A non-nil callback enables
 	// one flush build alongside one merge build; nil retains serialized maintenance. An oversized
 	// flush must run alone, and the callback must release its reservation on every error.
@@ -168,9 +170,9 @@ type Engine struct {
 	// repairs is what repair keeps across passes: its single-flight gate, absence evidence and
 	// lifetime counts.
 	repairs repair.State
-	// mergeRunning is true while a [Engine.Merge] is executing (introspection liveness; see
+	// mergeRunning counts callers while a [Engine.Merge] is executing (introspection liveness; see
 	// [Engine.MergeRunning]). Set/cleared around the merge, not held during it.
-	mergeRunning atomic.Bool
+	mergeRunning atomic.Int32
 
 	// mergeDeferred records that the last merge selected a run and could not get the memory budget
 	// to compact it. The facade reads it to order such an engine first next cycle — task order is by

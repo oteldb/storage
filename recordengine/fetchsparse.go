@@ -207,8 +207,7 @@ func openProjectionDecoder(
 func openFetchDecoder(
 	ctx context.Context, part *part, memory *fetchMemory, desc block.ColumnDesc, window int64,
 ) (*block.Decoder, func(), error) {
-	// DecodeBytesBlock addresses fixed-row granules. Variable layouts and old columns use bulk decode.
-	if desc.MaxBlockRows > 0 {
+	if desc.MaxBlockRows > 0 && desc.Kind != block.KindBytes {
 		return nil, nil, nil
 	}
 	steady, open, ok := part.reader.ScanBound(ctx, desc.Name, window)

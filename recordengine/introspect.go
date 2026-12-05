@@ -189,7 +189,7 @@ func granuleCount(rowCount, granuleSize int) int {
 
 // MergeRunning reports whether a merge/compaction is currently executing on this engine (an
 // in-memory liveness flag for introspection).
-func (e *Engine) MergeRunning() bool { return e.mergeRunning.Load() }
+func (e *Engine) MergeRunning() bool { return e.mergeRunning.Load() > 0 }
 
 // MergeBacklog returns the parts a merge may still take — the flushed parts less the sealed ones,
 // which no merge reconsiders. It is [MergeShape.Backlog]; use [Engine.MergeShape] for the rest of

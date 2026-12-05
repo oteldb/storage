@@ -853,19 +853,17 @@ func (c *byteCursor) ensure(row int) error {
 		return errors.Wrapf(block.ErrCorrupt, "column %q: row %d past %d rows", c.name, row, c.hi)
 	}
 
-	lo, hi, err := granuleOf(c.dec, row)
+	blk, err := c.dec.BlockForRow(row)
 	if err != nil {
 		return errors.Wrapf(err, "column %q", c.name)
 	}
-
-	blk := row / c.dec.BlockRows()
-
 	g, err := c.dec.DecodeBytesBlock(blk)
 	if err != nil {
 		return errors.Wrapf(err, "column %q", c.name)
 	}
 
-	c.g, c.col, c.lo, c.hi = g, g.Column(), lo, hi
+	c.lo, c.hi = c.dec.BlockSpan(blk)
+	c.g, c.col = g, g.Column()
 
 	switch {
 	case c.col.IDWidth == 0:
