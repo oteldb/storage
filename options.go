@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"slices"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -272,9 +273,13 @@ type Options struct {
 	// MergeConcurrency caps background compaction without reducing flush or WAL sync fan-out.
 	// Zero uses MaintenanceConcurrency or its CPU-derived default.
 	MergeConcurrency int
-	// RecordVerticalMerge enables workspace-based compaction for eligible log parts.
+	// RecordVerticalMergeSignals selects workspace-based compaction for eligible log,
+	// trace, and exemplar parts. Nil uses the trace default and the legacy switches.
+	// An explicit empty slice disables it for all signals.
+	RecordVerticalMergeSignals []signal.Signal
+	// RecordVerticalMerge is the legacy log switch when RecordVerticalMergeSignals is nil.
 	RecordVerticalMerge bool
-	// DisableTraceVerticalMerge turns off workspace-based compaction for trace parts.
+	// DisableTraceVerticalMerge is the legacy trace opt-out when RecordVerticalMergeSignals is nil.
 	DisableTraceVerticalMerge bool
 
 	// QuerySplitInterval, when > 0, makes [Storage.Fetcher] split a query's time window
@@ -601,6 +606,13 @@ func (o *Options) validate() error {
 	if o.MergeConcurrency < 0 {
 		return errOptionInvalid("MergeConcurrency must not be negative")
 	}
+	for _, sig := range o.RecordVerticalMergeSignals {
+		switch sig {
+		case signal.Log, signal.Trace, signal.Exemplar:
+		default:
+			return errOptionInvalid("RecordVerticalMergeSignals supports log, trace, or exemplar, got " + sig.String())
+		}
+	}
 	if o.BuildMemoryBytes < 0 || o.MetricFlushMemoryBytes < 0 {
 		return errOptionInvalid("BuildMemoryBytes and MetricFlushMemoryBytes must not be negative")
 	}
@@ -705,6 +717,17 @@ func (o *Options) nodeLocalBackendUnshared() bool {
 
 // applyDefaults fills nil/zero fields with the documented defaults.
 func (o *Options) applyDefaults() {
+	if o.RecordVerticalMergeSignals == nil {
+		o.RecordVerticalMergeSignals = []signal.Signal{}
+		if o.RecordVerticalMerge {
+			o.RecordVerticalMergeSignals = append(o.RecordVerticalMergeSignals, signal.Log)
+		}
+		if !o.DisableTraceVerticalMerge {
+			o.RecordVerticalMergeSignals = append(o.RecordVerticalMergeSignals, signal.Trace)
+		}
+	} else {
+		o.RecordVerticalMergeSignals = slices.Clone(o.RecordVerticalMergeSignals)
+	}
 	if o.Backend == nil {
 		o.Backend = backend.Memory()
 	}

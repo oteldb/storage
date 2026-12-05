@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend/file"
+	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/signal/exemplar"
@@ -207,6 +209,50 @@ func TestFacadeExemplarsForTrace(t *testing.T) {
 			assert.NotEqual(t, "trace-zzzzzzzzzz9", id)
 		}
 	}
+}
+
+func TestFacadeHybridExemplarCompaction(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	be, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	s, err := Open(ctx, Options{
+		Backend: be, FlushInterval: -1, RecordVerticalMergeSignals: []signal.Signal{signal.Exemplar},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
+
+	for i := range 2 {
+		ts := int64(1000 + i*100)
+		_, err := s.WriteMetrics(ctx, exemplarBatch("api", "duration", ts, map[string][]exemplarSpec{
+			"/a": {{ts: ts + 1, value: float64(i + 1), traceID: "trace-A"}},
+			"/b": {{ts: ts + 2, value: 20, traceID: "trace-B"}},
+		}))
+		require.NoError(t, err)
+		require.NoError(t, s.Admin().Flush(ctx, "default", signal.Exemplar))
+	}
+
+	e, ok := s.lookupExemplarEngine("default")
+	require.True(t, ok)
+	require.Len(t, e.Parts(), 2)
+	require.NoError(t, s.Admin().CompactNow(ctx, "default", signal.Exemplar))
+	parts := e.Parts()
+	require.Len(t, parts, 1)
+	part, err := block.OpenPart(ctx, be, parts[0].ID)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, part.Close()) })
+	column, ok := part.ColumnDescByName(exemplar.ColTraceID)
+	require.True(t, ok)
+	require.Positive(t, column.MaxBlockRows, "the compacted exemplars use independent byte chunks")
+
+	got, err := s.ExemplarsForTrace(ctx, "default", []byte("trace-A"))
+	require.NoError(t, err)
+	values := make([]float64, 0, 2)
+	for _, b := range got {
+		values = append(values, exemplarValues(b)...)
+	}
+	require.ElementsMatch(t, []float64{1, 2}, values)
 }
 
 // A metrics batch with no exemplars must not create an exemplar engine at all — the common case

@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"slices"
 
 	"github.com/go-faster/errors"
 	"go.opentelemetry.io/otel/attribute"
@@ -120,14 +121,7 @@ func (s *Storage) recordEngineCached(
 }
 
 func (s *Storage) hybridRecordMerge(sig signal.Signal) bool {
-	switch sig {
-	case signal.Log:
-		return s.opts.RecordVerticalMerge
-	case signal.Trace:
-		return !s.opts.DisableTraceVerticalMerge
-	default:
-		return false
-	}
+	return slices.Contains(s.opts.RecordVerticalMergeSignals, sig)
 }
 
 // writeRecords is the shared body of the record-signal ingest methods ([Storage.WriteLogs],
