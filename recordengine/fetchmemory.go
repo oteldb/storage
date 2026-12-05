@@ -18,6 +18,8 @@ type fetchMemory struct {
 	shared *readbudget.Budget
 	held   int64
 	once   sync.Once
+
+	dropReadAhead func()
 }
 
 func newFetchMemory(ctx context.Context, shared *readbudget.Budget) *fetchMemory {
@@ -31,10 +33,26 @@ func newFetchMemory(ctx context.Context, shared *readbudget.Budget) *fetchMemory
 	return &fetchMemory{budget: budget, shared: shared}
 }
 
+func (m *fetchMemory) hasRoom(n int64) bool {
+	return (m.budget == nil || n <= m.budget.Remaining()) &&
+		(m.shared == nil || n <= m.shared.Remaining())
+}
+
 func (m *fetchMemory) reserve(n int64) error {
 	if m == nil || n <= 0 {
 		return nil
 	}
+	err := m.tryReserve(n)
+	if err != nil && m.dropReadAhead != nil {
+		drop := m.dropReadAhead
+		m.dropReadAhead = nil
+		drop()
+		return m.tryReserve(n)
+	}
+	return err
+}
+
+func (m *fetchMemory) tryReserve(n int64) error {
 	if err := m.budget.Reserve(n); err != nil {
 		return err
 	}
