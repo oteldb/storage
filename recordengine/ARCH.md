@@ -128,6 +128,13 @@ dictionaries. Sources with missing bounds are measured after opening and can top
 Background callers defer if the top-up fails. The pool limits reservations while runtime
 accounting checks the live working set.
 
+An aligned horizontal merge that keeps every source row reuses complete body and attribute Bloom
+sidecars when it can fit them in the bounded union. The output owns a bounded union of the original
+filters. A reader hashes the token once and keeps the part if any member may contain it. A v1 reader
+sees a saturated fallback Bloom and scans the part. Missing filters and unions that would exceed
+four members use the normal builder. If the first output seals early, its union remains a safe
+superset and later outputs build fresh filters. Attribute keys are still collected per output.
+
 The stream union is `mergestream.Keys` over each part's sorted ranges, a k-way heap rather than a
 set of every stream. Day writers share compressors, stream their frames to capable backends and
 open their finished output parts only after releasing source readers. Buffered backends also charge

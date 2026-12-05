@@ -117,6 +117,7 @@ func FuzzFilterRoundTrip(f *testing.F) {
 func FuzzDecodeNeverPanics(f *testing.F) {
 	f.Add([]byte{1, 2, 3})
 	f.Add(New(4, 0.01).Encode(nil))
+	f.Add(Union([]*Filter{New(4, 0.01), New(9, 0.02)}).Encode(nil))
 	f.Add(encodeWithProbes(0, 64))
 	f.Add(encodeWithProbes(1<<63, 64))
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -125,7 +126,7 @@ func FuzzDecodeNeverPanics(f *testing.F) {
 			return
 		}
 
-		if got.k < 1 || got.k > maxProbes {
+		if len(got.union) == 0 && (got.k < 1 || got.k > maxProbes) {
 			t.Fatalf("decoded k = %d, outside [1, %d]", got.k, maxProbes)
 		}
 

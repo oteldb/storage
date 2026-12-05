@@ -17,11 +17,12 @@ import (
 )
 
 // Filter is a bit-array bloom filter with k hash probes derived from one 128-bit hash by
-// double-hashing (Kirsch–Mitzenmacher). The zero value is not usable; build one with [New].
+// double-hashing (Kirsch–Mitzenmacher), or a read-only [Union].
 type Filter struct {
-	bits []uint64
-	m    uint64 // number of bits (= len(bits)*64), always a positive multiple of 64
-	k    int    // number of probes per item
+	bits  []uint64
+	m     uint64 // number of bits (= len(bits)*64), always a positive multiple of 64
+	k     int    // number of probes per item
+	union []*Filter
 }
 
 // encodeVersion is the on-disk format tag of an encoded filter.
@@ -62,10 +63,21 @@ func Bits(n int, p float64) uint64 {
 }
 
 // SizeBytes is what the filter's bits hold in RAM.
-func (f *Filter) SizeBytes() int64 { return int64(len(f.bits)) * 8 }
+func (f *Filter) SizeBytes() int64 {
+	n := int64(len(f.bits)) * 8
+	for _, member := range f.union {
+		n += member.SizeBytes()
+	}
+	return n
+}
 
 // EncodedBytes is the length [Filter.Encode] appends, which it allocates at once.
-func (f *Filter) EncodedBytes() int { return 1 + 2*binary.MaxVarintLen64 + 8*len(f.bits) + 4 }
+func (f *Filter) EncodedBytes() int {
+	if len(f.union) != 0 {
+		return f.unionEncodedBytes()
+	}
+	return 1 + 2*binary.MaxVarintLen64 + 8*len(f.bits) + 4
+}
 
 // Add records item in the filter.
 func (f *Filter) Add(item []byte) {
@@ -77,6 +89,9 @@ func (f *Filter) Add(item []byte) {
 // a caller that already hashed the item (e.g. a builder that hashes once and sizes the filter
 // afterwards, rather than hashing the column twice).
 func (f *Filter) AddHashes(h1, h2 uint64) {
+	if len(f.union) != 0 {
+		panic("bloom: add to read-only union")
+	}
 	for i := range f.k {
 		pos := (h1 + uint64(i)*h2) % f.m
 		f.bits[pos/64] |= 1 << (pos % 64)
@@ -92,14 +107,15 @@ func Hashes(item []byte) (h1, h2 uint64) { return hashes(item) }
 // positive), false if any is clear (definitely absent — no false negatives).
 func (f *Filter) Test(item []byte) bool {
 	h1, h2 := hashes(item)
-	for i := range f.k {
-		pos := (h1 + uint64(i)*h2) % f.m
-		if f.bits[pos/64]&(1<<(pos%64)) == 0 {
-			return false
+	if len(f.union) == 0 {
+		return f.testHashes(h1, h2)
+	}
+	for _, member := range f.union {
+		if member.testHashes(h1, h2) {
+			return true
 		}
 	}
-
-	return true
+	return false
 }
 
 func hashes(item []byte) (uint64, uint64) {
@@ -110,7 +126,11 @@ func hashes(item []byte) (uint64, uint64) {
 
 // Encode appends the filter's self-describing wire form to dst:
 // [version][uvarint k][uvarint m][bits little-endian]…[u32 CRC32C of the preceding bytes].
+// A union writes a saturated v1 filter followed by its checksummed members.
 func (f *Filter) Encode(dst []byte) []byte {
+	if len(f.union) != 0 {
+		return f.encodeUnion(slices.Grow(dst, f.unionEncodedBytes()))
+	}
 	start := len(dst)
 	dst = slices.Grow(dst, f.EncodedBytes())
 	dst = append(dst, encodeVersion)
@@ -126,9 +146,32 @@ func (f *Filter) Encode(dst []byte) []byte {
 	return binary.LittleEndian.AppendUint32(dst, crc)
 }
 
+func (f *Filter) testHashes(h1, h2 uint64) bool {
+	for i := range f.k {
+		pos := (h1 + uint64(i)*h2) % f.m
+		if f.bits[pos/64]&(1<<(pos%64)) == 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
 // Decode parses a filter encoded by [Filter.Encode], returning it and the number of bytes
 // consumed. It is fully bounds-checked and verifies the trailing CRC.
 func Decode(src []byte) (*Filter, int, error) {
+	f, n, err := decodeSingle(src)
+	if err != nil || !f.hasUnionTail(src[n:]) {
+		return f, n, err
+	}
+	union, tail, err := decodeUnion(src[n:])
+	if err != nil {
+		return nil, 0, err
+	}
+	return union, n + tail, nil
+}
+
+func decodeSingle(src []byte) (*Filter, int, error) {
 	if len(src) < 1 || src[0] != encodeVersion {
 		return nil, 0, errors.New("bloom: bad version")
 	}
@@ -149,11 +192,11 @@ func Decode(src []byte) (*Filter, int, error) {
 
 	off += n
 
-	words := int(m / 64)
-	if len(src)-off < words*8+4 {
+	if remain := len(src) - off; remain < 4 || m/64 > uint64((remain-4)/8) {
 		return nil, 0, errors.New("bloom: truncated")
 	}
 
+	words := int(m / 64)
 	bits := make([]uint64, words)
 	for i := range bits {
 		bits[i] = binary.LittleEndian.Uint64(src[off+i*8:])

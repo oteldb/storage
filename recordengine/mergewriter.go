@@ -11,6 +11,7 @@ import (
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/encoding/chunk"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/index/bloom"
 	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/watermark"
 	"github.com/oteldb/storage/signal"
@@ -61,7 +62,8 @@ type recordPartStreamWriter struct {
 	identityBytes int64
 	idScratch     []byte
 
-	sinks []*columnSink
+	sinks        []*columnSink
+	mergedBlooms []*bloom.Filter
 
 	// lengthCols maps byte columns to their optional part-only length column.
 	lengthCols []int
@@ -173,11 +175,15 @@ func newRecordPartStreamWriter(
 }
 
 func (e *Engine) newHorizontalWriter(
-	ctx context.Context, src []*part, coders *mergeCoders,
+	ctx context.Context, src []*part, coders *mergeCoders, reuse []*bloom.Filter,
 ) (*recordPartStreamWriter, error) {
 	w, err := newRecordPartStreamWriter(ctx, e, src, coders)
-	if err != nil || !e.hybridMerge() {
-		return w, err
+	if err != nil {
+		return nil, err
+	}
+	w.reuseBlooms(reuse)
+	if !e.hybridMerge() {
+		return w, nil
 	}
 	byteLimit := e.horizontalByteGranuleBytes()
 	for k := range e.cfg.Schema.numBytes() {
@@ -405,6 +411,11 @@ func (w *recordPartStreamWriter) finishBytes() int64 {
 	for _, s := range w.sinks {
 		n += s.finishBytes()
 	}
+	for _, f := range w.mergedBlooms {
+		if f != nil {
+			n += 3 * int64(f.EncodedBytes())
+		}
+	}
 
 	return n
 }
@@ -489,17 +500,8 @@ func (w *recordPartStreamWriter) finish(ctx context.Context, handoffLimit int64)
 		return sealedPart{}, err
 	}
 
-	for k, s := range w.sinks {
-		if s == nil || s.bloom == nil {
-			continue
-		}
-
-		name := schema.byteColumn(k).Name
-		filter := s.bloom.filter()
-		if err := backend.WriteDeferred(ctx, b, bloomKey(prefix, name), filter.Encode(nil)); err != nil {
-			return sealedPart{}, errors.Wrapf(err, "write bloom %q", name)
-		}
-		p.rememberBloom(name, filter)
+	if err := w.writeBlooms(ctx, p); err != nil {
+		return sealedPart{}, err
 	}
 
 	if err := backend.WriteDeferred(ctx, b, watermark.Key(prefix), watermark.Encode(nil, w.wmarks)); err != nil {
@@ -535,6 +537,29 @@ func (w *recordPartStreamWriter) finish(ctx context.Context, handoffLimit int64)
 		}
 	}
 	return sealed, nil
+}
+
+func (w *recordPartStreamWriter) writeBlooms(ctx context.Context, p *part) error {
+	for k, s := range w.sinks {
+		var filter *bloom.Filter
+		if len(w.mergedBlooms) != 0 {
+			filter = w.mergedBlooms[k]
+		}
+		if filter == nil {
+			if s == nil || s.bloom == nil {
+				continue
+			}
+			filter = s.bloom.filter()
+		}
+
+		name := w.e.cfg.Schema.byteColumn(k).Name
+		if err := backend.WriteDeferred(ctx, w.e.cfg.Backend, bloomKey(w.prefix, name), filter.Encode(nil)); err != nil {
+			return errors.Wrapf(err, "write bloom %q", name)
+		}
+		p.rememberBloom(name, filter)
+	}
+
+	return nil
 }
 
 // handoffFits screens the ranges and sidecars before allocating metadata for an output.
