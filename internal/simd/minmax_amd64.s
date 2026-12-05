@@ -215,3 +215,48 @@ loop2:
 done:
 	VZEROUPPER
 	RET
+
+// func indexProbesAVX2(body []byte, starts int, middle int, last int, a byte, b byte, c byte) int
+// Requires: AVX, AVX2
+TEXT ·indexProbesAVX2(SB), NOSPLIT, $0-64
+	MOVQ         body_base+0(FP), AX
+	MOVQ         middle+32(FP), CX
+	LEAQ         (AX)(CX*1), CX
+	MOVQ         last+40(FP), DX
+	LEAQ         (AX)(DX*1), DX
+	MOVQ         starts+24(FP), BX
+	ANDQ         $-32, BX
+	MOVBLZX      a+48(FP), SI
+	VMOVD        SI, X0
+	VPBROADCASTB X0, Y0
+	MOVBLZX      b+49(FP), SI
+	VMOVD        SI, X1
+	VPBROADCASTB X1, Y1
+	MOVBLZX      c+50(FP), SI
+	VMOVD        SI, X2
+	VPBROADCASTB X2, Y2
+	XORQ         SI, SI
+
+probe_loop:
+	VPCMPEQB  (AX)(SI*1), Y0, Y3
+	VPCMPEQB  (CX)(SI*1), Y1, Y4
+	VPCMPEQB  (DX)(SI*1), Y2, Y5
+	VPAND     Y3, Y4, Y3
+	VPAND     Y3, Y5, Y3
+	VPMOVMSKB Y3, DI
+	TESTL     DI, DI
+	JNZ       probe_found
+	ADDQ      $0x20, SI
+	CMPQ      SI, BX
+	JB        probe_loop
+	MOVQ      $-1, SI
+	JMP       probe_done
+
+probe_found:
+	BSFL DI, DI
+	ADDQ DI, SI
+
+probe_done:
+	VZEROUPPER
+	MOVQ SI, ret+56(FP)
+	RET

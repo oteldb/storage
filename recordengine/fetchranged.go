@@ -17,6 +17,7 @@ type rangedPartScan struct {
 	cells        []int64
 	payloadBytes int64
 	tsOpened     bool
+	payloadOpen  bool
 }
 
 func (p *fetchPlan) readRangedPart(
@@ -26,7 +27,7 @@ func (p *fetchPlan) readRangedPart(
 	if !ok {
 		return false, nil
 	}
-	payloadBytes, ok := p.rangedPayloadBytes(ctx, part)
+	payloadBytes, ok := rangedSelectionBytes(ctx, part, p.sel)
 	if !ok {
 		return false, nil
 	}
@@ -58,6 +59,22 @@ func (p *fetchPlan) readRangedStream(
 	ctx context.Context, scan *rangedPartScan, sr streamRange, reserve func(int64) error,
 ) error {
 	var acc *recordCols
+	return p.walkRangedWindows(ctx, scan, sr, func(lo, hi int) error {
+		if acc == nil {
+			var err error
+			acc, err = p.rangedAccumulator(ctx, scan, sr, p.sel, reserve)
+			if err != nil {
+				return err
+			}
+		}
+		return p.appendRangedRows(&scan.cursors, acc, scan.cells, lo, hi)
+	})
+}
+
+// walkRangedWindows clips each timestamp span before a caller opens any byte columns.
+func (p *fetchPlan) walkRangedWindows(
+	ctx context.Context, scan *rangedPartScan, sr streamRange, visit func(lo, hi int) error,
+) error {
 	for row := sr.start; row < sr.end; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -73,20 +90,12 @@ func (p *fetchPlan) readRangedStream(
 			return err
 		}
 		w := tsWindow(ts, rowRange{end: len(ts)}, p.start, p.end)
-		base := row
-		row += len(ts)
-		if w.start == w.end {
-			continue
-		}
-		if acc == nil {
-			acc, err = p.rangedAccumulator(ctx, scan, sr, reserve)
-			if err != nil {
+		if w.start != w.end {
+			if err := visit(row+w.start, row+w.end); err != nil {
 				return err
 			}
 		}
-		if err := p.appendRangedRows(&scan.cursors, acc, scan.cells, base+w.start, base+w.end); err != nil {
-			return err
-		}
+		row += len(ts)
 	}
 	return nil
 }
@@ -102,22 +111,23 @@ func (s *rangedPartScan) timestamps(ctx context.Context, lo, hi int) ([]int64, e
 }
 
 func (p *fetchPlan) rangedAccumulator(
-	ctx context.Context, scan *rangedPartScan, sr streamRange, reserve func(int64) error,
+	ctx context.Context, scan *rangedPartScan, sr streamRange, payload colSel, reserve func(int64) error,
 ) (*recordCols, error) {
-	if scan.cursors.ints == nil {
+	if !scan.payloadOpen {
 		if err := reserve(scan.payloadBytes); err != nil {
 			return nil, err
 		}
-		if err := p.openRangedPayload(ctx, scan.part, &scan.cursors); err != nil {
+		if err := openRangedColumns(ctx, scan.part, &scan.cursors, payload); err != nil {
 			return nil, err
 		}
+		scan.payloadOpen = true
 	}
 	return p.accumulator(sr.id)
 }
 
-func (p *fetchPlan) rangedPayloadBytes(ctx context.Context, part *part) (int64, bool) {
+func rangedSelectionBytes(ctx context.Context, part *part, sel colSel) (int64, bool) {
 	var size int64
-	for k, selected := range p.sel.ints {
+	for k, selected := range sel.ints {
 		if !selected {
 			continue
 		}
@@ -127,7 +137,7 @@ func (p *fetchPlan) rangedPayloadBytes(ctx context.Context, part *part) (int64, 
 		}
 		size = fetchAdd(size, n)
 	}
-	for k, selected := range p.sel.bytes {
+	for k, selected := range sel.bytes {
 		if !selected {
 			continue
 		}
@@ -142,7 +152,7 @@ func (p *fetchPlan) rangedPayloadBytes(ctx context.Context, part *part) (int64, 
 
 func rangedColumnBytes(ctx context.Context, r *block.PartReader, name string) (int64, bool) {
 	desc, ok := r.ColumnDescByName(name)
-	if !ok || desc.MaxBlockRows > 0 {
+	if !ok || (desc.Kind != block.KindBytes && desc.MaxBlockRows > 0) {
 		return 0, false
 	}
 	if desc.Const {
@@ -158,17 +168,19 @@ func rangedColumnBytes(ctx context.Context, r *block.PartReader, name string) (i
 	return fetchAdd(steady, opening), ok
 }
 
-func (p *fetchPlan) openRangedPayload(ctx context.Context, part *part, c *partCursor) error {
-	c.ints = make([]intCursor, len(p.sel.ints))
-	c.bytes = make([]byteCursor, len(p.sel.bytes))
-	for k, selected := range p.sel.ints {
+func openRangedColumns(ctx context.Context, part *part, c *partCursor, sel colSel) error {
+	if c.ints == nil {
+		c.ints = make([]intCursor, len(sel.ints))
+		c.bytes = make([]byteCursor, len(sel.bytes))
+	}
+	for k, selected := range sel.ints {
 		if selected {
 			if err := c.ints[k].open(ctx, part.reader, part.schema.intColumn(k).Name, 0); err != nil {
 				return err
 			}
 		}
 	}
-	for k, selected := range p.sel.bytes {
+	for k, selected := range sel.bytes {
 		if selected {
 			if err := c.bytes[k].open(ctx, part.reader, part.schema.byteColumn(k).Name, 0); err != nil {
 				return err
@@ -180,7 +192,7 @@ func (p *fetchPlan) openRangedPayload(ctx context.Context, part *part, c *partCu
 
 func (p *fetchPlan) appendRangedRows(c *partCursor, acc *recordCols, cells []int64, lo, end int) error {
 	for lo < end {
-		hi, err := p.loadPayloadSpan(c, lo, end)
+		hi, err := loadRangedSpan(c, p.sel, lo, end)
 		if err != nil {
 			return err
 		}
@@ -199,8 +211,8 @@ func (p *fetchPlan) appendRangedRows(c *partCursor, acc *recordCols, cells []int
 	return nil
 }
 
-func (p *fetchPlan) loadPayloadSpan(c *partCursor, lo, hi int) (int, error) {
-	for k, selected := range p.sel.ints {
+func loadRangedSpan(c *partCursor, sel colSel, lo, hi int) (int, error) {
+	for k, selected := range sel.ints {
 		if !selected {
 			continue
 		}
@@ -209,7 +221,7 @@ func (p *fetchPlan) loadPayloadSpan(c *partCursor, lo, hi int) (int, error) {
 		}
 		hi = min(hi, c.ints[k].hi)
 	}
-	for k, selected := range p.sel.bytes {
+	for k, selected := range sel.bytes {
 		if !selected {
 			continue
 		}

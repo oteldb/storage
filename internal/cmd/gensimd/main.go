@@ -20,8 +20,59 @@ func main() {
 	genMinMaxInt64()
 	genMinMaxFloat64()
 	genEqualFixed16()
+	genIndexProbes()
 
 	Generate()
+}
+
+// genIndexProbes finds the first candidate substring start matching three byte probes.
+// Each byte comparison uses a shifted view of the same body, so all lanes in a mask
+// line up with the candidate starts, even for matches spanning a vector boundary.
+func genIndexProbes() {
+	TEXT("indexProbesAVX2", NOSPLIT, "func(body []byte, starts, middle, last int, a, b, c byte) int")
+	Doc("indexProbesAVX2 returns the first matching lane in the complete 32-byte blocks, or -1.")
+	first := Load(Param("body").Base(), GP64())
+	middle := GP64()
+	LEAQ(Mem{Base: first, Index: Load(Param("middle"), GP64()), Scale: 1}, middle)
+	last := GP64()
+	LEAQ(Mem{Base: first, Index: Load(Param("last"), GP64()), Scale: 1}, last)
+	n := Load(Param("starts"), GP64())
+	ANDQ(I32(-32), n)
+	broadcast := func(name string) reg.VecVirtual {
+		v := XMM()
+		out := YMM()
+		VMOVD(Load(Param(name), GP32()), v)
+		VPBROADCASTB(v, out)
+		return out
+	}
+	a, b, c := broadcast("a"), broadcast("b"), broadcast("c")
+	i := GP64()
+	XORQ(i, i)
+
+	Label("probe_loop")
+	x, y, z := YMM(), YMM(), YMM()
+	VPCMPEQB(Mem{Base: first, Index: i, Scale: 1}, a, x)
+	VPCMPEQB(Mem{Base: middle, Index: i, Scale: 1}, b, y)
+	VPCMPEQB(Mem{Base: last, Index: i, Scale: 1}, c, z)
+	VPAND(x, y, x)
+	VPAND(x, z, x)
+	mask := GP32()
+	VPMOVMSKB(x, mask)
+	TESTL(mask, mask)
+	JNZ(LabelRef("probe_found"))
+	ADDQ(Imm(32), i)
+	CMPQ(i, n)
+	JB(LabelRef("probe_loop"))
+	MOVQ(I32(-1), i)
+	JMP(LabelRef("probe_done"))
+
+	Label("probe_found")
+	BSFL(mask, mask)
+	ADDQ(mask.As64(), i)
+	Label("probe_done")
+	VZEROUPPER()
+	Store(i, ReturnIndex(0))
+	RET()
 }
 
 // genMinMaxInt64 emits minMaxInt64AVX2(s []int64) (min, max int64): the min and max of s,

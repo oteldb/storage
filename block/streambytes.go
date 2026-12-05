@@ -21,6 +21,7 @@ type streamBytes struct {
 	stagedBytes int
 	raw         bool
 	obs         BytesObserver
+	granuleObs  func(int, [][]byte, []uint64)
 	finished    bool
 
 	rawBlob []byte
@@ -60,12 +61,13 @@ type dictGranule struct {
 	epoch uint32
 }
 
-func newStreamBytes(raw bool, obs BytesObserver, dictCap int64) *streamBytes {
+func newStreamBytes(raw bool, obs BytesObserver, dictCap int64, granuleRows int) *streamBytes {
 	bc := &streamBytes{raw: raw, obs: obs, rawOffs: []int32{0}}
 	if !raw {
 		bc.d = newSharedDictBuilder(dictCap, obs != nil)
-		bc.d.index = pool.NewByteIntMap()
-		bc.g.index = pool.NewByteIntMap()
+		// The writer charges retained map capacity to its workspace from the first append.
+		bc.d.index = pool.NewByteIntMapWithReuseLimit(granuleRows)
+		bc.g.index = pool.NewByteIntMapWithReuseLimit(granuleRows)
 		bc.g.gen = 1
 	}
 
@@ -162,6 +164,7 @@ func (bc *streamBytes) release() {
 	bc.d, bc.gOfD, bc.ids = nil, nil, nil
 	bc.darena.release()
 	bc.rawBlob, bc.rawOffs = nil, nil
+	bc.granuleObs = nil
 
 	for _, b := range bc.bindings {
 		b.entries, b.stamp, b.gid, b.did = nil, nil, nil, nil
@@ -369,6 +372,9 @@ func (c *streamColumn) sealDict() error {
 		return err
 	}
 
+	if bc.granuleObs != nil {
+		bc.granuleObs(rows, g.vals, g.counts)
+	}
 	c.trackBytesGranule(g.vals)
 	c.encoded += rows
 	bc.resetGranule()

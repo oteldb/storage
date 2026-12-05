@@ -43,11 +43,12 @@ func appendAttrToken(dst, key, value []byte) []byte {
 // flush build ([bloomBuilder]) and the merge's streamed one ([bloomAccum]), which must produce the
 // same filter.
 type tokenizer struct {
-	words bloom.Scanner     // token scanner, keeps its case-folding buffer
-	attrs signal.Attributes // reused attribute-decode buffer
-	text  []byte            // reused rendered attribute value
-	token []byte            // reused key-scoped token
-	keys  recordKeySet
+	words    bloom.Scanner     // token scanner, keeps its case-folding buffer
+	attrs    signal.Attributes // reused attribute-decode buffer
+	text     []byte            // reused rendered attribute value
+	token    []byte            // reused key-scoped token
+	keys     recordKeySet
+	keyBytes int64
 }
 
 // tokens calls fn once per bloom token of val under mode:
@@ -76,6 +77,7 @@ func (t *tokenizer) tokens(mode BloomMode, val []byte, fn func(token []byte)) {
 			if t.keys != nil {
 				if _, exists := t.keys[string(a[j].Key)]; !exists {
 					t.keys[string(a[j].Key)] = struct{}{}
+					t.keyBytes += int64(len(a[j].Key)) + keyEntryBytes
 				}
 			}
 			t.text = a[j].Value.AppendText(t.text[:0])
@@ -404,11 +406,12 @@ func buildColumnBloom(mode BloomMode, values *byteCol) []byte {
 func writeBlooms(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, cols *recordCols, bb *bloomBuilder,
 ) error {
-	return writePartBlooms(ctx, b, schema, prefix, cols, bb, nil)
+	return writePartBlooms(ctx, b, schema, prefix, cols, bb, nil, nil)
 }
 
 func writePartBlooms(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, cols *recordCols, bb *bloomBuilder, p *part,
+	granuleBlooms []*granuleBloomWriter,
 ) error {
 	attrs, hasAttrs := schema.attrsByteCol()
 	for k := range schema.byteCols {
@@ -417,14 +420,11 @@ func writePartBlooms(
 			continue
 		}
 
-		if hasAttrs && k == attrs {
-			bb.keys = make(recordKeySet)
+		var g *granuleBloomWriter
+		if k < len(granuleBlooms) {
+			g = granuleBlooms[k]
 		}
-		filter := bb.buildFilter(col.Bloom, &cols.bytes[k])
-		if bb.keys != nil {
-			cols.keyCache, cols.keyCacheValid = bb.keys.sorted(), true
-			bb.keys = nil
-		}
+		filter := flushColumnBloom(bb, cols, k, col.Bloom, hasAttrs && k == attrs, g)
 		if err := backend.WriteDeferred(ctx, b, bloomKey(prefix, col.Name), filter.Encode(nil)); err != nil {
 			return errors.Wrapf(err, "write bloom %q", col.Name)
 		}
@@ -432,6 +432,26 @@ func writePartBlooms(
 	}
 
 	return nil
+}
+
+func flushColumnBloom(bb *bloomBuilder, cols *recordCols, k int, mode BloomMode, attrs bool, g *granuleBloomWriter) *bloom.Filter {
+	values := &cols.bytes[k]
+	if g != nil && g.part.bloom != nil && g.partRows == values.rows() {
+		if attrs {
+			cols.keyCache, cols.keyCacheValid = g.part.keys.sorted(), true
+		}
+		return g.part.bloom.filter()
+	}
+	if attrs {
+		bb.keys = make(recordKeySet)
+		bb.keyBytes = 0
+	}
+	filter := bb.buildFilter(mode, values)
+	if attrs {
+		cols.keyCache, cols.keyCacheValid = bb.keys.sorted(), true
+		bb.keys = nil
+	}
+	return filter
 }
 
 // blooms returns the engine's reusable bloom builder, allocating it on the first part written. Every
@@ -528,11 +548,7 @@ func (p *part) conditionMayMatch(c *fetch.Condition) bool {
 
 	mode := p.schema.byteColumn(ref.idx).Bloom
 	if mode == BloomFullText {
-		for _, tok := range c.Tokens {
-			if !f.Test(tok) {
-				return false
-			}
-		}
+		return tokensMayMatch(f, c.Tokens)
 	}
 
 	// An equality hint may only be tested against a filter that holds whole values. A
@@ -551,6 +567,15 @@ func (p *part) conditionMayMatch(c *fetch.Condition) bool {
 	return anyTokenPresent(f, c.AnyEqual, nil)
 }
 
+func tokensMayMatch(f *bloom.Filter, tokens [][]byte) bool {
+	for _, tok := range tokens {
+		if !f.Test(tok) {
+			return false
+		}
+	}
+	return true
+}
+
 // attrConditionMayMatch is [part.conditionMayMatch] for a column the schema does not carry: a
 // per-record attribute, consulted against the Attrs-column bloom with key-scoped tokens.
 func (p *part) attrConditionMayMatch(c *fetch.Condition) bool {
@@ -563,7 +588,10 @@ func (p *part) attrConditionMayMatch(c *fetch.Condition) bool {
 	if f == nil {
 		return true
 	}
+	return attributeBloomMayMatch(f, c)
+}
 
+func attributeBloomMayMatch(f *bloom.Filter, c *fetch.Condition) bool {
 	if c.Equal != nil && !f.Test(attrToken([]byte(c.Equal.Name), []byte(c.Equal.Value))) {
 		return false
 	}

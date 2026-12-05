@@ -62,8 +62,9 @@ type recordPartStreamWriter struct {
 	identityBytes int64
 	idScratch     []byte
 
-	sinks        []*columnSink
-	mergedBlooms []*bloom.Filter
+	sinks         []*columnSink
+	mergedBlooms  []*bloom.Filter
+	granuleBlooms []*granuleBloomWriter
 
 	// lengthCols maps byte columns to their optional part-only length column.
 	lengthCols []int
@@ -116,14 +117,15 @@ func newRecordPartStreamWriter(
 	}
 
 	w := &recordPartStreamWriter{
-		e:        e,
-		src:      src,
-		prefix:   e.newPartPrefix(),
-		granule:  e.mergeGranule,
-		buffered: !backend.StreamsWrites(e.cfg.Backend),
-		sinks:    make([]*columnSink, schema.numBytes()),
-		binds:    make([]sourceBindings, len(src)*schema.numBytes()),
-		refCol:   -1,
+		e:             e,
+		src:           src,
+		prefix:        e.newPartPrefix(),
+		granule:       e.mergeGranule,
+		buffered:      !backend.StreamsWrites(e.cfg.Backend),
+		sinks:         make([]*columnSink, schema.numBytes()),
+		granuleBlooms: make([]*granuleBloomWriter, schema.numBytes()),
+		binds:         make([]sourceBindings, len(src)*schema.numBytes()),
+		refCol:        -1,
 	}
 
 	if e.cfg.SideStore != nil {
@@ -149,8 +151,15 @@ func newRecordPartStreamWriter(
 
 	for k := range schema.byteCols {
 		col := schema.byteColumn(k)
-		cols = append(cols, block.Column{Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true})
 		w.sinks[k] = newColumnSink(schema, k)
+		granule := newGranuleBloomWriter(col)
+		w.granuleBlooms[k] = granule
+		var observe func(int, [][]byte, []uint64)
+		if granule != nil {
+			granule.part = w.sinks[k]
+			observe = granule.observe
+		}
+		cols = append(cols, block.Column{Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true, GranuleObserver: observe})
 	}
 
 	if schema.numLengthColumns() > 0 {
@@ -272,7 +281,7 @@ func (w *recordPartStreamWriter) appendBytes(
 		}
 	}
 
-	if s := w.sinks[k]; s != nil {
+	if s := w.sinks[k]; s != nil && w.granuleBlooms[k] == nil {
 		sb := &w.binds[si*len(w.sinks)+k]
 		cache := &sb.framedSide
 		if stable {
@@ -388,6 +397,9 @@ func (w *recordPartStreamWriter) residentBytes() int64 {
 	for _, s := range w.sinks {
 		n += s.residentBytes()
 	}
+	for _, g := range w.granuleBlooms {
+		n += g.residentBytes()
+	}
 
 	return n + w.refBytes
 }
@@ -501,6 +513,9 @@ func (w *recordPartStreamWriter) finish(ctx context.Context, handoffLimit int64)
 	}
 
 	if err := w.writeBlooms(ctx, p); err != nil {
+		return sealedPart{}, err
+	}
+	if err := writeGranuleBlooms(ctx, b, prefix, schema, w.granuleBlooms); err != nil {
 		return sealedPart{}, err
 	}
 

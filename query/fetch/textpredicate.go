@@ -7,7 +7,9 @@ import (
 
 	"github.com/go-faster/errors"
 
+	"github.com/oteldb/storage/internal/simd"
 	"github.com/oteldb/storage/otlp/pdatavalue"
+	"github.com/oteldb/storage/query/xregexp"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -41,7 +43,7 @@ func (p TextPredicate) Compile() (func(signal.Value) bool, error) {
 		matchString = func(s string) bool { return s == p.Value }
 	case TextContains:
 		needle := []byte(p.Value)
-		matchBytes = func(b []byte) bool { return bytes.Contains(b, needle) }
+		matchBytes = func(b []byte) bool { return simd.Contains(b, needle) }
 		matchString = func(s string) bool { return strings.Contains(s, p.Value) }
 	case TextRegexp:
 		re, err := regexp.Compile(p.Value)
@@ -49,6 +51,9 @@ func (p TextPredicate) Compile() (func(signal.Value) bool, error) {
 			return nil, errors.Wrap(err, "text predicate regexp")
 		}
 		matchBytes, matchString = re.Match, re.MatchString
+		if prefix, _ := re.LiteralPrefix(); prefix == "" && !p.Attribute {
+			matchBytes = matchRegexpWithLiteral(re)
+		}
 	default:
 		return nil, errors.Errorf("unknown text comparison %d", p.Op)
 	}
@@ -65,4 +70,19 @@ func (p TextPredicate) Compile() (func(signal.Value) bool, error) {
 		}
 		return matchBytes(b) != p.Negate
 	}, nil
+}
+
+// Word boundaries can prevent regexp from using its own literal fast path.
+func matchRegexpWithLiteral(re *regexp.Regexp) func([]byte) bool {
+	var longest string
+	for literal := range xregexp.Literals(re.String()) {
+		if len(literal) > len(longest) {
+			longest = literal
+		}
+	}
+	if len(longest) < 3 {
+		return re.Match
+	}
+	needle := []byte(longest)
+	return func(b []byte) bool { return simd.Contains(b, needle) && re.Match(b) }
 }

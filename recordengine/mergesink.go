@@ -83,13 +83,13 @@ func newColumnSink(schema *Schema, k int) *columnSink {
 
 func (s *columnSink) add(v []byte) {
 	n := s.observe(v)
-	s.account(len(v), n)
+	s.account(len(v), n, 1)
 }
 
-func (s *columnSink) account(valueBytes int, tokens uint32) {
+func (s *columnSink) account(valueBytes int, tokens uint32, rows int) {
 	if b := s.bloom; b != nil {
-		b.bytes += int64(valueBytes)
-		b.occurrences += int(tokens)
+		b.bytes += int64(valueBytes) * int64(rows)
+		b.occurrences += int(tokens) * rows
 	}
 }
 
@@ -149,6 +149,10 @@ func (a *bloomAccum) addValue(v []byte) int32 {
 
 func (a *bloomAccum) token(t []byte) {
 	h1, h2 := bloom.Hashes(t)
+	a.tokenHashed(t, h1, h2)
+}
+
+func (a *bloomAccum) tokenHashed(t []byte, h1, h2 uint64) {
 	if a.pairs.add(h1, h2) {
 		a.distinct.Add(t)
 	}

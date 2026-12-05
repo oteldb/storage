@@ -397,6 +397,15 @@ func (p *fetchPlan) readPartsLazy(ctx context.Context) error {
 		// Granules the requested streams' rows occupy that the window can intersect; nil when
 		// nothing prunes, which keeps the whole-column decode on its simpler path.
 		p.matched = part.heldStreams(p.matched[:0], p.sortedIDs)
+		if len(p.bloomHints) != 0 || slices.ContainsFunc(p.conds, func(c fetch.Condition) bool {
+			return len(c.Tokens) != 0 || c.Equal != nil || len(c.AnyEqual) != 0
+		}) {
+			if handled, err := p.readRangedFilteredPart(ctx, part, func(int64) error { return nil }, true); err != nil {
+				return err
+			} else if handled {
+				continue
+			}
+		}
 		blocks := part.windowGranules(ctx, p.matched, p.start, p.end)
 		if blocks != nil && len(blocks) == 0 {
 			continue

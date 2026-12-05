@@ -13,6 +13,8 @@ import (
 // function to satisfy go vet's noCopy linter on sync.Pool.
 var byteIntMapPool *sync.Pool
 
+const initialByteIntMapSlots = 1 << 5
+
 func init() {
 	byteIntMapPool = &sync.Pool{New: func() any { return &ByteIntMap{} }}
 }
@@ -47,15 +49,22 @@ func NewByteIntMap() *ByteIntMap {
 	return m
 }
 
+// NewByteIntMapWithReuseLimit returns an empty map, reusing a pooled table only if its capacity
+// fits the expected number of entries. The map can still grow as items are inserted.
+func NewByteIntMapWithReuseLimit(entries int) *ByteIntMap {
+	m := byteIntMapPool.Get().(*ByteIntMap)
+	m.resetWithReuseLimit(entries)
+	return m
+}
+
 // Reset initializes a zero-value map or clears it for reuse without freeing its backing arrays.
 func (m *ByteIntMap) Reset() {
-	const initial = 1 << 5
 	if m.keys == nil {
-		m.keys = make([][]byte, initial)
-		m.values = make([]int, initial)
-		m.hashes = make([]uint64, initial)
-		m.mask = initial - 1
-		m.growAt = initial * 3 / 4
+		m.keys = make([][]byte, initialByteIntMapSlots)
+		m.values = make([]int, initialByteIntMapSlots)
+		m.hashes = make([]uint64, initialByteIntMapSlots)
+		m.mask = initialByteIntMapSlots - 1
+		m.growAt = initialByteIntMapSlots * 3 / 4
 	} else {
 		clear(m.hashes)
 		clear(m.keys)
@@ -237,6 +246,14 @@ func (m *ByteIntMap) ForEach(fn func(key []byte, value int)) {
 			fn(m.keys[i], m.values[i])
 		}
 	}
+}
+
+func (m *ByteIntMap) resetWithReuseLimit(entries int) {
+	// Tables grow by doubling. Drop the backing arrays when a half-size table would already fit.
+	if m.growAt/2 >= max(entries, initialByteIntMapSlots*3/4) {
+		*m = ByteIntMap{}
+	}
+	m.Reset()
 }
 
 func (m *ByteIntMap) grow() {

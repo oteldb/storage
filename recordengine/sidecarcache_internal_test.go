@@ -102,16 +102,16 @@ func TestWriterSidecarGenerationAndOutputIsolation(t *testing.T) {
 			}
 		}
 	}
+	require.NoError(t, w.w.SealColumn(colSchemaIdx+streamedSchema.numInts()+1))
 	require.Equal(t, buildColumnBloom(BloomAttrs, &expected), w.sinks[1].bloom.encode())
 	require.Equal(t, [][]byte{[]byte("first"), []byte("second")}, w.sinks[1].keys.sorted())
-	require.Positive(t, w.binds[1].stableSide.residentBytes())
-	require.Positive(t, w.binds[1].framedSide.residentBytes())
 	other, err := newRecordPartStreamWriter(ctx, e, []*part{{}}, nil)
 	require.NoError(t, err)
 	defer other.abort()
 	dc := chunk.DictColumn{Entries: [][]byte{b}, IDs: []byte{0}, IDWidth: 1}
 	g := block.OwnedGranule(&dc, block.NewDictGen())
 	require.NoError(t, other.appendBytes(0, 1, g, dc.Entries, true, 0, 1))
+	require.NoError(t, other.w.SealColumn(colSchemaIdx+streamedSchema.numInts()+1))
 	require.Equal(t, [][]byte{[]byte("second")}, other.sinks[1].keys.sorted(), "each output sees only its emitted values")
 }
 
