@@ -122,6 +122,13 @@ disk target into a decoded size. Legacy unsized sources are measured after openi
 grant; a background merge defers rather than waiting. An indivisible merge needing more than the
 whole pool runs alone and reports the excess; the pool is admission, not a hard allocation limit.
 
+An aligned horizontal merge that keeps every source row reuses complete body and attribute Bloom
+sidecars when it can fit them in the bounded union. The output owns a bounded union of the original
+filters. A reader hashes the token once and keeps the part if any member may contain it. A v1 reader
+sees a saturated fallback Bloom and scans the part. Missing filters and unions that would exceed
+four members use the normal builder. If the first output seals early, its union remains a safe
+superset and later outputs build fresh filters. Attribute keys are still collected per output.
+
 The stream union is `mergestream.Keys` over each part's sorted ranges, a k-way heap rather than a
 set of every stream. Day writers share compressors, stream their frames to capable backends and
 open their finished output parts only after releasing source readers. Buffered backends also charge

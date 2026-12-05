@@ -101,7 +101,11 @@ func TestVerticalMergeBodyBloomMatchesHorizontal(t *testing.T) {
 	require.Len(t, horizontal, 1)
 	t.Cleanup(horizontal[0].closeReaders)
 	require.NotNil(t, horizontal[0].blooms["body"])
-	require.Equal(t, out[0].blooms["body"].Encode(nil), horizontal[0].blooms["body"].Encode(nil))
+	require.Equal(t, out[0].reader.RowCount(), horizontal[0].reader.RowCount())
+	require.True(t, horizontal[0].blooms["body"].Test([]byte("common")))
+	for i := range 108_000 {
+		require.True(t, horizontal[0].blooms["body"].Test(fmt.Appendf(nil, "token%012d", i)), i)
+	}
 }
 
 func TestVerticalMergeAdmitsByProjectedPeak(t *testing.T) {

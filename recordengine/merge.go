@@ -555,12 +555,17 @@ func (e *Engine) compactStreamed(
 	span := trace.SpanFromContext(ctx)
 	e.traceMergeWriterBudget(span, src, grant.bytes, coders.workspace(), writerLimit, appendReserve)
 
+	reused := e.mergeBlooms(src, start, partBytes)
 	router := timebucket.Router[*recordPartStreamWriter]{
 		Open: func(int64) (*recordPartStreamWriter, error) {
 			if err := trial.open(len(outputs.sealed)); err != nil {
 				return nil, err
 			}
-			return e.newHorizontalWriter(ctx, src, coders)
+			w, err := e.newHorizontalWriter(ctx, src, coders, reused)
+			// If this writer splits, its union is still a safe superset. Later outputs
+			// rebuild their filters so the run cannot duplicate the union per output.
+			reused = nil
+			return w, err
 		},
 		Finish: func(w *recordPartStreamWriter) error {
 			return outputs.finish(ctx, w)
