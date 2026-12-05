@@ -157,11 +157,19 @@ func TestMergeGrantTopAndRegrant(t *testing.T) {
 	assert.Equal(t, int64(15), unbounded.bytes, "without admission the grant only records what the merge holds")
 }
 
+// Keep the output small enough that these tests exercise admission rather than writer sealing.
+func mergeAdmissionFixture(t *testing.T, be backend.Backend, parts int) *Engine {
+	t.Helper()
+	e := streamedEngineWithBackend(t, streamedShape{seed: 4, parts: parts, streams: 2, rows: 64, granule: 32}, be)
+	e.cfg.MergeMemoryBytes = 256 << 20
+	t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
+	return e
+}
+
 func TestBackgroundMergeRetriesSmallerRun(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	e := wideDictEngine(t, backend.Memory(), Config{MergeMemoryBytes: 256 << 20}, 4, 2, 8<<10, 1)
-	t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
+	e := mergeAdmissionFixture(t, backend.Memory(), 4)
 	rows, digest := recordDigest(t, e)
 	opts := MergeOptions{Background: true}
 	capBytes := e.mergeCapBytes(ctx)
@@ -188,8 +196,8 @@ func TestBackgroundMergeRetriesSmallerRun(t *testing.T) {
 
 	changed, err := e.MergeStep(ctx, opts)
 	require.NoError(t, err)
-	require.True(t, changed)
-	assert.Equal(t, []int64{fullBytes, smallBytes}, attempts)
+	require.Equal(t, []int64{fullBytes, smallBytes}, attempts)
+	require.Truef(t, changed, "admitted merge made no progress (deferred: %t, rejected: %d)", e.MergeDeferred(), e.MergeShape().NonReducingMerges)
 	assert.Equal(t, 3, e.PartCount(), "two of four inputs should have merged")
 	assert.False(t, e.MergeDeferred())
 	release, ok := pool.TryAcquire(smallBytes)
@@ -205,8 +213,7 @@ func TestBackgroundMergeReservesWriterBeforeBuilding(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	be := faultbackend.Wrap(backend.Memory())
-	e := wideDictEngine(t, be, Config{MergeMemoryBytes: 256 << 20}, 2, 2, 8<<10, 1)
-	t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
+	e := mergeAdmissionFixture(t, be, 2)
 	before := e.PartPrefixes()
 
 	minimum, known := e.mergeNeed(ctx, e.parts)
@@ -230,7 +237,7 @@ func TestBackgroundMergeReservesWriterBeforeBuilding(t *testing.T) {
 	held()
 	changed, err = e.MergeStep(ctx, MergeOptions{Background: true})
 	require.NoError(t, err)
-	assert.True(t, changed)
+	require.Truef(t, changed, "admitted merge made no progress (deferred: %t, rejected: %d)", e.MergeDeferred(), e.MergeShape().NonReducingMerges)
 	assert.Equal(t, 1, e.PartCount())
 	assert.False(t, e.MergeDeferred())
 }
