@@ -10,6 +10,42 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
+func TestCatchupSharesSpareSlots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		limit    int
+		deferred bool
+		want     [2]int
+	}{
+		{name: "spare slots", limit: 4, want: [2]int{3, 1}},
+		{name: "no spare slots", limit: 2, want: [2]int{1, 1}},
+		{name: "deferred task goes first", limit: 4, deferred: true, want: [2]int{1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var used [2]int
+			tasks := []mergeTask{
+				{
+					key:      mergeTaskKey{tenant: "logs", signal: signal.Log},
+					deferred: tc.deferred,
+					run:      func() mergeTurn { used[0] = 1; return mergeTurn{} },
+					runParallel: func(slots int) mergeTurn {
+						used[0] = slots
+						return mergeTurn{}
+					},
+				},
+				{
+					key: mergeTaskKey{tenant: "metrics", signal: signal.Metric},
+					run: func() mergeTurn { used[1] = 1; return mergeTurn{} },
+				},
+			}
+			runMergeTasks(tasks, tc.limit)
+			require.Equal(t, tc.want, used)
+		})
+	}
+}
+
 func TestCatchupRunsBetweenOverdueTicks(t *testing.T) {
 	t.Parallel()
 	stop := make(chan struct{})

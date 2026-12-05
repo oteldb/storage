@@ -760,12 +760,20 @@ func TestByteArena(t *testing.T) {
 	assert.Equal(t, []byte("abc"), small)
 	assert.Len(t, big, arenaChunkBytes+1)
 	assert.Equal(t, []byte("def"), after)
-	assert.Len(t, a.chunks, 3, "a value too long for the chunk in use gets its own, and the next opens a new one")
+	assert.Len(t, a.chunks, 1, "an oversized copy leaves room for the next small copy")
 	assert.Equal(t, 3, cap(small), "copies are capped so an append cannot run into the next one")
 
+	held := a.size()
 	a.reset()
-	assert.Len(t, a.chunks, 2)
-	assert.Positive(t, a.size())
+	retained := a.size()
+	assert.EqualValues(t, len(big), held-retained)
+	for range 32 {
+		a.copy([]byte("abc"))
+		a.copy(big)
+		a.copy([]byte("def"))
+		a.reset()
+		assert.Equal(t, retained, a.size(), "oversized copies must not strand ordinary chunks")
+	}
 
 	a.release()
 	assert.Zero(t, a.size())

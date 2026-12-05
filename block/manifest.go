@@ -52,7 +52,7 @@ func (k Kind) valid() bool { return k <= KindInt128 }
 const (
 	manifestMagic uint32 = 0x4F54504D // "OTPM" (OTel Part Manifest)
 	// manifestVersion is the newest version this reader accepts.
-	manifestVersion uint32 = manifestVersionPagedCoverage
+	manifestVersion uint32 = manifestVersionByteChunks
 	// manifestVersionMin is the oldest version this reader accepts.
 	manifestVersionMin uint32 = 1
 	// manifestVersionChecked is the first version whose column objects carry checksums.
@@ -64,6 +64,8 @@ const (
 	manifestVersionPrimarySeriesIndex uint32 = 4
 	// Version 5 binds paged coverage to the primary series index.
 	manifestVersionPagedCoverage uint32 = 5
+	// manifestVersionByteChunks supports byte columns with independently sized chunks.
+	manifestVersionByteChunks uint32 = 6
 
 	// maxPartRows is the defensive ceiling on a decoded row count; a count above it is a corrupt
 	// manifest. It is not 1<<31: merges write metric parts past that (3.3 B rows seen), which then
@@ -352,6 +354,11 @@ func (c *ColumnDesc) xflags() byte {
 // writerVersion is the version a part with these columns is written under: the extension version
 // only when some column needs it, so a part that does not stays readable by a version-2 reader.
 func writerVersion(cols []ColumnDesc) uint32 {
+	for i := range cols {
+		if cols[i].Kind == KindBytes && cols[i].MaxBlockRows > 0 {
+			return manifestVersionByteChunks
+		}
+	}
 	for i := range cols {
 		if cols[i].xflags() != 0 {
 			return manifestVersionExt
@@ -757,7 +764,7 @@ func decodeColumnDesc(r *bitstream.Reader, version uint32, rows uint64) (ColumnD
 	if err := decodeColumnExt(r, &c, x, version, rows); err != nil {
 		return c, err
 	}
-	if err := c.decodeChunkOptions(r, x); err != nil {
+	if err := c.decodeChunkOptions(r, x, version); err != nil {
 		return c, err
 	}
 

@@ -134,6 +134,38 @@ own rows. Dedup checks the original value after a hash match, so a collision can
 Timestamp bounds reuse the gathered columns' tracked extrema; split outputs inspect the endpoints
 of their sorted stream runs. The run-boundary scratch is included in flush admission.
 
+### Hybrid log and trace compaction
+
+Workspace-based compaction is enabled by default for trace parts on streaming,
+node-local backends. `DisableTraceVerticalMerge` opts out for traces.
+`RecordVerticalMerge` opts in for log parts. Horizontal jobs read all columns in one pass.
+Eligible single-day, forward-readable groups can merge one column group at a
+time when projected reads save enough workspace. The key pass produces a
+checksummed source-row plan in the private output prefix. Each payload pass replays
+it with projected cursors. The scratch object is removed before publication.
+Horizontal log merges stage up to 8 MiB of values per byte chunk. Trace merges
+and vertical log merges stage up to 2 MiB.
+A larger cell occupies its own chunk. Each column can therefore cut at different
+rows while still using the same output row order. These parts use manifest
+version 6 and independently seekable byte chunks. Bloom sidecars keep the existing
+format.
+
+Jobs reserve reader and writer workspace from the shared build and merge pools.
+Vertical jobs borrow additional capacity without waiting. An unavailable top-up
+defers background work. Unsupported groups and vertical jobs that exceed their
+disk or workspace limits use horizontal compaction.
+
+During background catch-up, log and trace engines can use spare maintenance slots to
+build several disjoint groups. Each job obtains its own grant. The engine
+publishes in selection order under its normal catalog and tenure checks.
+Retention rewrites and forced compaction keep a single job per turn.
+`storage.merge.record.path` counts mode choices, starts, deferrals, fallbacks
+and publications. `storage.merge.record.batch_size` tracks admitted jobs per turn.
+
+Record merges accumulate distinct token hashes during the streaming pass and
+write one Bloom sidecar per indexed output column. The merge workspace accounts
+for both the hash table and the filter.
+
 ### Inspection and logical sizes
 
 `MergeShape.CapBytes` reports the last measured disk cutoff, zero before the first merge, so polling

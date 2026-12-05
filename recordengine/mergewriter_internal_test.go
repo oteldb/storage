@@ -55,8 +55,14 @@ const streamedDay = int64(24 * 60 * 60 * 1e9)
 func streamedEngine(t *testing.T, s streamedShape) *Engine {
 	t.Helper()
 
+	return streamedEngineWithBackend(t, s, backend.Memory())
+}
+
+func streamedEngineWithBackend(t *testing.T, s streamedShape, be backend.Backend) *Engine {
+	t.Helper()
+
 	ctx := context.Background()
-	cfg := Config{Schema: streamedSchema, Backend: backend.Memory(), Prefix: "t/streamed"}
+	cfg := Config{Schema: streamedSchema, Backend: be, Prefix: "t/streamed"}
 
 	if s.zstd {
 		cfg.MergeCompression = compress.AlgorithmZSTD

@@ -645,6 +645,19 @@ func (r *ColumnReader) ID128(dst []chunk.U128) ([]chunk.U128, error) {
 	return out, err
 }
 
+// VisitID128Runs visits a stream ID column without materializing the ID of each row.
+func (r *ColumnReader) VisitID128Runs(visit func(chunk.U128, int)) error {
+	if r.desc.Kind != KindInt128 {
+		return errors.Errorf("block: column %q is %s, not int128", r.desc.Name, r.desc.Kind)
+	}
+	stream, err := r.stream()
+	if err != nil {
+		return err
+	}
+	_, err = chunk.VisitU128Runs(stream, r.rows, visit)
+	return err
+}
+
 // fillConst materializes a constant column: n copies of v into dst (reusing capacity).
 func fillConst[T any](dst []T, n int, v T) []T {
 	dst = dst[:0]
@@ -821,6 +834,33 @@ func (r *ColumnReader) DecodeBlocksBytesIntoColumn(blocks []int) (*chunk.DictCol
 		return nil, err
 	}
 
+	return decodeBlockedBytesScatter(dir, r.comp, r.rows, blocks, sd)
+}
+
+// DecodeByteRowGroups decodes the byte chunks intersecting the given sorted fixed-row
+// groups. The result preserves absolute row positions throughout the column.
+func (r *ColumnReader) DecodeByteRowGroups(groups []int, groupRows int) (*chunk.DictColumn, error) {
+	dir, sd, err := r.blockedBytes()
+	if err != nil {
+		return nil, err
+	}
+	if groupRows <= 0 {
+		return nil, errors.New("block: invalid group row size")
+	}
+	var blocks []int
+	next := 0
+	for _, group := range groups {
+		if group < 0 || r.rows == 0 || group > (r.rows-1)/groupRows {
+			return nil, errors.Errorf("block: row group %d outside column", group)
+		}
+		lo := group * groupRows
+		hi := lo + min(groupRows, r.rows-lo)
+		first, last := dir.blockAt(lo), dir.blockAt(hi-1)
+		for b := max(first, next); b <= last; b++ {
+			blocks = append(blocks, b)
+		}
+		next = max(next, last+1)
+	}
 	return decodeBlockedBytesScatter(dir, r.comp, r.rows, blocks, sd)
 }
 

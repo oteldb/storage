@@ -3,6 +3,8 @@ package chunk
 import (
 	"encoding/binary"
 	"slices"
+
+	"github.com/oteldb/storage/encoding/bitstream"
 )
 
 // U128 is an unsigned 128-bit value (a SeriesID at the storage boundary). Comparable, so
@@ -129,33 +131,54 @@ func DecodeU128(dst []U128, src []byte, rows int) ([]U128, int, error) {
 	if err != nil {
 		return dst, 0, err
 	}
-
 	dst = dst[:0]
 	if cap(dst) < rows {
 		dst = make([]U128, 0, rows)
 	}
+	err = visitU128Runs(r, rows, func(id U128, count int) {
+		for range count {
+			dst = append(dst, id)
+		}
+	})
+	if err != nil {
+		return dst, 0, err
+	}
+	return dst, consumed + r.ConsumedBytes(), nil
+}
 
-	for len(dst) < rows {
+// VisitU128Runs validates and visits the encoded runs without expanding them to rows.
+func VisitU128Runs(src []byte, rows int, visit func(U128, int)) (int, error) {
+	r, rows, consumed, err := readHeaderRows(src, rows)
+	if err != nil {
+		return 0, err
+	}
+	if err := visitU128Runs(r, rows, visit); err != nil {
+		return 0, err
+	}
+	return consumed + r.ConsumedBytes(), nil
+}
+
+func visitU128Runs(r *bitstream.Reader, rows int, visit func(U128, int)) error {
+	for rows > 0 {
 		raw, err := r.ReadBytesView(16)
 		if err != nil {
-			return dst, 0, err
+			return err
 		}
 
 		id := U128{Hi: binary.BigEndian.Uint64(raw[:8]), Lo: binary.BigEndian.Uint64(raw[8:])}
 
 		runLen, err := r.ReadUvarint()
 		if err != nil {
-			return dst, 0, err
+			return err
 		}
 
-		if runLen == 0 || runLen > uint64(rows-len(dst)) {
-			return dst, 0, errUnexpectedEOF
+		if runLen == 0 || runLen > uint64(rows) {
+			return errUnexpectedEOF
 		}
 
-		for range runLen {
-			dst = append(dst, id)
-		}
+		visit(id, int(runLen))
+		rows -= int(runLen)
 	}
 
-	return dst, consumed + r.ConsumedBytes(), nil
+	return nil
 }

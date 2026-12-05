@@ -102,6 +102,7 @@ func (s *Storage) recordEngineCached(
 		ScanCache:         s.recordDecodeCache,
 		FlushAdmission:    s.flushAdmission(),
 		MergeConcurrency:  s.mergeConcurrency,
+		VerticalMerge:     s.hybridRecordMerge(sig),
 		MergeAdmission:    s.admitMerge,
 		MinFreeBytes:      s.opts.MinFreeBytes,
 		MinFreeInodes:     s.opts.MinFreeInodes,
@@ -116,6 +117,17 @@ func (s *Storage) recordEngineCached(
 	m[tid] = e
 
 	return e, nil
+}
+
+func (s *Storage) hybridRecordMerge(sig signal.Signal) bool {
+	switch sig {
+	case signal.Log:
+		return s.opts.RecordVerticalMerge
+	case signal.Trace:
+		return !s.opts.DisableTraceVerticalMerge
+	default:
+		return false
+	}
 }
 
 // writeRecords is the shared body of the record-signal ingest methods ([Storage.WriteLogs],

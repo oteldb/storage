@@ -344,6 +344,10 @@ func (w *StreamWriter) StoredColumnBytes() int64 { return w.storedColumns }
 func (w *StreamWriter) StreamedColumnBytes() int64 {
 	var bytes int64
 	for _, c := range w.cols {
+		if c.sealed != nil {
+			bytes += c.sealed.Bytes
+			continue
+		}
 		if c.blk != nil {
 			bytes += c.blk.written
 		}
@@ -363,6 +367,10 @@ func (w *StreamWriter) EncodedBytes() int64 {
 	var total int64
 
 	for _, c := range w.cols {
+		if c.sealed != nil {
+			total += c.sealed.Bytes
+			continue
+		}
 		if c.blk == nil {
 			continue // an id column has no accumulator; its stream is built at the end
 		}
@@ -428,6 +436,61 @@ func (w *StreamWriter) FinishBytes() int64 {
 	return retained + transient + w.buildBytes() + w.encodedRunFinishBytes()
 }
 
+// SealColumn writes one completed column under its final ordinal and releases its
+// encoder state. The part's manifest is still written by [WriteStreamPart].
+// The caller owns the private prefix and must discard it if assembly fails.
+func (w *StreamWriter) SealColumn(i int) error {
+	if w.b == nil || i < 0 || i >= len(w.cols) || i == w.omitConstAt {
+		return errors.New("block: cannot seal this column independently")
+	}
+	c := w.cols[i]
+	if c.sealed != nil {
+		return errors.New("block: column already sealed")
+	}
+	if err := w.flushEncodedRun(); err != nil {
+		return err
+	}
+	sortKey := w.sortKeyIndex() == i
+	desc, obj, n, err := c.finish(w.ctx, w.granuleSize, w.sizing)
+	if err != nil {
+		return err
+	}
+	if obj != nil {
+		if err := backend.WriteDeferred(w.ctx, w.b, columnKey(w.prefix, i), obj); err != nil {
+			return err
+		}
+	}
+	desc.Bytes = n
+	var granules []Granule
+	if sortKey {
+		granules = c.granules
+	}
+	*c = streamColumn{
+		name: c.name, kind: c.kind, rows: c.rows, raw: c.raw,
+		granules: granules, sealed: &desc,
+	}
+	return nil
+}
+
+// BoundByteGranules limits the sum of value bytes staged in a granule. A value larger
+// than the limit gets its own granule. Call before appending to the column.
+func (w *StreamWriter) BoundByteGranules(i, bytes int) error {
+	c, err := w.column(i, KindBytes)
+	if err != nil {
+		return err
+	}
+	if w.primarySeriesIndex || w.sharedRows {
+		return errors.New("block: bounded byte granules are incompatible with metric row groups")
+	}
+	if c.rows != 0 || bytes <= 0 || !w.sizing || w.granuleSize > chunk.MaxFloatGroupRows {
+		return errors.New("block: byte granule limit requires an empty, sized column with bounded rows")
+	}
+	c.byteLimit = bytes
+	c.variable = true
+	c.setIndependentGroups(w)
+	return nil
+}
+
 // objectOpener returns the factory for column i's object writer, or nil when the writer buffers.
 // The id column gets none: its RLE stream is built from runs at the end and is already O(distinct
 // series), not O(rows).
@@ -466,6 +529,10 @@ func (w *StreamWriter) buildInto(scratch *StreamBuildScratch) (builtPart, error)
 	objects := scratch.growObjects(len(w.cols))
 
 	for i, c := range w.cols {
+		if c.sealed != nil {
+			descs[i] = *c.sealed
+			continue
+		}
 		desc, obj, n, err := c.finish(w.ctx, w.granuleSize, w.sizing)
 		if err != nil {
 			return builtPart{}, errors.Wrapf(err, "column %q", c.name)
@@ -525,6 +592,9 @@ func (w *StreamWriter) column(i int, want Kind) (*streamColumn, error) {
 	}
 
 	c := w.cols[i]
+	if c.sealed != nil {
+		return nil, errors.Errorf("block: column %q already sealed", c.name)
+	}
 	if c.kind != want {
 		return nil, errors.Errorf("block: column %q is %s, not %s", c.name, c.kind, want)
 	}
@@ -642,6 +712,7 @@ func writeStreamPart(
 // streamColumn accumulates one column: the granule currently being filled, the granules already
 // encoded, and the running descriptor stats.
 type streamColumn struct {
+	sealed      *ColumnDesc
 	name        string
 	kind        Kind
 	codec       chunk.Codec
@@ -649,6 +720,7 @@ type streamColumn struct {
 	blocked     bool
 	granuleSize int
 	variable    bool
+	byteLimit   int
 	sharedRows  bool
 	timeBounds  bool
 
@@ -971,6 +1043,9 @@ func (c *streamColumn) residentBytes() int64 {
 	)
 
 	total := int64(cap(c.stageI64))*8 + int64(cap(c.stageF64))*8
+	if c.sealed != nil {
+		total += int64(cap(c.sealed.ConstBytes))
+	}
 	total += int64(cap(c.runs)) * runBytes
 	total += int64(cap(c.granules)) * granuleBytes
 	total += c.blk.residentBytes() + c.alt.residentBytes() + c.bytes.residentBytes()

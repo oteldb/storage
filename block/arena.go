@@ -7,14 +7,23 @@ const arenaChunkBytes = 64 << 10
 // only its own chunk alive — while the arena grows. A single growing buffer would strand every
 // earlier copy's backing array, holding the arena twice over.
 type byteArena struct {
-	chunks [][]byte
-	cur    int
+	chunks     [][]byte
+	cur        int
+	largeBytes int64
 }
 
 func (a *byteArena) copy(v []byte) []byte {
 	n := len(v)
 	if n == 0 {
 		return nil
+	}
+	if n > arenaChunkBytes {
+		// The caller owns this copy. Keep its charge until reset without
+		// advancing past any ordinary chunks that still have room.
+		c := make([]byte, n)
+		copy(c, v)
+		a.largeBytes += int64(n)
+		return c
 	}
 
 	for ; a.cur < len(a.chunks); a.cur++ {
@@ -27,34 +36,23 @@ func (a *byteArena) copy(v []byte) []byte {
 		}
 	}
 
-	c := append(make([]byte, 0, max(arenaChunkBytes, n)), v...)
+	c := append(make([]byte, 0, arenaChunkBytes), v...)
 	a.chunks = append(a.chunks, c)
 	a.cur = len(a.chunks) - 1
 
 	return c[:n:n]
 }
 
-// reset empties the arena for reuse, dropping any chunk a long value made oversized.
+// reset empties the ordinary chunks for reuse and clears the oversized charge.
 func (a *byteArena) reset() {
-	kept := a.chunks[:0]
-
-	for _, c := range a.chunks {
-		if cap(c) == arenaChunkBytes {
-			kept = append(kept, c[:0])
-		}
+	for i, c := range a.chunks {
+		a.chunks[i] = c[:0]
 	}
-
-	clear(a.chunks[len(kept):])
-	a.chunks, a.cur = kept, 0
+	a.cur, a.largeBytes = 0, 0
 }
 
-func (a *byteArena) release() { a.chunks, a.cur = nil, 0 }
+func (a *byteArena) release() { *a = byteArena{} }
 
 func (a *byteArena) size() int64 {
-	var n int64
-	for _, c := range a.chunks {
-		n += int64(cap(c))
-	}
-
-	return n + int64(cap(a.chunks))*24
+	return int64(len(a.chunks))*arenaChunkBytes + int64(cap(a.chunks))*24 + a.largeBytes
 }

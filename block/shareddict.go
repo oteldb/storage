@@ -260,12 +260,12 @@ func decodeSharedIDs(
 	if !scatter {
 		out = 0
 		for _, g := range blocks {
-			lo := g * dir.blockRows
+			lo, hi := dir.span(g, rows)
 			if lo >= rows {
 				return nil, false, errors.Wrapf(ErrCorrupt, "block %d start %d past rows %d", g, lo, rows)
 			}
 
-			out += min(lo+dir.blockRows, rows) - lo
+			out += hi - lo
 		}
 	}
 
@@ -279,7 +279,7 @@ func decodeSharedIDs(
 			return nil, false, errors.Errorf("block: block %d out of range [0,%d)", g, dir.nBlocks())
 		}
 
-		lo := g * dir.blockRows
+		lo, hi := dir.span(g, rows)
 		if lo >= rows {
 			return nil, false, errors.Wrapf(ErrCorrupt, "block %d start %d past rows %d", g, lo, rows)
 		}
@@ -289,7 +289,7 @@ func decodeSharedIDs(
 			return nil, false, err
 		}
 
-		n := min(lo+dir.blockRows, rows) - lo
+		n := hi - lo
 
 		gids, width, self, err := sd.granule(stream, n)
 		if err != nil {

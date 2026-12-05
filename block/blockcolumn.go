@@ -1105,7 +1105,7 @@ func (w *bytesWalk) decode(g int) error {
 		return errors.Errorf("block: block %d out of range [0,%d)", g, w.dir.nBlocks())
 	}
 
-	lo := g * w.dir.blockRows
+	lo, hi := w.dir.span(g, w.rows)
 	if lo >= w.rows {
 		return errors.Wrapf(ErrCorrupt, "block %d start %d past rows %d", g, lo, w.rows)
 	}
@@ -1115,7 +1115,7 @@ func (w *bytesWalk) decode(g int) error {
 		return err
 	}
 
-	n := min(lo+w.dir.blockRows, w.rows) - lo
+	n := hi - lo
 
 	if w.sd.on {
 		ids, width, self, err := w.sd.granule(stream, n)

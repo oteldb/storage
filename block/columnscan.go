@@ -267,12 +267,8 @@ func (d *Decoder) DecodeBytesBlock(blk int) (DecodedGranule, error) {
 		return DecodedGranule{}, errors.Errorf("block: block %d out of range [0,%d)", blk, dir.nBlocks())
 	}
 
-	lo := blk * dir.blockRows
-	if lo >= d.rows {
-		return DecodedGranule{}, errors.Wrapf(ErrCorrupt, "block %d start %d past rows %d", blk, lo, d.rows)
-	}
-
-	n := min(lo+dir.blockRows, d.rows) - lo
+	lo, hi := dir.span(blk, d.rows)
+	n := hi - lo
 
 	d.granules.retire()
 

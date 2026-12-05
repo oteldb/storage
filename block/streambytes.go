@@ -18,9 +18,10 @@ var errWriterFinished = errors.New("block: stream writer column already finished
 // streamBytes is a [StreamWriter] bytes column's staging: one granule of raw values, or, for a
 // dictionary column, the output granule G and the column dictionary D it joins at each seal.
 type streamBytes struct {
-	raw      bool
-	obs      BytesObserver
-	finished bool
+	stagedBytes int
+	raw         bool
+	obs         BytesObserver
+	finished    bool
 
 	rawBlob []byte
 	rawOffs []int32
@@ -248,6 +249,9 @@ func (w *StreamWriter) bytesColumnAt(i int) (*streamColumn, error) {
 
 func (c *streamColumn) appendByteValue(v []byte, stable bool, granuleSize int) error {
 	bc := c.bytes
+	if err := c.boundByteGranule(len(v)); err != nil {
+		return err
+	}
 
 	if bc.raw {
 		if len(bc.rawBlob) > math.MaxInt32-len(v) {
@@ -271,6 +275,19 @@ func (c *streamColumn) appendByteValue(v []byte, stable bool, granuleSize int) e
 	gid, _ := bc.gidOfValue(v, stable)
 
 	return c.appendGid(gid, len(v), granuleSize)
+}
+
+func (c *streamColumn) boundByteGranule(size int) error {
+	if c.byteLimit == 0 {
+		return nil
+	}
+	if c.rows > c.encoded && size > c.byteLimit-c.bytes.stagedBytes {
+		if err := c.flushBytes(); err != nil {
+			return err
+		}
+	}
+	c.bytes.stagedBytes += size
+	return nil
 }
 
 func (c *streamColumn) appendGid(gid int32, size, granuleSize int) error {
@@ -318,6 +335,10 @@ func (c *streamColumn) sealRaw() error {
 
 	c.encoded += rows
 	bc.rawBlob, bc.rawOffs = bc.rawBlob[:0], bc.rawOffs[:1]
+	bc.stagedBytes = 0
+	if err := c.sealChunk(rows); err != nil {
+		return err
+	}
 
 	return c.maybeAttach()
 }
@@ -351,6 +372,10 @@ func (c *streamColumn) sealDict() error {
 	c.trackBytesGranule(g.vals)
 	c.encoded += rows
 	bc.resetGranule()
+	bc.stagedBytes = 0
+	if err := c.sealChunk(rows); err != nil {
+		return err
+	}
 
 	return c.maybeAttach()
 }
@@ -409,7 +434,7 @@ func (c *streamColumn) finishDict(
 		return ColumnDesc{}, nil, 0, err
 	}
 
-	if len(bc.d.entries) == 0 && !c.blk.streams() {
+	if !c.variable && len(bc.d.entries) == 0 && !c.blk.streams() {
 		stream, err := c.blk.unframeSelf(c.rows)
 		if err != nil {
 			return ColumnDesc{}, nil, 0, err
@@ -437,12 +462,15 @@ func (c *streamColumn) finishDict(
 
 	bc.release()
 
+	c.setChunkLayout(&desc, granuleSize)
+	c.blk.compactDir = sizing
 	obj, n, err := c.blk.finish(ctx, granuleSize, region)
 	if err != nil {
 		return ColumnDesc{}, nil, 0, err
 	}
 
 	dict.apply(&desc)
+	desc.CompactDir = c.blk.packedDir
 
 	if sizing {
 		desc.HasSizing, desc.Sizing = true, c.blk.sizing()

@@ -54,9 +54,10 @@ func nextMaintenanceEvent(stop, flush <-chan struct{}, tick <-chan time.Time, pe
 }
 
 type mergeTask struct {
-	run      func() mergeTurn
-	deferred bool
-	key      mergeTaskKey
+	run         func() mergeTurn
+	runParallel func(int) mergeTurn
+	deferred    bool
+	key         mergeTaskKey
 }
 
 type mergeTaskKey struct {
@@ -103,7 +104,22 @@ func runMergeTasks(tasks []mergeTask, limit int) []mergeTask {
 		}
 	}
 	results := make([]mergeTurn, n)
-	parallel.ForEach(n, n, func(i int) { results[i] = tasks[i].run() })
+	extra := -1
+	if n > 0 && limit > n && !tasks[0].deferred {
+		for i := range n {
+			if tasks[i].runParallel != nil {
+				extra = i
+				break
+			}
+		}
+	}
+	parallel.ForEach(n, n, func(i int) {
+		if i == extra {
+			results[i] = tasks[i].runParallel(1 + limit - n)
+		} else {
+			results[i] = tasks[i].run()
+		}
+	})
 
 	progress := false
 	for _, r := range results {
@@ -140,9 +156,13 @@ func (s *Storage) mergeCatchupTasks(ctx context.Context) []mergeTask {
 			if !s.claimsShard(tid) || s.recordShape(sig, tid, eng, s.sizeCutoffFor(ctx, tenantOfShard(tid))).Candidates == 0 {
 				continue
 			}
-			tasks = append(tasks, mergeTask{key: mergeTaskKey{tenant: tid, signal: sig}, deferred: eng.MergeDeferred(), run: func() mergeTurn {
-				return s.catchupRecords(ctx, tid, eng, sig, prefix)
-			}})
+			task := mergeTask{key: mergeTaskKey{tenant: tid, signal: sig}, deferred: eng.MergeDeferred(), run: func() mergeTurn {
+				return s.catchupRecords(ctx, tid, eng, sig, prefix, 1)
+			}}
+			if s.hybridRecordMerge(sig) {
+				task.runParallel = func(limit int) mergeTurn { return s.catchupRecords(ctx, tid, eng, sig, prefix, limit) }
+			}
+			tasks = append(tasks, task)
 		}
 	}
 	add(s.logEngineSnapshotByTenant(), signal.Log, logsPrefix)
@@ -203,21 +223,22 @@ func (s *Storage) catchupMetrics(ctx context.Context, tid signal.TenantID, eng *
 }
 
 func (s *Storage) catchupRecords(
-	ctx context.Context, tid signal.TenantID, eng *recordengine.Engine, sig signal.Signal, prefix string,
+	ctx context.Context, tid signal.TenantID, eng *recordengine.Engine, sig signal.Signal, prefix string, limit int,
 ) mergeTurn {
 	if !s.claimsShard(tid) {
 		return mergeTurn{}
 	}
 	opts := recordengine.MergeOptions{
-		RetainFrom: s.retainFrom(tid, sig, s.sizeCutoffFor(ctx, tenantOfShard(tid)).at(sig)),
-		Background: true,
+		RetainFrom:  s.retainFrom(tid, sig, s.sizeCutoffFor(ctx, tenantOfShard(tid)).at(sig)),
+		Background:  true,
+		Parallelism: limit,
 	}
 	before := eng.MergeShapeWith(opts)
 	if before.Candidates == 0 {
 		return mergeTurn{}
 	}
 	changed, err := eng.MergeStep(ctx, opts)
-	if err != nil {
+	if err != nil && !changed {
 		return mergeTurn{}
 	}
 	if eng.MergeDeferred() {
@@ -232,5 +253,5 @@ func (s *Storage) catchupRecords(
 		return mergeTurn{}
 	}
 	s.notifyPeers(ctx, tid, prefix)
-	return mergeTurn{more: eng.MergeShapeWith(opts).Candidates > 0, progress: true}
+	return mergeTurn{more: err == nil && eng.MergeShapeWith(opts).Candidates > 0, progress: true}
 }

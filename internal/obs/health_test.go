@@ -45,6 +45,29 @@ func TestNonReducingMerges(t *testing.T) {
 	assert.Equal(t, int64(1), counterSum(t, rm, "storage.merge.rewrite_backoff", map[string]string{"signal": "log"}))
 }
 
+func TestRecordMergePathMetrics(t *testing.T) {
+	t.Parallel()
+	o, collect := newMetered(t)
+	ctx := t.Context()
+	o.Merge.RecordPath(ctx, "log", "vertical", "selected")
+	o.Merge.RecordPath(ctx, "log", "vertical", "started")
+	o.Merge.RecordPath(ctx, "log", "vertical", "fallback")
+	o.Merge.RecordPath(ctx, "log", "horizontal", "started")
+	o.Merge.RecordPath(ctx, "log", "horizontal", "published")
+	rm := collect()
+	name := "storage.merge.record.path"
+	for mode, stages := range map[string][]string{
+		"vertical":   {"selected", "started", "fallback"},
+		"horizontal": {"started", "published"},
+	} {
+		for _, stage := range stages {
+			assert.EqualValues(t, 1, counterSum(t, rm, name, map[string]string{
+				"signal": "log", "mode": mode, "stage": stage,
+			}))
+		}
+	}
+}
+
 func TestNumericMergePlanningMetrics(t *testing.T) {
 	t.Parallel()
 	o, collect := newMetered(t)

@@ -54,7 +54,7 @@ func (b *Binding) BindStable(entries [][]byte, gen DictGen) error { return b.bin
 // later decode may have overwritten is refused.
 func (b *Binding) AppendDict(g DecodedGranule, lo, hi int, keep []bool) error {
 	c := b.c
-	if c.bytes.finished {
+	if c.sealed != nil || c.bytes.finished {
 		return errWriterFinished
 	}
 
@@ -119,7 +119,7 @@ func (b *Binding) AppendDict(g DecodedGranule, lo, hi int, keep []bool) error {
 }
 
 func (b *Binding) bind(entries [][]byte, gen DictGen, stable bool) error {
-	if b.c.bytes.finished {
+	if b.c.sealed != nil || b.c.bytes.finished {
 		return errWriterFinished
 	}
 
@@ -168,6 +168,9 @@ func (b *Binding) append(e int32, granuleSize int) error {
 
 	if bc.raw {
 		return c.appendByteValue(v, b.stable, granuleSize)
+	}
+	if err := c.boundByteGranule(len(v)); err != nil {
+		return err
 	}
 
 	g := &bc.g
