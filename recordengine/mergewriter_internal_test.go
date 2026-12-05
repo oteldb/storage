@@ -285,9 +285,21 @@ func checkPartMatchesBuffered(t *testing.T, e *Engine, p *part) {
 	}
 
 	sidecars := []string{identityKey(p.prefix), watermark.Key(p.prefix), recordKeysKey(p.prefix)}
+	var tokenizer tokenizer
 	for k := range e.cfg.Schema.byteCols {
-		if col := e.cfg.Schema.byteColumn(k); col.Bloom != BloomNone {
+		col := e.cfg.Schema.byteColumn(k)
+		switch col.Bloom {
+		case BloomEquality:
 			sidecars = append(sidecars, bloomKey(p.prefix, col.Name))
+		case BloomFullText, BloomAttrs:
+			f := p.blooms[col.Name]
+			require.NotNil(t, f, col.Name)
+			for row := range c.len() {
+				tokenizer.tokens(col.Bloom, c.bytes[k].at(row), func(token []byte) {
+					require.Truef(t, f.Test(token), "column %q lost token %q", col.Name, token)
+				})
+			}
+		case BloomNone:
 		}
 	}
 
