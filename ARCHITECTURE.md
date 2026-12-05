@@ -46,7 +46,7 @@ engines over the fetch seam (`query/fetch`).
 | [`otlp/ARCH.md`](otlp/ARCH.md) | transport-free OTLP protobuf decoding and its borrowed-buffer contract |
 | [`engine/ARCH.md`](engine/ARCH.md) | the metrics vertical: head, flush, merge/retention/downsample, fetch, caches |
 | [`recordengine/ARCH.md`](recordengine/ARCH.md) | the shared record engine for logs/traces/profiles/exemplars |
-| [`query/ARCH.md`](query/ARCH.md) | fetch contract, scale decorators, PromQL adapter, EXPLAIN ANALYZE |
+| [`query/ARCH.md`](query/ARCH.md) | fetch contract, regexp literal hints, scale decorators, PromQL adapter, EXPLAIN ANALYZE |
 | [`cluster/ARCH.md`](cluster/ARCH.md) | ring, membership, replication, rebalance, sharding, partsync, erasure coding |
 | [`internal/readerpool/ARCH.md`](internal/readerpool/ARCH.md) | bounded immutable-file retention, operation generations and publication invalidation |
 | [`internal/vfs/ARCH.md`](internal/vfs/ARCH.md) | the filesystem seam, `SyncDir`, and what each crash mode of the fake does and does not model |
@@ -364,6 +364,7 @@ wal/                  segmented CRC-framed WAL
 engine/               metrics vertical
 recordengine/         shared record engine (logs/traces/profiles/exemplars)
 query/{fetch,scale,profile,promql}           read seam · scale-out decorators · EXPLAIN ANALYZE · Prom adapter
+query/xregexp                               required regexp literals and boundary hints
 cluster/{,ring,etcd,etcd/etcdtest,replica,rebalance,partsync,ec,router}   L0 distribution · in-process etcd for tests
 internal/{obs,retry,simd,parallel,partid,diskguard,vfs,memlimit,memsize,engineguard,identitysnapshot,indexcommit,buildbudget,watermark,mergestream,repair,enginetest,reproduce,heaptest,cmd/gensimd}  injected observability · reliability · AVX2 kernels · fan-out · part ids · disk-pressure guard · heap accounting · per-series watermark sidecar codec · the merge seam both engines share (k-way key union, seal units, conformance suite) · the repair pass both engines share · the cross-engine conformance suite · gated defect reproducers · heap and allocation measurement for tests · filesystem seam + crash model (validated against ext4 on dm-flakey by `internal/vfs/crashmodel`, `-tags crashmodel`)
 reliability/          public RetryConfig presets

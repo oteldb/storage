@@ -2,6 +2,10 @@
 
 The library **stops at the fetch contract**. Query languages and planners are the embedder's.
 
+`query/xregexp` extracts required literal substrings and their word-boundary hints. Embedders can
+derive whole-word Bloom probes with `index/bloom.SafeTokens`. Exact byte predicates use the same
+extractor for a substring precheck before evaluating the regexp.
+
 ## `fetch` — the dual-shape contract
 
 `Request{Tenant, Signal, Start, End, Matchers, Conditions, AllConditions, BloomHints, Projection, SecondPass,
