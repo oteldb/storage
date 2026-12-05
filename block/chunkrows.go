@@ -130,15 +130,16 @@ func (a *blockAccum) appendChunkRows(rows int) {
 	a.chunkWireBytes += directoryVarintBytes(a.minKeys[i]-previous) + directoryVarintBytes(a.maxKeys[i]-a.minKeys[i])
 }
 
-func (c *ColumnDesc) decodeVariableRows(r *bitstream.Reader) error {
+func (c *ColumnDesc) decodeVariableRows(r *bitstream.Reader, version uint32) error {
 	n, err := r.ReadUvarint()
 	if err != nil || n == 0 || n > chunk.MaxFloatGroupRows {
 		return errors.Wrap(ErrCorrupt, "invalid variable row cap")
 	}
-	if !c.Blocked || !c.Framed || c.SharedDict || !c.HasSizing || c.Const {
+	byteChunks := c.Kind == KindBytes && version >= manifestVersionByteChunks
+	if !c.Blocked || !c.Framed || (!byteChunks && c.SharedDict) || !c.HasSizing || c.Const {
 		return errors.Wrap(ErrCorrupt, "invalid variable chunk flags")
 	}
-	if c.Kind != KindInt64 && c.Kind != KindFloat64 {
+	if c.Kind != KindInt64 && c.Kind != KindFloat64 && !byteChunks {
 		return errors.Wrap(ErrCorrupt, "invalid variable chunk kind")
 	}
 	c.MaxBlockRows = int(n)
@@ -201,9 +202,9 @@ func (d *Decoder) BlockTimeBounds(b int) (int64, int64, bool) {
 	return directory.minKeys[b], directory.maxKeys[b], true
 }
 
-func (c *ColumnDesc) decodeChunkOptions(r *bitstream.Reader, x byte) error {
+func (c *ColumnDesc) decodeChunkOptions(r *bitstream.Reader, x byte, version uint32) error {
 	if x&xVariable != 0 {
-		if err := c.decodeVariableRows(r); err != nil {
+		if err := c.decodeVariableRows(r, version); err != nil {
 			return err
 		}
 	}
@@ -220,7 +221,7 @@ func (c *ColumnDesc) decodeChunkOptions(r *bitstream.Reader, x byte) error {
 		c.TimeBounds = true
 	}
 	if x&xSharedRows != 0 {
-		if c.MaxBlockRows == 0 {
+		if c.MaxBlockRows == 0 || c.Kind == KindBytes {
 			return errors.Wrap(ErrCorrupt, "shared rows require variable chunks")
 		}
 		c.SharedRows = true
