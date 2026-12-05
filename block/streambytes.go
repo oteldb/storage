@@ -21,7 +21,7 @@ type streamBytes struct {
 	stagedBytes int
 	raw         bool
 	obs         BytesObserver
-	granuleObs  func(int, [][]byte)
+	granuleObs  func(int, [][]byte, []uint64)
 	finished    bool
 
 	rawBlob []byte
@@ -372,7 +372,7 @@ func (c *streamColumn) sealDict() error {
 	}
 
 	if bc.granuleObs != nil {
-		bc.granuleObs(rows, g.vals)
+		bc.granuleObs(rows, g.vals, g.counts)
 	}
 	c.trackBytesGranule(g.vals)
 	c.encoded += rows

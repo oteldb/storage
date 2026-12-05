@@ -151,14 +151,15 @@ func newRecordPartStreamWriter(
 
 	for k := range schema.byteCols {
 		col := schema.byteColumn(k)
+		w.sinks[k] = newColumnSink(schema, k)
 		granule := newGranuleBloomWriter(col)
 		w.granuleBlooms[k] = granule
-		var observe func(int, [][]byte)
+		var observe func(int, [][]byte, []uint64)
 		if granule != nil {
+			granule.part = w.sinks[k]
 			observe = granule.observe
 		}
 		cols = append(cols, block.Column{Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true, GranuleObserver: observe})
-		w.sinks[k] = newColumnSink(schema, k)
 	}
 
 	if schema.numLengthColumns() > 0 {
@@ -280,7 +281,7 @@ func (w *recordPartStreamWriter) appendBytes(
 		}
 	}
 
-	if s := w.sinks[k]; s != nil {
+	if s := w.sinks[k]; s != nil && w.granuleBlooms[k] == nil {
 		sb := &w.binds[si*len(w.sinks)+k]
 		cache := &sb.framedSide
 		if stable {

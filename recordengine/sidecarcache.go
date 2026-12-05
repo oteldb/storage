@@ -42,6 +42,6 @@ func (c *sidecarCache) add(s *columnSink, dc *chunk.DictColumn, lo, hi int) {
 			count = s.observe(v) + 1
 			c.tokens[id] = count
 		}
-		s.account(len(v), count-1)
+		s.account(len(v), count-1, 1)
 	}
 }

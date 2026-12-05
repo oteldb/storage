@@ -313,7 +313,7 @@ func encodeTrailerDictBytes(
 			joined = b.addValues(c, lo, hi, ids[lo:hi])
 		}
 		if c.GranuleObserver != nil {
-			c.GranuleObserver(hi-lo, b.gVals)
+			c.GranuleObserver(hi-lo, b.gVals, b.gCounts)
 		}
 
 		switch {

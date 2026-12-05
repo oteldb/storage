@@ -388,7 +388,7 @@ func writeRecordPart(
 	if err := writeGranuleBlooms(ctx, b, prefix, schema, granuleBlooms); err != nil {
 		return err
 	}
-	return writeFlushedRecordSidecars(ctx, b, schema, prefix, f, idents, bb, p)
+	return writeFlushedRecordSidecars(ctx, b, schema, prefix, f, idents, bb, p, granuleBlooms)
 }
 
 func addFlushedByteColumns(w *block.PartWriter, schema *Schema, values []byteCol, largeBodyBytes int) ([]*granuleBloomWriter, error) {
@@ -397,8 +397,10 @@ func addFlushedByteColumns(w *block.PartWriter, schema *Schema, values []byteCol
 		col, bc := schema.byteColumn(k), &values[k]
 		granule := newGranuleBloomWriter(col)
 		granuleBlooms[k] = granule
-		var observe func(int, [][]byte)
+		var observe func(int, [][]byte, []uint64)
 		if granule != nil {
+			granule.part = newColumnSink(schema, k)
+			granule.partLimit = flushBloomMaxKeys
 			observe = granule.observe
 		}
 		// Pass through the blob and offsets without materializing per-row views.
@@ -416,7 +418,7 @@ func addFlushedByteColumns(w *block.PartWriter, schema *Schema, values []byteCol
 
 func writeFlushedRecordSidecars(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, f *flushColumns,
-	idents identitySet, bb *bloomBuilder, p *part,
+	idents identitySet, bb *bloomBuilder, p *part, granuleBlooms []*granuleBloomWriter,
 ) error {
 	// Identity object: the identities of this part's streams, so the part carries what names its
 	// own rows (see partidentity.go). Written before the part is committed to the bucket index,
@@ -425,7 +427,7 @@ func writeFlushedRecordSidecars(
 		return err
 	}
 
-	if err := writePartBlooms(ctx, b, schema, prefix, f.cols, bb, p); err != nil {
+	if err := writePartBlooms(ctx, b, schema, prefix, f.cols, bb, p, granuleBlooms); err != nil {
 		return err
 	}
 

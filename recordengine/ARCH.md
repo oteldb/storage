@@ -783,9 +783,11 @@ for a stream, so it decodes the full timestamp column to keep that vector sorted
 The stream id column stays unframed: a fetch resolves streams through the row-range index and never
 decodes it.
 
-Dictionary-framed body and attribute columns report the distinct values in each granule to a
-bounded Bloom writer. It stores a checksummed, optional sidecar of filters and row counts for a
-column. Large vocabularies can omit a filter, and the sidecar size cap can omit the column's tail.
+Dictionary-framed body and attribute columns report each granule's distinct values and their row
+counts. One token walk feeds the granule Bloom and the part Bloom with the same probe hashes, while
+the counts preserve part filter sizing. A flush uses its whole-column builder if the bounded
+accumulator fills or the encoder does not report the full column. The checksummed granule sidecar
+can omit filters with large vocabularies or leave the column's tail unindexed at its size cap.
 Filtered reads intersect the rejected row ranges with their time and stream windows before decoding
 the condition or payload columns. Old parts and unreadable sidecars keep their original scan path.
 

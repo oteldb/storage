@@ -16,6 +16,50 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
+func TestSharedBloomHashesPreservePartFilter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		mode   BloomMode
+		values [][]byte
+	}{
+		{name: "body", mode: BloomFullText, values: [][]byte{[]byte("service one"), []byte("service two")}},
+		{name: "attrs", mode: BloomAttrs, values: [][]byte{
+			attrsCell(t, signal.KeyValue{Key: []byte("one"), Value: signal.IntValue(1)}),
+			attrsCell(t, signal.KeyValue{Key: []byte("two"), Value: signal.IntValue(2)}),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			col := Column{Name: tc.name, Kind: KindBytes, Codec: chunk.CodecDict, Bloom: tc.mode}
+			schema := NewSchema(col)
+			cols := newRecordCols(schema, 7, fullSel(schema))
+			for _, i := range []int{0, 0, 1, 0, 1, 1, 1} {
+				cols.bytes[0].appendCell(tc.values[i])
+			}
+			want := buildColumnBloom(tc.mode, &cols.bytes[0])
+			for _, limit := range []int{1, flushBloomMaxKeys} {
+				g := newGranuleBloomWriter(col)
+				g.part = newColumnSink(schema, 0)
+				g.partLimit = limit
+				g.observe(3, tc.values, []uint64{2, 1})
+				g.observe(4, tc.values, []uint64{1, 3})
+				if limit == 1 {
+					require.Nil(t, g.part.bloom, "a capped accumulator must use the whole-column fallback")
+				} else {
+					require.NotNil(t, g.part.bloom)
+				}
+				var bb bloomBuilder
+				got := flushColumnBloom(&bb, cols, 0, tc.mode, tc.mode == BloomAttrs, g)
+				require.Equal(t, want, got.Encode(nil))
+				if tc.mode == BloomAttrs {
+					require.Equal(t, [][]byte{[]byte("one"), []byte("two")}, cols.keyCache)
+				}
+			}
+		})
+	}
+}
+
 func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"flush", "horizontal", "vertical"} {
@@ -124,8 +168,8 @@ func FuzzGranuleBloomRejects(f *testing.F) {
 	ctx := context.Background()
 	be := backend.Memory()
 	w := newGranuleBloomWriter(Column{Codec: chunk.CodecDict, Bloom: BloomFullText})
-	w.observe(3, [][]byte{[]byte("usual text")})
-	w.observe(2, [][]byte{[]byte("needle")})
+	w.observe(3, [][]byte{[]byte("usual text")}, []uint64{3})
+	w.observe(2, [][]byte{[]byte("needle")}, []uint64{2})
 	if err := w.write(ctx, be, "test", "body"); err != nil {
 		f.Fatal(err)
 	}

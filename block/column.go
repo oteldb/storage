@@ -75,9 +75,9 @@ type Column struct {
 	// Observer, when set, is told the values the writer encodes. Valid only on a block-framed
 	// [KindBytes] [chunk.CodecDict] column.
 	Observer BytesObserver
-	// GranuleObserver sees the distinct values of each dictionary granule, in row order.
-	// The values alias writer scratch and are valid only during the callback.
-	GranuleObserver func(rows int, values [][]byte)
+	// GranuleObserver sees the distinct values and row counts for each dictionary granule.
+	// Both slices alias writer scratch and are valid only during the callback.
+	GranuleObserver func(rows int, values [][]byte, counts []uint64)
 }
 
 // checkObserver rejects an Observer on a column that has no dictionary granules to report.

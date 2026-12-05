@@ -20,6 +20,9 @@ const (
 	granuleBloomMaxKeys = 32 << 10
 	// Retained encoding, old capacity during growth, and token and filter scratch.
 	granuleBloomWorkspace = 6 << 20
+	// A flush may fall back to its original builder when the part accumulator fills.
+	flushBloomMaxKeys       = 64 << 10
+	flushBloomPairWorkspace = 3 << 20
 )
 
 var granuleBloomChecksum = crc32.MakeTable(crc32.Castagnoli)
@@ -31,12 +34,15 @@ func granuleBloomKey(prefix, column string) string {
 // granuleBloomWriter holds a bounded prefix of the column's granule filters. A large
 // vocabulary can leave a granule unindexed, and a large index can omit the column's tail.
 type granuleBloomWriter struct {
-	mode     BloomMode
-	tok      tokenizer
-	pairs    hashPairs
-	data     []byte
-	granules int
-	full     bool
+	mode      BloomMode
+	tok       tokenizer
+	pairs     hashPairs
+	data      []byte
+	granules  int
+	full      bool
+	part      *columnSink
+	partRows  int
+	partLimit int
 }
 
 func supportsGranuleBloom(col Column) bool {
@@ -50,24 +56,69 @@ func newGranuleBloomWriter(col Column) *granuleBloomWriter {
 	return nil
 }
 
-func (w *granuleBloomWriter) observe(rows int, values [][]byte) {
+func (w *granuleBloomWriter) observe(rows int, values [][]byte, counts []uint64) {
+	w.partRows += rows
 	if w.full {
+		if w.partLimit > 0 {
+			w.part.bloom = nil
+			return
+		}
+		if w.part != nil && (w.part.bloom != nil || w.part.keys != nil) {
+			for i, v := range values {
+				n := w.part.observe(v)
+				w.part.account(len(v), n, int(counts[i]))
+			}
+		}
 		return
 	}
 	clear(w.pairs.slots)
 	w.pairs.n, w.pairs.zero = 0, false
-	for _, v := range values {
-		w.tok.tokens(w.mode, v, func(token []byte) {
-			if w.pairs.n < granuleBloomMaxKeys {
-				h1, h2 := bloom.Hashes(token)
-				w.pairs.add(h1, h2)
-			}
-		})
-		if w.pairs.n >= granuleBloomMaxKeys {
+	if w.part != nil {
+		w.tok.keys = w.part.keys
+		w.tok.keyBytes = 0
+	}
+	for i, v := range values {
+		if w.pairs.n >= granuleBloomMaxKeys && w.part == nil {
 			break
 		}
+		n := w.observeValue(v)
+		if w.part != nil {
+			w.part.account(len(v), n, int(counts[i]))
+		}
 	}
+	if w.part != nil {
+		w.part.keyBytes += w.tok.keyBytes
+	}
+	w.encodeGranule(rows)
+}
 
+func (w *granuleBloomWriter) observeValue(value []byte) uint32 {
+	var part *bloomAccum
+	if w.part != nil {
+		part = w.part.bloom
+	}
+	var n uint32
+	w.tok.tokens(w.mode, value, func(token []byte) {
+		n++
+		if part != nil && w.partLimit > 0 && part.pairs.n >= w.partLimit {
+			w.part.bloom, part = nil, nil
+		}
+		addGranule := w.pairs.n < granuleBloomMaxKeys
+		if part == nil && !addGranule {
+			return
+		}
+		h1, h2 := bloom.Hashes(token)
+		if addGranule {
+			w.pairs.add(h1, h2)
+		}
+		if part != nil {
+			part.tokenHashed(token, h1, h2)
+		}
+	})
+	return n
+}
+
+func (w *granuleBloomWriter) encodeGranule(rows int) {
 	var f *bloom.Filter
 	filterBytes := 0
 	if w.pairs.n < granuleBloomMaxKeys {
