@@ -94,12 +94,13 @@ func (e *Engine) topMergeWriter(ctx context.Context, grant *mergeGrant, limit in
 // mergeGrant is the memory a merge holds admission for: sources, encoder and writers together.
 // bytes 0 bounds nothing.
 type mergeGrant struct {
-	bytes    int64
-	release  func()
-	wait     bool
-	vertical bool
-	tight    bool
-	admit    func(ctx context.Context, bytes int64, wait bool) (func(), bool, error)
+	bytes        int64
+	writerGrowth int64
+	release      func()
+	wait         bool
+	vertical     bool
+	tight        bool
+	admit        func(ctx context.Context, bytes int64, wait bool) (func(), bool, error)
 }
 
 // done hands the grant back.

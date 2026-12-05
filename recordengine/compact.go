@@ -87,7 +87,7 @@ func pickMergeRunExpected(src []*part, capBytes int64, idle int, expected func([
 		return nil
 	}
 
-	best, fallback, _ := scanRuns(bySize, capBytes, expected)
+	best, fallback, _ := scanRuns(bySize, capBytes, maxTierParts, expected)
 	if best.run == nil && idle >= mergeIdleRounds {
 		best = fallback
 	}
@@ -120,10 +120,10 @@ func eligibleBySize(src []*part, capBytes int64) ([]*part, map[*part]int) {
 }
 
 // scanRuns returns the best qualifying and unguarded runs, plus the largest balance multiplier.
-func scanRuns(bySize []*part, capBytes int64, expected func([]*part) int) (
+func scanRuns(bySize []*part, capBytes int64, maxRun int, expected func([]*part) int) (
 	best, fallback mergeCandidate, bestMultiplier float64,
 ) {
-	for n := minTierParts; n <= min(maxTierParts, len(bySize)); n++ {
+	for n := minTierParts; n <= min(maxRun, len(bySize)); n++ {
 		for i := 0; i+n <= len(bySize); i++ {
 			run := bySize[i : i+n]
 			var total int64

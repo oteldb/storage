@@ -9,10 +9,10 @@ import (
 )
 
 func (e *Engine) selectMergeParts(src []*part, opts MergeOptions, capBytes int64) []*part {
-	return e.selectMergePartsProfile(src, e.retentionOptions(opts), capBytes, e.mergeProfile())
+	return e.selectMergePartsProfile(src, e.retentionOptions(opts), capBytes, e.mergeProfile(), maxTierParts)
 }
 
-func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capBytes int64, profile mergeProfile) []*part {
+func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capBytes int64, profile mergeProfile, maxRun int) []*part {
 	idle := int(e.idleMerges.Load())
 	if opts.Force {
 		idle = mergeIdleRounds
@@ -37,8 +37,10 @@ func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capByte
 			return e.mergeFeedback.plan(run, profile, capBytes, opts.Background && !opts.Force)
 		}
 	}
-	if selected := selectLadderGroupExpected(src, capBytes, idle, expected); len(selected) > 0 {
-		return selected
+	if maxRun >= minTierParts {
+		if selected := selectLadderGroupMax(src, capBytes, idle, maxRun, expected); len(selected) > 0 {
+			return selected
+		}
 	}
 	if selected := selectStraddlers(src, capBytes); len(selected) > 0 {
 		return selected

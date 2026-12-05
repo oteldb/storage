@@ -11,6 +11,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/block"
+	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/diskguard"
 	"github.com/oteldb/storage/internal/memlimit"
 	"github.com/oteldb/storage/internal/mergestream"
@@ -45,6 +47,10 @@ func (e *Engine) canMergeVertically(src []*part, capBytes int64, grant *mergeGra
 }
 
 func (e *Engine) verticalGrantBytes(ctx context.Context, src []*part, capBytes int64) int64 {
+	return e.verticalGrantWithGrowth(ctx, src, capBytes, 0)
+}
+
+func (e *Engine) verticalGrantWithGrowth(ctx context.Context, src []*part, capBytes, bloomColumn int64) int64 {
 	if !e.canMergeVertically(src, capBytes, &mergeGrant{bytes: 1}) {
 		return 0
 	}
@@ -77,7 +83,12 @@ func (e *Engine) verticalGrantBytes(ctx context.Context, src []*part, capBytes i
 	// The projected reader bounds are format-derived. This initial output allowance
 	// covers the finish floor and normal writer growth; unusual columns can borrow
 	// unused pool capacity before moving on to the next stage.
-	ask := max(64<<20, largest+coders.workspace()+e.writerFinishFloor(src)+max(16<<20, partsBytes(src)))
+	output := max(16<<20, partsBytes(src))
+	if bloomColumn > 0 {
+		staging := int64(block.DefaultSharedDictBytes + 4*verticalByteGranuleBytes + 2*mergeTapeBuffer)
+		output = max(output, buildbudget.Add(bloomColumn, staging))
+	}
+	ask := max(64<<20, buildbudget.Add(largest+coders.workspace()+e.writerFinishFloor(src), output))
 	if ask > total {
 		return 0
 	}
@@ -106,10 +117,18 @@ func (e *Engine) tryVertical(
 	e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, "vertical", "fallback")
 	// Horizontal compaction retains all columns at once. Release the smaller
 	// claim before attempting to reserve its workspace.
-	horizontal := e.mergeGrantBytes(ctx, src)
-	if horizontal > grant.bytes && grant.admit != nil {
+	var plan mergeGrant
+	if grant.writerGrowth > 0 {
+		plan = e.planHorizontalWithGrowth(ctx, src, grant.writerGrowth)
+		if plan.bytes > memlimit.MergeBudget(e.cfg.MergeMemoryBytes) {
+			return nil, abandoned, errMergeDeclined
+		}
+	} else {
+		plan.bytes = e.mergeGrantBytes(ctx, src)
+	}
+	if plan.bytes > grant.bytes && grant.admit != nil {
 		grant.done()
-		next, ok, err := e.admitMerge(ctx, horizontal, !grant.wait)
+		next, ok, err := e.admitMerge(ctx, plan.bytes, !grant.wait)
 		if err != nil {
 			return nil, abandoned, err
 		}
@@ -118,8 +137,9 @@ func (e *Engine) tryVertical(
 		}
 		*grant = *next
 	} else {
-		grant.bytes = max(grant.bytes, horizontal)
+		grant.bytes = max(grant.bytes, plan.bytes)
 	}
+	grant.tight, grant.writerGrowth = plan.tight, plan.writerGrowth
 	return nil, abandoned, errVerticalLimit
 }
 

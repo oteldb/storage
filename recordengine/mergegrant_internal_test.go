@@ -8,7 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/backend/faultbackend"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/internal/memlimit"
 )
 
 // TestAdmissionReservesWhatTheSourcesNeed: a merge whose sources, encoder and writers' floor need more
@@ -76,6 +78,9 @@ func TestOpenGrantedCoversAShortGrant(t *testing.T) {
 			}
 
 			g := &mergeGrant{bytes: 1, release: func() {}, wait: tc.wait, admit: admit}
+			if !tc.wait {
+				g.writerGrowth = 8 << 20
+			}
 
 			sources, limit, _, err := e.openGranted(ctx, e.parts, g, coders, 0, 0)
 			if tc.declined {
@@ -86,9 +91,10 @@ func TestOpenGrantedCoversAShortGrant(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Len(t, sources, len(e.parts))
+			defer closeMergeSources(sources)
 
 			_, reserve, need := mergeWriterBudget(e.cfg.Schema, g.bytes, sources, coders, 0, 0)
-			assert.GreaterOrEqual(t, g.bytes, need, "the grant must cover what the opened sources need")
+			assert.GreaterOrEqual(t, g.bytes, need+g.writerGrowth, "the grant must cover opened sources and writer growth")
 			assert.GreaterOrEqual(t, limit, 2*reserve)
 			assert.Equal(t, tc.wantWaitLast, waits[len(waits)-1])
 		})
@@ -149,4 +155,82 @@ func TestMergeGrantTopAndRegrant(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, int64(15), unbounded.bytes, "without admission the grant only records what the merge holds")
+}
+
+func TestBackgroundMergeRetriesSmallerRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	e := wideDictEngine(t, backend.Memory(), Config{MergeMemoryBytes: 256 << 20}, 4, 2, 8<<10, 1)
+	t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
+	rows, digest := recordDigest(t, e)
+	opts := MergeOptions{Background: true}
+	capBytes := e.mergeCapBytes(ctx)
+	profile := e.mergeProfile()
+	full := e.selectMergePartsProfile(e.parts, opts, capBytes, profile, maxTierParts)
+	small := e.selectMergePartsProfile(e.parts, opts, capBytes, profile, 2)
+	require.Len(t, full, 4)
+	require.Len(t, small, 2)
+	fullBytes := e.planMergePath(ctx, full, capBytes, true).bytes
+	smallBytes := e.planMergePath(ctx, small, capBytes, true).bytes
+	require.Less(t, smallBytes, fullBytes)
+
+	pool := memlimit.NewPool(e.cfg.MergeMemoryBytes)
+	held, ok := pool.TryAcquire(pool.Total() - smallBytes)
+	require.True(t, ok)
+	defer held()
+	var attempts []int64
+	e.cfg.MergeAdmission = func(_ context.Context, bytes int64, wait bool) (func(), bool, error) {
+		require.False(t, wait)
+		attempts = append(attempts, bytes)
+		release, ok := pool.TryAcquire(bytes)
+		return release, ok, nil
+	}
+
+	changed, err := e.MergeStep(ctx, opts)
+	require.NoError(t, err)
+	require.True(t, changed)
+	assert.Equal(t, []int64{fullBytes, smallBytes}, attempts)
+	assert.Equal(t, 3, e.PartCount(), "two of four inputs should have merged")
+	assert.False(t, e.MergeDeferred())
+	release, ok := pool.TryAcquire(smallBytes)
+	require.True(t, ok, "the job must release its reservation")
+	release()
+	assert.Empty(t, unindexedParts(t, e))
+	gotRows, gotDigest := recordDigest(t, e)
+	assert.Equal(t, rows, gotRows)
+	assert.Equal(t, digest, gotDigest)
+}
+
+func TestBackgroundMergeReservesWriterBeforeBuilding(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	be := faultbackend.Wrap(backend.Memory())
+	e := wideDictEngine(t, be, Config{MergeMemoryBytes: 256 << 20}, 2, 2, 8<<10, 1)
+	t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
+	before := e.PartPrefixes()
+
+	minimum, known := e.mergeNeed(ctx, e.parts)
+	require.True(t, known)
+	require.Greater(t, e.planMergePath(ctx, e.parts, 0, true).bytes, minimum)
+	pool := memlimit.NewPool(e.cfg.MergeMemoryBytes)
+	held, ok := pool.TryAcquire(pool.Total() - minimum)
+	require.True(t, ok)
+	defer held()
+	e.cfg.MergeAdmission = poolAdmission(pool)
+	be.Add(faultbackend.Rule{Kind: faultbackend.Write, Err: errInjected})
+
+	changed, err := e.MergeStep(ctx, MergeOptions{Background: true})
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.True(t, e.MergeDeferred())
+	assert.Equal(t, before, e.PartPrefixes())
+	assert.Zero(t, e.MergeShape().NonReducingMerges, "admission must not count as a discarded rewrite")
+
+	be.Reset()
+	held()
+	changed, err = e.MergeStep(ctx, MergeOptions{Background: true})
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, 1, e.PartCount())
+	assert.False(t, e.MergeDeferred())
 }

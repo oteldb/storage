@@ -13,6 +13,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/oteldb/storage/backend/bucketindex"
+	"github.com/oteldb/storage/internal/buildbudget"
+	"github.com/oteldb/storage/internal/memlimit"
 	"github.com/oteldb/storage/internal/mergestream"
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/timebucket"
@@ -177,7 +179,7 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 
 	profile := e.mergeProfile()
 	e.mergeFeedback.prune(src)
-	selected := e.selectMergePartsProfile(src, opts, capBytes, profile)
+	selected := e.selectMergePartsProfile(src, opts, capBytes, profile, maxTierParts)
 	if len(selected) == 0 {
 		if dropped == 0 {
 			if !e.speculativeMergeBackoff(opts, capBytes) {
@@ -209,7 +211,7 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 		start = retainFrom
 	}
 
-	first, err := e.admitMergeJob(ctx, selected, capBytes, start, opts)
+	first, err := e.admitFittingMergeJob(ctx, src, selected, opts, capBytes, start, profile, false)
 	if err != nil || first.grant == nil {
 		if err == nil {
 			if dropped > 0 {
@@ -318,7 +320,7 @@ func (e *Engine) publishMergeJob(
 func (e *Engine) deferMerge(ctx context.Context, dropped, selected int) mergeResult {
 	e.mergeDeferred.Store(true)
 	e.cfg.Obs.Merge.Deferred(ctx, e.cfg.Signal)
-	zctx.From(ctx).Debug("merge deferred; the process merge budget is fully committed",
+	zctx.From(ctx).Debug("merge deferred; required workspace is unavailable",
 		zap.String("signal", e.cfg.Signal), zap.String("prefix", e.cfg.Prefix),
 		zap.Int("selected", selected))
 	e.reclaimRetired(ctx)
@@ -453,7 +455,7 @@ func (e *Engine) compact(
 	ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant, trial *recordMergeTrial,
 ) (out, abandoned []*part, err error) {
 	if grant == nil {
-		plan := e.planMergePath(ctx, src, capBytes)
+		plan := e.planMergePath(ctx, src, capBytes, false)
 		grant = &plan
 	}
 
@@ -756,10 +758,15 @@ func (e *Engine) openGranted(
 		}
 
 		limit, reserve, need := mergeWriterBudget(e.cfg.Schema, grant.bytes, sources, coders, runBytes, finish)
+		need = buildbudget.Add(need, grant.writerGrowth)
 		if grant.bytes == 0 || need <= grant.bytes {
 			return sources, limit, reserve, nil
 		}
 
+		if grant.writerGrowth > 0 && need > memlimit.MergeBudget(e.cfg.MergeMemoryBytes) {
+			closeMergeSources(sources)
+			return nil, 0, 0, errMergeDeclined
+		}
 		topped, err := grant.top(ctx, need-grant.bytes)
 		switch {
 		case err != nil:

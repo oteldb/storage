@@ -83,6 +83,10 @@ func selectLadderGroupIdle(src []*part, capBytes int64, idle int) []*part {
 }
 
 func selectLadderGroupExpected(src []*part, capBytes int64, idle int, expected func([]*part) int) []*part {
+	return selectLadderGroupMax(src, capBytes, idle, maxTierParts, expected)
+}
+
+func selectLadderGroupMax(src []*part, capBytes int64, idle, maxRun int, expected func([]*part) int) []*part {
 	for _, level := range mergeLadder {
 		_, groups := partitionGroups(src, level)
 
@@ -93,7 +97,7 @@ func selectLadderGroupExpected(src []*part, capBytes int64, idle int, expected f
 				continue
 			}
 			bySize, order := eligibleBySize(group, capBytes)
-			qualified, unguarded, _ := scanRuns(bySize, capBytes, expected)
+			qualified, unguarded, _ := scanRuns(bySize, capBytes, maxRun, expected)
 			if qualified.score.betterThan(best.score) {
 				best, bestOrder = qualified, order
 			}
