@@ -74,15 +74,13 @@ func TestRecordVerticalMergeSignals(t *testing.T) {
 	}{
 		{name: "default traces", want: []signal.Signal{signal.Trace}},
 		{name: "legacy log opt in", opts: Options{RecordVerticalMerge: true}, want: []signal.Signal{signal.Log, signal.Trace}},
-		{name: "legacy trace opt out", opts: Options{DisableTraceVerticalMerge: true}, want: []signal.Signal{}},
 		{
 			name: "explicit list takes precedence",
 			opts: Options{
-				RecordVerticalMergeSignals: []signal.Signal{signal.Trace, signal.Exemplar},
+				RecordVerticalMergeSignals: []signal.Signal{signal.Exemplar},
 				RecordVerticalMerge:        true,
-				DisableTraceVerticalMerge:  true,
 			},
-			want: []signal.Signal{signal.Trace, signal.Exemplar},
+			want: []signal.Signal{signal.Exemplar},
 		},
 		{
 			name: "empty disables all",

@@ -137,8 +137,8 @@ of their sorted stream runs. The run-boundary scratch is included in flush admis
 ### Hybrid record compaction
 
 On streaming, node-local backends, `RecordVerticalMergeSignals` selects log,
-trace, and exemplar compaction by workspace. A nil list uses the trace default
-and the legacy switches. An explicit empty list opts out for every signal.
+trace, and exemplar compaction by workspace. A nil list enables traces and
+honors the legacy log switch. An explicit empty list opts out for every signal.
 Horizontal jobs read all columns in one pass.
 Eligible single-day, forward-readable groups can merge one column group at a
 time when projected reads save enough workspace. The key pass produces a
