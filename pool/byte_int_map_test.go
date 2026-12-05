@@ -26,6 +26,30 @@ func TestByteIntMapResetZeroValue(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestByteIntMapResetWithReuseLimit(t *testing.T) {
+	t.Parallel()
+	var m ByteIntMap
+	m.Reset()
+	small := m.SizeBytes()
+	for i := range 128 {
+		m.Put(strconv.AppendInt(nil, int64(i), 10), i)
+	}
+	large := m.SizeBytes()
+	require.Greater(t, large, small)
+
+	m.resetWithReuseLimit(128)
+	require.Equal(t, large, m.SizeBytes())
+	require.Zero(t, m.Len())
+
+	m.resetWithReuseLimit(32)
+	require.Equal(t, small, m.SizeBytes())
+	for i := range 128 {
+		m.Put(strconv.AppendInt(nil, int64(i), 10), i)
+	}
+	require.Equal(t, 128, m.Len())
+	require.Equal(t, large, m.SizeBytes())
+}
+
 func TestByteIntMapBasic(t *testing.T) {
 	t.Parallel()
 	m := NewByteIntMap()

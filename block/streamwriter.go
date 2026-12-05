@@ -210,7 +210,7 @@ func (w *StreamWriter) AddColumn(c Column) error {
 			return errors.Errorf("block: column %q: codec %s invalid for kind %s", c.Name, codec, c.Kind)
 		}
 
-		sc.bytes = newStreamBytes(codec == chunk.CodecBytesRaw, c.Observer, w.dictCap)
+		sc.bytes = newStreamBytes(codec == chunk.CodecBytesRaw, c.Observer, w.dictCap, w.granuleSize)
 		sc.bytes.granuleObs = c.GranuleObserver
 		sc.blk = newBlockAccum(frames, w.compressBytes)
 		sc.open = w.objectOpener(len(w.cols))
