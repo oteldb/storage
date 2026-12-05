@@ -248,7 +248,7 @@ func TestFacadeHybridExemplarCompaction(t *testing.T) {
 
 	got, err := s.ExemplarsForTrace(ctx, "default", []byte("trace-A"))
 	require.NoError(t, err)
-	var values []float64
+	values := make([]float64, 0, 2)
 	for _, b := range got {
 		values = append(values, exemplarValues(b)...)
 	}
