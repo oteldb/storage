@@ -178,3 +178,31 @@ func TestSeriesHandlerIgnoresConditionTail(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, 1, gotMatchers)
 }
+
+func TestTextConditionsWire(t *testing.T) {
+	t.Parallel()
+	legacy := cluster.FetchRequest{
+		Signal: signal.Log, Tenant: "test", Start: 1, End: 2,
+		RequiredLogLabels: []string{"service_name"},
+		BloomHints:        []fetch.BloomHint{{Column: "body", Tokens: [][]byte{[]byte("needle")}}},
+	}
+	r := legacy
+	r.TextConditions = []cluster.TextCondition{
+		{Column: "body", Text: fetch.TextPredicate{Op: fetch.TextContains, Value: "needle"}},
+		{Column: "event.code", Text: fetch.TextPredicate{Op: fetch.TextRegexp, Value: "^42$", Attribute: true}},
+	}
+	require.True(t, bytes.HasPrefix(r.Encode(), legacy.Encode()))
+	got, err := cluster.ParseFetchRequest(r.Encode())
+	require.NoError(t, err)
+	require.Equal(t, r.TextConditions, got.TextConditions)
+	req := got.Request()
+	require.True(t, req.AllConditions)
+	require.Len(t, req.Conditions, 2)
+	assert.True(t, req.Conditions[0].Match(signal.StringValue([]byte("xneedley"))))
+	assert.False(t, req.Conditions[0].Match(signal.StringValue([]byte("else"))))
+	assert.True(t, req.Conditions[1].Match(signal.IntValue(42)))
+	assert.False(t, req.Conditions[1].Match(signal.EmptyValue()))
+
+	_, err = cluster.ParseFetchRequest(r.Encode()[:len(r.Encode())-1])
+	require.Error(t, err)
+}

@@ -331,6 +331,12 @@ Required log label names follow the Bloom hints in the request trailer. They che
 attribute presence, including normalized aliases. A peer that predates label presence pruning
 ignores the additional trailer and leaves the original selector to the requester.
 
+Exact text comparisons follow required label names. The owner applies them as row conditions
+before projecting payload columns. The trailer carries equality, substring and regular expression
+comparisons, including negation, over raw column bytes or OTLP-rendered attribute values. Token
+hints still prune parts independently. Older owners ignore this trailer, so the requester keeps its
+predicates and the wire limit stays disabled for these requests.
+
 Record fetches append a projection/ordered-limit tail after the condition sets. Empty condition
 and set counts frame that tail when no predicates precede it; older peers ignore the tail and
 return the same correct superset. A narrow projection is sent only without conditions or

@@ -143,6 +143,10 @@ func TestRemoteFetchOptionsSafety(t *testing.T) {
 
 func FuzzFetchOptions(f *testing.F) {
 	seeds := []cluster.FetchRequest{
+		{Signal: signal.Log, TextConditions: []cluster.TextCondition{
+			{Column: "body", Text: fetch.TextPredicate{Op: fetch.TextContains, Value: "rare"}},
+			{Column: "app.state", Text: fetch.TextPredicate{Op: fetch.TextRegexp, Value: "^(?:ok|ready)$", Attribute: true, Negate: true}},
+		}},
 		{Projection: []string{"body"}},
 		{BloomHints: []fetch.BloomHint{{Column: "body", Tokens: members("error", "upload")}}},
 		{Limit: 10, Reverse: true},
@@ -161,5 +165,6 @@ func FuzzFetchOptions(f *testing.F) {
 			t.Fatal("fetch options did not round-trip")
 		}
 		require.Equal(t, r.BloomHints, got.BloomHints)
+		require.Equal(t, r.TextConditions, got.TextConditions)
 	})
 }
