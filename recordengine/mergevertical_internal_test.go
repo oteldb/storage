@@ -248,6 +248,7 @@ func TestHorizontalMergeByteGranuleSize(t *testing.T) {
 				Schema:  NewSchema(Column{Name: "payload", Kind: KindBytes, Codec: chunk.CodecBytesRaw}),
 				Backend: be, Prefix: "t/chunk-size", Signal: tc.signal.String(), VerticalMerge: true,
 			})
+			t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
 			id := signal.Series{}
 			for part := range 2 {
 				b := Batch{Stream: id.Hash(), Identity: func() signal.Series { return id }, Bytes: make([][][]byte, 1)}
