@@ -478,9 +478,10 @@ possible frame table; residency charges actual cache capacities. No sidecar or c
 
 **What differs from the flush writer.** A merged part decodes identically to what `writePart` writes
 over the same rows, and is byte-identical to it in every shared-dictionary column, the stream id
-column, constant columns, blooms, record keys, watermarks and identities; the other framed columns
-hold the same frames behind a trailing directory (`FuzzMergeStreamedMatchesBuffered`). The one layout
-that differs is a dictionary column no granule of which joined: the flush sees the whole column and
+column, constant columns, equality blooms, record keys, watermarks and identities. Reused body
+and attribute Blooms preserve token membership. Other framed columns hold the same frames behind
+a trailing directory (`FuzzMergeStreamedMatchesBuffered`). For a dictionary column no granule of
+which joined, the flush sees the whole column and
 writes one unframed stream, the merge has handed its frames out and keeps a trailer column with an
 empty dictionary — which the next merge then reads by granule.
 
