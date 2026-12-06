@@ -414,8 +414,9 @@ appends and `writerFinishFloor`: bounded stream-id scratch, the capped source di
 source sidecars/identities. Actual finish state is charged by each writer as it grows; the floor is
 independent of the disk cutoff. Ordinary background compaction adds a writer growth estimate
 before asking `Config.MergeAdmission` for the grant. The estimate covers granule Bloom state and
-applies the byte staging cap only to chunks with a byte limit. If a measured append outgrows the
-writer's allowance, it can reserve the shortfall without waiting, including beyond its nominal
+applies the byte staging cap only to chunks with a byte limit. File-backed horizontal rewrites
+also use this estimate when it fits below the nominal share. Larger or unsized rewrites keep
+the existing reservation path. If a measured append outgrows the writer's allowance, it can reserve the shortfall without waiting, including beyond its nominal
 share while both shared pools have room. A refused top-up leaves the early-seal path available.
 A manifest that cannot bound a source (no sizing stats, a leading dictionary) uses the nominal
 share as its initial reader estimate. Once the sources are open and measured, the merge tops

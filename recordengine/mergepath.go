@@ -38,7 +38,7 @@ func (e *Engine) planMergePath(ctx context.Context, src []*part, capBytes int64,
 		return horizontal
 	}
 	if !e.hybridMerge() {
-		return mergeGrant{bytes: e.mergeGrantBytes(ctx, src)}
+		return e.planHorizontalRewrite(ctx, src)
 	}
 	need, known := e.mergeNeed(ctx, src)
 	if !known {
@@ -67,6 +67,22 @@ func (e *Engine) planMergePath(ctx context.Context, src []*part, capBytes int64,
 		return mergeGrant{bytes: need}
 	}
 	return mergeGrant{bytes: min(horizontal, budget), tight: true}
+}
+
+// planHorizontalRewrite reserves a smaller initial grant when a local writer and
+// its readers are expected to fit. Required rewrites keep the existing admission
+// path when sizing is unavailable or predicts a working set at least as large as the share.
+func (e *Engine) planHorizontalRewrite(ctx context.Context, src []*part) mergeGrant {
+	share := e.mergeMemoryBudgetBytes()
+	if share < math.MaxInt64 && e.cfg.MergeAdmission != nil && e.streamsLocalMerges() {
+		growth, _ := e.mergeWriterGrowth(src)
+		if need, known := e.mergeNeedWithGrowth(ctx, src, growth); known && need < share {
+			// Keep the measured writer's nonblocking top-up. The estimated growth
+			// sizes the initial claim without becoming a required admission floor.
+			return mergeGrant{bytes: need, tight: true}
+		}
+	}
+	return mergeGrant{bytes: e.mergeGrantBytes(ctx, src)}
 }
 
 func (e *Engine) planHorizontalWithGrowth(ctx context.Context, src []*part, growth int64) mergeGrant {

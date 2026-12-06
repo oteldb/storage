@@ -164,10 +164,6 @@ func TestMergeCatchupUsesSpareSlotForHorizontalLogs(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
 
 	const day = int64(24 * time.Hour)
-	// Open a second engine with only an active head so logs can use its spare merge slot.
-	_, err = s.WriteMetrics(ctx, gaugeBatch("api", "m", []int64{day}, []float64{1}))
-	require.NoError(t, err)
-
 	for d := int64(1); d <= 3; d++ {
 		for row := range 2 {
 			ts := d*day + int64(row)
