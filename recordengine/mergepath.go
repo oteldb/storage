@@ -11,9 +11,13 @@ import (
 	"github.com/oteldb/storage/internal/memlimit"
 )
 
-func (e *Engine) hybridMerge() bool {
+func (e *Engine) streamsLocalMerges() bool {
 	b := e.cfg.Backend
-	return e.cfg.VerticalMerge && e.cfg.SideStore == nil && backend.IsNodeLocal(b) && backend.StreamsWrites(b)
+	return e.cfg.SideStore == nil && backend.IsNodeLocal(b) && backend.StreamsWrites(b)
+}
+
+func (e *Engine) hybridMerge() bool {
+	return e.cfg.VerticalMerge && e.streamsLocalMerges()
 }
 
 // planMergePath prefers a single horizontal pass unless the projected vertical

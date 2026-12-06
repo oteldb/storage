@@ -36,11 +36,14 @@ func (b *mergeManifestGate) WriteDeferred(ctx context.Context, key string, data 
 func TestMergeJobsShareWorkspaceAndKeepRowOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		jobs int
+		name   string
+		jobs   int
+		hybrid bool
 	}{
-		{name: "one job fits", jobs: 1},
-		{name: "two jobs fit", jobs: 2},
+		{name: "horizontal/one job fits", jobs: 1},
+		{name: "horizontal/two jobs fit", jobs: 2},
+		{name: "hybrid/one job fits", jobs: 1, hybrid: true},
+		{name: "hybrid/two jobs fit", jobs: 2, hybrid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,7 +53,7 @@ func TestMergeJobsShareWorkspaceAndKeepRowOrder(t *testing.T) {
 			buildPool := memlimit.NewPool(256 << 20)
 			e := New(Config{
 				Schema: streamedSchema, Backend: gate, Prefix: "t/concurrent",
-				VerticalMerge: true, MergeMemoryBytes: 512 << 20,
+				VerticalMerge: tc.hybrid, MergeMemoryBytes: 512 << 20,
 				MinFreeBytes: -1, MinFreeInodes: -1,
 				FlushAdmission: buildPool.Acquire,
 			})
