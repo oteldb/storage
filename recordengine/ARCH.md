@@ -125,8 +125,9 @@ Sources and encoders leave the remaining grant to the day writers. The router se
 measured resident state, including binding caches, Bloom builders and finish scratch. The finish
 floor covers bounded stream-id scratch (up to share / 8), source sidecars, identities and capped
 dictionaries. Sources with missing bounds are measured after opening and can top up their grant.
-Background callers defer if the top-up fails. The pool limits reservations while runtime
-accounting checks the live working set.
+Background callers defer if that top-up fails. Before sealing an open writer, the router can
+request another nonblocking top-up for measured growth and its next append. The job can use an idle
+share when both the build and merge pools have room. If admission declines, it seals as usual.
 
 An aligned horizontal merge that keeps every source row reuses complete body and attribute Bloom
 sidecars when it can fit them in the bounded union. The output owns a bounded union of the original
@@ -411,9 +412,13 @@ encoders' workspace (`compress.Compressor.EncodeWorkspace`, below) and the write
 appends and `writerFinishFloor`: bounded stream-id scratch, the capped source dictionaries and
 source sidecars/identities. Actual finish state is charged by each writer as it grows; the floor is
 independent of the disk cutoff. Ordinary background compaction adds a writer growth estimate
-before asking `Config.MergeAdmission` for the grant. A manifest that cannot bound a source (no sizing
-stats, a leading dictionary) uses the nominal share as its initial reader estimate. Once the
-sources are open and measured, the merge tops the grant up without
+before asking `Config.MergeAdmission` for the grant. The estimate covers granule Bloom state and
+applies the byte staging cap only to chunks with a byte limit. If a measured append outgrows the
+writer's allowance, it can reserve the shortfall without waiting, including beyond its nominal
+share while both shared pools have room. A refused top-up leaves the early-seal path available.
+A manifest that cannot bound a source (no sizing stats, a leading dictionary) uses the nominal
+share as its initial reader estimate. Once the sources are open and measured, the merge tops
+the grant up without
 waiting, since waiting while holding could deadlock two merges, and a merge that may wait otherwise
 drops its sources, hands the grant back and queues for the whole (`openGranted`); a background merge
 is deferred. `TestSourceBoundCoversOpened` holds the manifest bound at or above what the opened

@@ -577,6 +577,11 @@ func (e *Engine) compactStreamed(
 		MaxOpen:       timebucket.MaxOpenWriters,
 		ResidentLimit: writerLimit,
 		ReserveRun:    appendReserve,
+		Grow: func(required int64) (int64, error) {
+			limit, err := e.growMergeWriter(ctx, grant, writerLimit, required)
+			writerLimit = limit
+			return limit, err
+		},
 	}
 
 	// A part under way holds column objects the backend has not published yet; leaving on any path
@@ -586,6 +591,8 @@ func (e *Engine) compactStreamed(
 		defer func() {
 			peak, run := router.Peak()
 			span.SetAttributes(
+				attribute.Int64("storage.merge.grant_bytes", grant.bytes),
+				attribute.Int64("storage.merge.writer_limit_bytes", writerLimit),
 				attribute.Int("storage.merge.sealed_resident_or_open_limit", outputs.bounded),
 				attribute.Int("storage.merge.sealed_disk_limit", outputs.disk),
 				attribute.Int("storage.merge.sealed_eof", len(outputs.sealed)-outputs.bounded-outputs.disk),

@@ -82,6 +82,42 @@ func TestRouterWriterPerDay(t *testing.T) {
 	assert.Equal(t, []int64{0, day}, r.finished, "one writer per day, finished oldest first")
 }
 
+func TestRouterGrowsBeforeSealing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		allow bool
+	}{
+		{name: "admitted", allow: true},
+		{name: "busy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRecorder(1, 78)
+			r.ReserveRun = 2
+			r.Grow = func(required int64) (int64, error) {
+				// The measured append is larger than the original reserve.
+				require.Equal(t, int64(167), required)
+				if tc.allow {
+					return required, nil
+				}
+				return r.ResidentLimit, nil
+			}
+			r.add(t, 0, 68)
+			require.NoError(t, r.Append(0, func(w *writer) (bool, error) {
+				w.rows += 49
+				return false, nil
+			}))
+			if tc.allow {
+				require.Empty(t, r.finished)
+				require.Equal(t, int64(167), r.ResidentLimit)
+			} else {
+				require.Equal(t, []int64{0}, r.finished)
+			}
+		})
+	}
+}
+
 func TestRouterSeal(t *testing.T) {
 	t.Parallel()
 

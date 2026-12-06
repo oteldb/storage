@@ -157,6 +157,44 @@ func TestMergeGrantTopAndRegrant(t *testing.T) {
 	assert.Equal(t, int64(15), unbounded.bytes, "without admission the grant only records what the merge holds")
 }
 
+func TestGrowMergeWriterUsesSharedHeadroom(t *testing.T) {
+	t.Parallel()
+	const mib = int64(1 << 20)
+	for _, tc := range []struct {
+		name              string
+		spare, need, want int64
+	}{
+		{name: "fits", spare: 150 * mib, need: 201 * mib, want: 201 * mib},
+		{name: "busy", spare: 60 * mib, need: 201 * mib, want: 78 * mib},
+		{name: "borrows_idle_share", spare: 600 * mib, need: 601 * mib, want: 601 * mib},
+		{name: "exact_shortfall", spare: 2 * mib, need: 80 * mib, want: 80 * mib},
+		{name: "beyond_pool", spare: 817 * mib, need: 1000 * mib, want: 78 * mib},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := memlimit.NewPool(1024 * mib)
+			e := New(Config{
+				Schema: headTestSchema, MergeMemoryBytes: pool.Total(), MergeAdmission: poolAdmission(pool),
+				MergeConcurrency: func() int { return 2 },
+			})
+			held, ok := pool.TryAcquire(pool.Total() - 206*mib - tc.spare)
+			require.True(t, ok)
+			defer held()
+			initial, ok := pool.TryAcquire(206 * mib)
+			require.True(t, ok)
+			g := &mergeGrant{bytes: 206 * mib, tight: true, release: initial, admit: e.cfg.MergeAdmission}
+			limit, err := e.growMergeWriter(t.Context(), g, 78*mib, tc.need)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, limit)
+			require.Equal(t, 206*mib+(limit-78*mib), g.bytes)
+			g.done()
+			after, ok := pool.TryAcquire(206*mib + tc.spare)
+			require.True(t, ok, "the initial reservation and any top-up must both be returned")
+			after()
+		})
+	}
+}
+
 // Keep the output small enough that these tests exercise admission rather than writer sealing.
 func mergeAdmissionFixture(t *testing.T, be backend.Backend, parts int) *Engine {
 	t.Helper()
