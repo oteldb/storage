@@ -228,7 +228,7 @@ func TestSizeCutoffsSkipsUnchangedPartSet(t *testing.T) {
 
 	lists := be.Count(isList)
 	s.sizeCutoffs(ctx, tids)
-	require.Positive(t, be.Count(isList)-lists, "the first resolution enumerates the parts")
+	require.Equal(t, 1, be.Count(isList)-lists, "the first resolution enumerates the part")
 
 	lists = be.Count(isList)
 	s.sizeCutoffs(ctx, tids)
@@ -242,7 +242,12 @@ func TestSizeCutoffsSkipsUnchangedPartSet(t *testing.T) {
 
 	lists = be.Count(isList)
 	s.sizeCutoffs(ctx, tids)
-	assert.Positive(t, be.Count(isList)-lists, "a changed part set must re-enumerate")
+	assert.Equal(t, 1, be.Count(isList)-lists, "only the newly published part needs measuring")
+
+	s.sizeRetention.forget("default")
+	lists = be.Count(isList)
+	s.sizeCutoffs(ctx, tids)
+	assert.Equal(t, 2, be.Count(isList)-lists, "an in-place conversion invalidates both cached totals")
 }
 
 // TestSizeRetentionMemoDropsUnheldTenants covers the cache prune: a tenant that stops appearing in
@@ -255,6 +260,7 @@ func TestSizeRetentionMemoDropsUnheldTenants(t *testing.T) {
 	ca := bySignal{signal.Metric: 10, signal.Log: 11}
 	c.store("a", 1, ca)
 	c.store("b", 2, bySignal{signal.Metric: 20})
+	beforePrune := c.revision("b")
 
 	got, ok := c.lookup("a", 1)
 	require.True(t, ok)
@@ -266,8 +272,12 @@ func TestSizeRetentionMemoDropsUnheldTenants(t *testing.T) {
 	c.retain(map[signal.TenantID]struct{}{"a": {}})
 	_, ok = c.lookup("b", 2)
 	assert.False(t, ok, "a tenant outside the retained set is dropped")
+	assert.False(t, c.storeDecision("b", 2, beforePrune, sizeRetentionDecision{}), "a pruned measurement cannot be reused")
+	assert.NotEqual(t, beforePrune, c.revision("b"), "returning tenants need a fresh revision even if their readers survived")
 
+	revision := c.revision("a")
 	c.forget("a")
+	assert.False(t, c.storeDecision("a", 1, revision, sizeRetentionDecision{cutoffs: ca}), "a stale measurement cannot replace a converted part's decision")
 	_, ok = c.lookup("a", 1)
 	assert.False(t, ok, "forget drops the entry")
 }

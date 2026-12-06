@@ -7,21 +7,20 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-// sizeRetentionCache memoizes each tenant's per-signal size-retention cutoffs against the part set
-// (and budgets) they were computed from. Computing them enumerates every part's objects on the
-// backend, while the maintenance loop runs on the flush cadence — without this, a tenant with a byte
-// budget pays a full part enumeration every tick forever, whether or not anything was written.
+// sizeRetentionCache memoizes per-signal cutoffs against each tenant's part set and budgets.
+// Recomputing them reuses the byte counts on unchanged part readers.
 //
 // The memoization is exact rather than a heuristic: parts are immutable and the cutoffs are a pure
 // function of their time bounds, byte sizes, and the budgets. The one thing that can move a part's
 // byte size under a stable part set is erasure coding (full copies → shards), which forgets the
 // tenant's entry as it converts — see [Storage.convertColdParts].
 //
-// One entry covers all four signals: a change to any of a tenant's parts re-resolves every signal's
-// cutoff, which costs exactly the one enumeration a single-signal invalidation would.
+// One entry covers the tenant's budgeted signals, including their shared cutoff when configured.
 type sizeRetentionCache struct {
-	mu       sync.Mutex
-	byTenant map[signal.TenantID]sizeRetentionEntry
+	mu           sync.Mutex
+	byTenant     map[signal.TenantID]sizeRetentionEntry
+	revisions    map[signal.TenantID]uint64
+	nextRevision uint64
 }
 
 // sizeRetentionEntry is one tenant's memoized per-signal cutoffs and the part-set fingerprint they
@@ -56,7 +55,7 @@ func (c *sizeRetentionCache) latest(t signal.TenantID, parts uint64) (bySignal, 
 }
 
 func (c *sizeRetentionCache) store(t signal.TenantID, parts uint64, cutoffs bySignal) {
-	c.storeDecision(t, parts, sizeRetentionDecision{cutoffs: cutoffs})
+	c.storeDecision(t, parts, c.revision(t), sizeRetentionDecision{cutoffs: cutoffs})
 }
 
 func (c *sizeRetentionCache) lookupDecision(t signal.TenantID, parts uint64) (sizeRetentionDecision, bool) {
@@ -66,22 +65,42 @@ func (c *sizeRetentionCache) lookupDecision(t signal.TenantID, parts uint64) (si
 	return e.decision, ok && e.parts == parts
 }
 
-func (c *sizeRetentionCache) storeDecision(t signal.TenantID, parts uint64, decision sizeRetentionDecision) {
+func (c *sizeRetentionCache) revision(t signal.TenantID) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if revision, ok := c.revisions[t]; ok {
+		return revision
+	}
+	if c.revisions == nil {
+		c.revisions = make(map[signal.TenantID]uint64)
+	}
+	// A later resolution must get a fresh revision even if its readers survived pruning.
+	c.nextRevision++
+	c.revisions[t] = c.nextRevision
+	return c.nextRevision
+}
+
+func (c *sizeRetentionCache) storeDecision(t signal.TenantID, parts, revision uint64, decision sizeRetentionDecision) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.revisions[t] != revision {
+		return false
+	}
 	if c.byTenant == nil {
 		c.byTenant = make(map[signal.TenantID]sizeRetentionEntry)
 	}
 	c.byTenant[t] = sizeRetentionEntry{parts: parts, decision: decision}
+	return true
 }
 
-// forget drops a tenant's entry — every signal's cutoff — forcing the next cycle to re-measure. Used
-// when a part's stored bytes change without its identity changing (erasure coding).
+// forget invalidates the tenant's cutoffs and cached part sizes after erasure coding
+// changes the stored objects without publishing new part identities.
 func (c *sizeRetentionCache) forget(t signal.TenantID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	delete(c.byTenant, t)
+	delete(c.revisions, t)
 }
 
 // retain drops every tenant outside keep, so tenants this node no longer holds (rebalance, a
@@ -93,6 +112,10 @@ func (c *sizeRetentionCache) retain(keep map[signal.TenantID]struct{}) {
 	maps.DeleteFunc(c.byTenant, func(t signal.TenantID, _ sizeRetentionEntry) bool {
 		_, ok := keep[t]
 
+		return !ok
+	})
+	maps.DeleteFunc(c.revisions, func(t signal.TenantID, _ uint64) bool {
+		_, ok := keep[t]
 		return !ok
 	})
 }

@@ -69,6 +69,33 @@ func TestPartObjectSizes(t *testing.T) {
 	assert.Equal(t, got.Total, sum)
 }
 
+func TestStoredBytesUsesReaderAndRevision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	b := backend.Memory()
+	w := NewPartWriter(WithSortKey("ts"))
+	require.NoError(t, w.AddColumn(Column{Name: "ts", Kind: KindInt64, Int64: []int64{1, 2}}))
+	require.NoError(t, WritePart(ctx, b, "t/p", w))
+	r, err := OpenPart(ctx, b, "t/p")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	before, err := r.StoredBytes(ctx, 0)
+	require.NoError(t, err)
+	require.NoError(t, b.Write(ctx, "t/p/sidecar", []byte("new")))
+	cached, err := r.StoredBytes(ctx, 0)
+	require.NoError(t, err)
+	require.Equal(t, before, cached)
+	after, err := r.StoredBytes(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, before+3, after)
+	newReader, err := OpenPart(ctx, b, "t/p")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, newReader.Close()) })
+	bytes, err := newReader.StoredBytes(ctx, 0)
+	require.NoError(t, err)
+	require.Equal(t, after, bytes)
+}
+
 func TestPartObjectSizesNilBackend(t *testing.T) {
 	t.Parallel()
 
