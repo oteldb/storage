@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/go-faster/errors"
@@ -459,6 +460,7 @@ type PartReader struct {
 	manifest       Manifest
 	manifestDigest [32]byte
 	byName         map[string]int
+	storedSize     atomic.Pointer[storedPartSize]
 	scanCache      *ScanCache
 	scanReaderID   uint64
 	// compsMu guards comps: Column is called concurrently (overlapping fetches prefetching the

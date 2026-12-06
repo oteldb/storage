@@ -96,14 +96,7 @@ func (e *Engine) Parts() []PartStat {
 // hot-path-free — call it for a drill-down view, not a high-frequency poll. Each part is ref-held
 // for the duration so a concurrent merge cannot reclaim its objects mid-read.
 func (e *Engine) PartsDetailed(ctx context.Context) ([]PartDetailStat, error) {
-	e.mu.RLock()
-	parts := slices.Clone(e.readablePartsLocked())
-
-	for _, p := range parts {
-		p.acquire()
-	}
-
-	e.mu.RUnlock()
+	parts := e.pinReadablePartsForInspect()
 
 	defer func() {
 		for _, p := range parts {
@@ -143,6 +136,36 @@ func (e *Engine) PartsDetailed(ctx context.Context) ([]PartDetailStat, error) {
 	}
 
 	return out, nil
+}
+
+// StoredParts returns the byte-retention inputs for readable parts, reusing the
+// measured size of each part's objects while its storage revision is current.
+func (e *Engine) StoredParts(ctx context.Context, revision uint64) ([]block.StoredPart, error) {
+	parts := e.pinReadablePartsForInspect()
+	defer func() {
+		for _, p := range parts {
+			p.release()
+		}
+	}()
+	out := make([]block.StoredPart, 0, len(parts))
+	for _, p := range parts {
+		n, err := p.reader.StoredBytes(ctx, revision)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, block.StoredPart{MaxTime: p.maxTime, Bytes: n})
+	}
+	return out, nil
+}
+
+func (e *Engine) pinReadablePartsForInspect() []*part {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	parts := slices.Clone(e.readablePartsLocked())
+	for _, p := range parts {
+		p.acquire()
+	}
+	return parts
 }
 
 // granuleCount returns the number of sparse-index granules for a part of rowCount rows at
