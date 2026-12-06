@@ -91,6 +91,30 @@ func (e *Engine) topMergeWriter(ctx context.Context, grant *mergeGrant, limit in
 	return limit, nil
 }
 
+// growMergeWriter reserves extra space when measured writer growth would force an early seal.
+// Admission can lend idle shares while preserving the shared cap and flush priority.
+func (e *Engine) growMergeWriter(ctx context.Context, grant *mergeGrant, limit, required int64) (int64, error) {
+	if grant.admit == nil {
+		return limit, nil
+	}
+	available := memlimit.MergeBudget(e.cfg.MergeMemoryBytes) - grant.bytes
+	short := required - limit
+	if short <= 0 || short > available {
+		return limit, nil
+	}
+	// Avoid a separate pool operation for every small buffer growth.
+	extra := min(available, max(short, 8<<20))
+	ok, err := grant.top(ctx, extra)
+	if err == nil && !ok && extra > short {
+		extra = short
+		ok, err = grant.top(ctx, extra)
+	}
+	if err != nil || !ok {
+		return limit, err
+	}
+	return limit + extra, nil
+}
+
 // mergeGrant is the memory a merge holds admission for: sources, encoder and writers together.
 // bytes 0 bounds nothing.
 type mergeGrant struct {

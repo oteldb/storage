@@ -100,8 +100,11 @@ func (e *Engine) mergeWriterGrowth(src []*part) (horizontal, largestBloomColumn 
 		}
 		// Repeated values can have a large logical footprint but only need a
 		// small dictionary and encoded frame in the output writer.
-		stagingCap := int64(block.DefaultSharedDictBytes + 4*e.horizontalByteGranuleBytes())
-		staging := min(buildbudget.Mul(raw, 4), stagingCap)
+		staging := buildbudget.Mul(raw, 4)
+		if e.hybridMerge() {
+			stagingCap := int64(block.DefaultSharedDictBytes + 4*e.horizontalByteGranuleBytes())
+			staging = min(staging, stagingCap)
+		}
 		horizontal = buildbudget.Add(horizontal, staging)
 		if col.Bloom == BloomNone {
 			continue
@@ -111,6 +114,9 @@ func (e *Engine) mergeWriterGrowth(src []*part) (horizontal, largestBloomColumn 
 		const sampleItems = 1024
 		sampleBytes := int64(bloom.Bits(sampleItems, falsePositiveRate(col.Bloom)) / 8)
 		pairBytes := buildbudget.Mul(filterBytes, sampleItems*16*8/3) / sampleBytes
+		if supportsGranuleBloom(col) {
+			pairBytes = buildbudget.Add(pairBytes, min(granuleBloomWorkspace, buildbudget.Add(pairBytes, 128<<10)))
+		}
 		horizontal = buildbudget.Add(horizontal, pairBytes)
 		largestBloomColumn = max(largestBloomColumn, pairBytes)
 	}
