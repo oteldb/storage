@@ -170,9 +170,10 @@ Vertical jobs borrow additional capacity without waiting. An unavailable top-up
 defers background work. Unsupported groups and vertical jobs that exceed their
 disk or workspace limits use horizontal compaction.
 
-During background catch-up, eligible record engines can use spare maintenance slots to
-build several disjoint groups. Each job obtains its own grant. The engine
-publishes in selection order under its normal catalog and tenure checks.
+During background catch-up, record engines with streaming local backends and shared
+memory admission can use spare maintenance slots to build several disjoint groups.
+This applies to horizontal and hybrid configurations. Each job obtains its own
+grant. The engine publishes in selection order under its normal catalog and tenure checks.
 Retention rewrites and forced compaction keep a single job per turn.
 `storage.merge.record.path` counts mode choices, starts, deferrals, fallbacks
 and publications. `storage.merge.record.batch_size` tracks admitted jobs per turn.

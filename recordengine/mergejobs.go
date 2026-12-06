@@ -70,6 +70,11 @@ func (e *Engine) admitFittingMergeJob(
 	return recordMergeJob{}, nil
 }
 
+// SupportsParallelMerge reports whether the engine can admit parallel background merge jobs.
+func (e *Engine) SupportsParallelMerge() bool {
+	return e.cfg.MergeAdmission != nil && e.cfg.FlushAdmission != nil && e.streamsLocalMerges()
+}
+
 // mergeJobs plans under mergeRun using the same pinned snapshot for every job.
 // Removing a selected group from the candidate slice claims its inputs for this turn.
 func (e *Engine) mergeJobs(
@@ -77,8 +82,8 @@ func (e *Engine) mergeJobs(
 ) []recordMergeJob {
 	jobs := []recordMergeJob{first}
 	limit := memlimit.MergeConcurrency(e.cfg.MergeMemoryBytes, opts.Parallelism)
-	if limit < 2 || !opts.Background || opts.Force || e.cfg.MergeAdmission == nil ||
-		e.cfg.FlushAdmission == nil || !e.hybridMerge() || !parallelMergeGroup(first.parts, opts.RetainFrom) {
+	if limit < 2 || !opts.Background || opts.Force || !e.SupportsParallelMerge() ||
+		!parallelMergeGroup(first.parts, opts.RetainFrom) {
 		return jobs
 	}
 

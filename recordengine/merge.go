@@ -47,7 +47,7 @@ type MergeOptions struct {
 	// source count and the time-bucket ladder still bound the merge.
 	Force bool
 
-	// Parallelism sets the maximum number of disjoint jobs in a background hybrid turn.
+	// Parallelism sets the maximum number of disjoint jobs in a background merge turn.
 	// The default is one. Each job must independently reserve its workspace.
 	Parallelism int
 
