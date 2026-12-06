@@ -132,6 +132,7 @@ type Storage struct {
 	// cutoff, kept through a cycle whose part sizes could not be read (see recordPartShape).
 	shapeMu        sync.Mutex
 	lastCandidates map[signal.Signal][2]int64
+	healthMetrics  *healthMetrics
 
 	ecStats    ecCounters    // cumulative erasure-coding activity (Inspect → ClusterStats.EC)
 	maintStats maintCounters // cumulative maintenance-loop activity (Inspect → StoreStats.Maintenance)
@@ -253,31 +254,8 @@ func Open(ctx context.Context, o Options, opts ...Option) (*Storage, error) {
 		}
 	}
 
-	walSyncEvery := o.walSyncInterval()
-	if o.FlushInterval > 0 || walSyncEvery > 0 {
-		s.stopCh = make(chan struct{})
-	}
-
-	if o.FlushInterval > 0 {
-		maintenanceCtx, cancelMaintenance := context.WithCancel(context.Background())
-		s.maintenanceCancel = cancelMaintenance
-		s.mergeWake = make(chan struct{}, 1)
-		s.wg.Add(1)
-
-		if o.flushThresholdBytes() > 0 {
-			s.flushWake = make(chan struct{}, 1)
-			s.wg.Add(1)
-			go s.runPressureFlush(maintenanceCtx) //nolint:contextcheck // Lifetime is owned by Storage.Close.
-		}
-
-		// The maintenance loop's context is created inside the goroutine and scoped to
-		// its own lifetime (stopped via stopCh), not to this Open call.
-		go s.runMaintenance(maintenanceCtx, time.Duration(o.FlushInterval)) //nolint:contextcheck // G118: loop-scoped context, see runMaintenance
-	}
-
-	if walSyncEvery > 0 {
-		s.wg.Add(1)
-		go s.runWALSync(walSyncEvery) //nolint:gosec,contextcheck // G118: loop-scoped context, see runWALSync
+	if err := s.startWorkers(ctx); err != nil {
+		return nil, err
 	}
 
 	s.obs.Logger(ctx).Info("storage opened",
@@ -308,6 +286,9 @@ func (s *Storage) Close(ctx context.Context) (retErr error) {
 		return nil
 	}
 
+	if s.healthMetrics != nil {
+		_ = s.healthMetrics.registration.Unregister()
+	}
 	ctx = obs.WithShutdown(ctx)
 	log := s.obs.Logger(ctx).With(zap.String("component", "storage"))
 	done := obs.ShutdownPhase(ctx, log, "storage_close")
@@ -1341,6 +1322,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 	limits := s.tenant.Resolve(s.normalizeTenant(tenantOfShard(tid))).Limits
 
 	cfg := engine.Config{
+		Tenant:           string(tenantOfShard(tid)),
 		OOOWindow:        s.opts.OOOWindow,
 		Backend:          be,
 		Prefix:           prefix,
@@ -1899,6 +1881,10 @@ func (s *Storage) recordShape(
 func (s *Storage) recordPartShape(ctx context.Context) {
 	shapes := make(map[signal.Signal]*obs.PartShape, 4)
 	var retentionLags [signalCount]float64
+	var tenantShapes map[tenantSignal]tenantPartShape
+	if s.healthMetrics != nil {
+		tenantShapes = make(map[tenantSignal]tenantPartShape)
+	}
 
 	// The cycle's merges changed the part set its size cutoffs were resolved for, so they are resolved
 	// again (memoized: the next cycle finds them current unless something flushes first).
@@ -1916,7 +1902,7 @@ func (s *Storage) recordPartShape(ctx context.Context) {
 	size, failed := s.measureSizeCutoffs(ctx, tids)
 	stale := make(map[signal.Signal]bool)
 
-	add := func(sig signal.Signal, parts, sealed, backlog, candidates, force int, capBytes, bytes int64) {
+	add := func(tid signal.TenantID, sig signal.Signal, parts, sealed, backlog, candidates, force int, capBytes, bytes int64) {
 		sh, ok := shapes[sig]
 		if !ok {
 			sh = &obs.PartShape{}
@@ -1932,6 +1918,8 @@ func (s *Storage) recordPartShape(ctx context.Context) {
 		// The cap is a per-engine threshold, not a quantity: the largest in effect is the one that
 		// explains the sealed counts, and summing it would be meaningless.
 		sh.CapBytes = max(sh.CapBytes, capBytes)
+		_, bad := failed[tid]
+		addTenantParts(tenantShapes, tenantSignal{tenant: tenantOfShard(tid), signal: sig}, parts, sealed, backlog, candidates, bytes, bad)
 	}
 
 	for tid, eng := range s.engineSnapshotByTenant() {
@@ -1944,7 +1932,7 @@ func (s *Storage) recordPartShape(ctx context.Context) {
 			retentionLags[signal.Metric] = max(retentionLags[signal.Metric], retentionLag(stats.RetainFrom, stats.MinTime, stats.Parts))
 		}
 		m := s.metricShape(tid, eng, size[tid])
-		add(signal.Metric, m.Parts, m.Sealed, m.Backlog, m.Candidates, m.ForceCandidates, m.CapBytes, m.Bytes)
+		add(tid, signal.Metric, m.Parts, m.Sealed, m.Backlog, m.Candidates, m.ForceCandidates, m.CapBytes, m.Bytes)
 	}
 
 	for sig, engines := range s.recordEnginesBySignal() {
@@ -1958,10 +1946,13 @@ func (s *Storage) recordPartShape(ctx context.Context) {
 				retentionLags[sig] = max(retentionLags[sig], retentionLag(stats.RetainFrom, stats.MinTime, stats.Parts))
 			}
 			m := s.recordShape(sig, tid, eng, size[tid])
-			add(sig, m.Parts, m.Sealed, m.Backlog, m.Candidates, m.ForceCandidates, m.CapBytes, m.Bytes)
+			add(tid, sig, m.Parts, m.Sealed, m.Backlog, m.Candidates, m.ForceCandidates, m.CapBytes, m.Bytes)
 		}
 	}
 
+	if s.healthMetrics != nil {
+		s.healthMetrics.parts.Store(&tenantShapes)
+	}
 	for _, sig := range []signal.Signal{signal.Metric, signal.Log, signal.Trace, signal.Profile, signal.Exemplar} {
 		s.obs.Retention.Lag(ctx, sig.String(), retentionLags[sig])
 	}

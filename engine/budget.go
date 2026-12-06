@@ -74,6 +74,20 @@ func NewDecodeBudget(maxBytes int64) *DecodeBudget {
 	return &DecodeBudget{maxBytes: maxBytes, forceAfter: DefaultDecodeBudgetForceAfter}
 }
 
+// State reports the shared metric decode pool's current accounting.
+func (b *DecodeBudget) State() memlimit.State {
+	if b == nil {
+		return memlimit.State{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	state := memlimit.State{LimitBytes: b.maxBytes, UsedBytes: b.used, Waiters: len(b.waiters)}
+	if len(b.waiters) > 0 {
+		state.HeadBytes = b.waiters[0].n
+	}
+	return state
+}
+
 // acquire blocks until n bytes of budget are free, then reserves them. It admits the request
 // immediately when nothing else is in flight (even if n exceeds the whole budget), so an
 // over-budget query runs alone rather than waiting forever. A nil/disabled budget or n ≤ 0 is a
@@ -117,21 +131,11 @@ func (b *DecodeBudget) acquireObserved(ctx context.Context, n int64, observe mem
 	b.mu.Unlock()
 
 	if observe != nil {
-		return observe(ctx, memlimit.Wait{RequestedBytes: n, ReservedBytes: n, State: b.state}, func() (bool, error) {
+		return observe(ctx, memlimit.Wait{RequestedBytes: n, ReservedBytes: n, State: b.State}, func() (bool, error) {
 			return b.wait(ctx, w, seen)
 		})
 	}
 	return b.wait(ctx, w, seen)
-}
-
-func (b *DecodeBudget) state() memlimit.State {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	state := memlimit.State{LimitBytes: b.maxBytes, UsedBytes: b.used, Waiters: len(b.waiters)}
-	if len(b.waiters) > 0 {
-		state.HeadBytes = b.waiters[0].n
-	}
-	return state
 }
 
 func (b *DecodeBudget) wait(ctx context.Context, w *budgetWaiter, seen uint64) (bool, error) {

@@ -169,6 +169,11 @@ func (e *Engine) compactVertical(
 		grant: grant,
 		limit: grant.bytes - coders.workspace() - 2*mergeTapeBuffer,
 	}
+	defer func() {
+		metrics := e.cfg.Obs.Merge
+		metrics.RecordWorkspace(ctx, e.cfg.Signal, "vertical", "grant", grant.bytes)
+		metrics.RecordWorkspace(ctx, e.cfg.Signal, "vertical", "column_peak", v.peak)
+	}()
 	w, err := newRecordPartStreamWriter(ctx, e, src, coders)
 	if err != nil {
 		return nil, err
@@ -200,6 +205,7 @@ func (e *Engine) compactVertical(
 		return private, err
 	}
 	tape.out = nil
+	e.cfg.Obs.Merge.RecordSpill(ctx, e.cfg.Signal, tape.bytes)
 
 	for k := range e.cfg.Schema.numInts() {
 		if err := v.ints(ctx, &tape, k); err != nil {

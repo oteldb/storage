@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-faster/sdk/zctx"
 
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/query/profile"
 )
@@ -40,7 +41,7 @@ func (e *Engine) fetch(ctx context.Context, r fetch.Request, try bool) (fetch.It
 			return nil, err
 		}
 	}
-	ctx = e.cfg.Obs.Base(ctx)
+	ctx = e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant))
 	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "engine.fetch",
 		trace.WithAttributes(attribute.String("storage.prefix", e.cfg.Prefix)))
 
