@@ -9,6 +9,7 @@ import (
 
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/internal/buildbudget"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/readbudget"
 	"github.com/oteldb/storage/signal"
@@ -19,7 +20,7 @@ var _ fetch.GridCounter = (*Engine)(nil)
 // CountGrid counts distinct present series at every window, optionally grouped by one label.
 // It reads timestamps only when head or part bounds cannot establish presence.
 func (e *Engine) CountGrid(ctx context.Context, r fetch.Request, grid fetch.WindowGrid, groupBy []byte) (map[string][]int, error) {
-	ctx, span := e.startAggregateSpan(e.cfg.Obs.Base(ctx), "engine.countGrid")
+	ctx, span := e.startAggregateSpan(e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant)), "engine.countGrid")
 	defer span.End()
 	if err := ctx.Err(); err != nil {
 		return nil, err

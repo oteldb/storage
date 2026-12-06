@@ -33,6 +33,8 @@ import (
 
 // Config configures an [Engine].
 type Config struct {
+	// Tenant labels engine telemetry with the public tenant ID.
+	Tenant string
 	// Schema is the per-record column set this engine stores (required; the signal supplies it).
 	Schema *Schema
 	// OOOWindow is a per-stream lateness bound: a record older than OOOWindow (nanoseconds) behind
@@ -598,7 +600,11 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 	// admitted flips once the reservation is handed to the returned iterator; until then every exit
 	// path returns it.
 	var admitted bool
-	ctx = e.cfg.Obs.Base(ctx)
+	ctx = e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant))
+	defer func() {
+		e.cfg.Obs.Fetch.ReadBudget(ctx, e.cfg.Signal, readbudget.From(ctx).Peak(), errors.Is(rerr, readbudget.ErrExceeded))
+	}()
+
 	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "recordengine.fetch",
 		trace.WithAttributes(attribute.String("storage.prefix", e.cfg.Prefix)))
 	defer span.End()
@@ -909,7 +915,7 @@ func appendWindowRows(acc, cols *recordCols, rng rowRange, start, end int64) err
 // Flush writes the head's buffered records to a new immutable part and clears the buffers. No-op if
 // the head is empty. Requires a [Config.Backend].
 func (e *Engine) Flush(ctx context.Context) error {
-	ctx = e.cfg.Obs.Base(ctx)
+	ctx = e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant))
 	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "recordengine.flush",
 		trace.WithAttributes(attribute.String("storage.prefix", e.cfg.Prefix)))
 	defer span.End()

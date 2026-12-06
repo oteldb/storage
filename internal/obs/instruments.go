@@ -147,7 +147,7 @@ func (f *Flush) DescriptorPlanRetry(ctx context.Context) { f.descriptorRetries.A
 // given signal. bytes is the ingest side of write amplification — what merges rewrite is measured
 // against it.
 func (f *Flush) Record(ctx context.Context, sig string, dur time.Duration, rows, bytes int64) {
-	a := sigAttr(sig)
+	a := tenantSignalAttr(ctx, sig)
 	f.total.Add(ctx, 1, a)
 	f.duration.Record(ctx, dur.Seconds(), a)
 
@@ -162,36 +162,77 @@ func (f *Flush) Record(ctx context.Context, sig string, dur time.Duration, rows,
 
 // Merge instruments a background merge (compaction/retention/downsample/recompress).
 type Merge struct {
-	total          metric.Int64Counter
-	duration       metric.Float64Histogram
-	parts          metric.Int64Histogram
-	bytesIn        metric.Int64Counter
-	bytesOut       metric.Int64Counter
-	deferred       metric.Int64Counter
-	orderDeferred  metric.Int64Counter
-	over           metric.Int64Counter
-	nonReducing    metric.Int64Counter
-	earlyStop      metric.Int64Counter
-	discarded      metric.Int64Counter
-	rewriteBackoff metric.Int64Counter
-	plans          metric.Int64Counter
-	planParts      metric.Int64Histogram
-	planBytes      metric.Int64Histogram
-	outputs        metric.Int64Histogram
-	refused        metric.Int64Counter
-	recordPaths    metric.Int64Counter
-	recordBatch    metric.Int64Histogram
+	total           metric.Int64Counter
+	duration        metric.Float64Histogram
+	parts           metric.Int64Histogram
+	bytesIn         metric.Int64Counter
+	bytesOut        metric.Int64Counter
+	deferred        metric.Int64Counter
+	orderDeferred   metric.Int64Counter
+	over            metric.Int64Counter
+	nonReducing     metric.Int64Counter
+	earlyStop       metric.Int64Counter
+	discarded       metric.Int64Counter
+	rewriteBackoff  metric.Int64Counter
+	plans           metric.Int64Counter
+	planParts       metric.Int64Histogram
+	planBytes       metric.Int64Histogram
+	outputs         metric.Int64Histogram
+	refused         metric.Int64Counter
+	recordPaths     metric.Int64Counter
+	recordBatch     metric.Int64Histogram
+	activeBuilds    metric.Int64UpDownCounter
+	recordDecision  metric.Int64Counter
+	recordWorkspace metric.Int64Histogram
+	recordSeals     metric.Int64Counter
+	recordSpill     metric.Int64Counter
 }
 
 // RecordPath counts decisions, starts, fallbacks and publications by record merge path.
 func (m *Merge) RecordPath(ctx context.Context, sig, mode, stage string) {
-	m.recordPaths.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("signal", sig), attribute.String("mode", mode), attribute.String("stage", stage)))
+	m.recordPaths.Add(ctx, 1, tenantSignalAttr(ctx, sig), metric.WithAttributes(
+		attribute.String("mode", mode), attribute.String("stage", stage)))
 }
 
 // RecordBatch records how many jobs were admitted to the same record merge turn.
 func (m *Merge) RecordBatch(ctx context.Context, sig string, jobs int64) {
-	m.recordBatch.Record(ctx, jobs, sigAttr(sig))
+	m.recordBatch.Record(ctx, jobs, tenantSignalAttr(ctx, sig))
+}
+
+// BuildStarted counts an active build until its worker exits.
+func (m *Merge) BuildStarted(ctx context.Context, sig string) func() {
+	a := tenantSignalAttr(ctx, sig)
+	m.activeBuilds.Add(ctx, 1, a)
+	return func() { m.activeBuilds.Add(ctx, -1, a) }
+}
+
+// RecordDecision separates record planning failures from admission and disk refusals.
+func (m *Merge) RecordDecision(ctx context.Context, sig, mode, reason string) {
+	m.recordDecision.Add(ctx, 1, tenantSignalAttr(ctx, sig),
+		metric.WithAttributes(attribute.String("mode", mode), attribute.String("reason", reason)))
+}
+
+// RecordWorkspace observes a planned, granted, or measured quantity for a record merge.
+func (m *Merge) RecordWorkspace(ctx context.Context, sig, mode, measurement string, bytes int64) {
+	if bytes > 0 {
+		m.recordWorkspace.Record(ctx, bytes, tenantSignalAttr(ctx, sig),
+			metric.WithAttributes(attribute.String("mode", mode), attribute.String("measurement", measurement)))
+	}
+}
+
+// RecordSeals counts early horizontal writer seals by limit.
+func (m *Merge) RecordSeals(ctx context.Context, sig, limit string, count int) {
+	if count > 0 {
+		m.recordSeals.Add(ctx, int64(count), tenantSignalAttr(ctx, sig),
+			metric.WithAttributes(attribute.String("limit", limit)))
+	}
+}
+
+// RecordSpill accounts the vertical row-order tape committed to disk.
+func (m *Merge) RecordSpill(ctx context.Context, sig string, bytes int64) {
+	if bytes > 0 {
+		m.recordSpill.Add(ctx, bytes, tenantSignalAttr(ctx, sig))
+	}
 }
 
 // Plan separates memory selection from process-pool admission for numeric merges.
@@ -219,7 +260,7 @@ func (m *Merge) Plan(ctx context.Context, sig, outcome string,
 
 // Outputs records parts published by a merge, separately from source parts.
 func (m *Merge) Outputs(ctx context.Context, sig string, parts int64) {
-	m.outputs.Record(ctx, parts, sigAttr(sig))
+	m.outputs.Record(ctx, parts, tenantSignalAttr(ctx, sig))
 }
 
 // AdmissionRefused identifies the process pool that refused a reservation.
@@ -232,7 +273,7 @@ func (m *Merge) AdmissionRefused(ctx context.Context, pool string) {
 // bytesOut against storage.flush.bytes is how many times the engine rewrites what it ingests, and
 // bytesOut/bytesIn is what one merge cycle gains.
 func (m *Merge) Record(ctx context.Context, sig string, dur time.Duration, partsIn, bytesIn, bytesOut int64) {
-	a := sigAttr(sig)
+	a := tenantSignalAttr(ctx, sig)
 	m.total.Add(ctx, 1, a)
 	m.duration.Record(ctx, dur.Seconds(), a)
 
@@ -253,36 +294,38 @@ func (m *Merge) Record(ctx context.Context, sig string, dur time.Duration, parts
 // compacted nothing and left the parts for the next cycle. A rate above zero says compaction is
 // bounded by [Options.MergeMemoryBytes], which is the number to raise if part counts climb.
 func (m *Merge) Deferred(ctx context.Context, sig string) {
-	m.deferred.Add(ctx, 1, sigAttr(sig))
+	m.deferred.Add(ctx, 1, tenantSignalAttr(ctx, sig))
 }
 
 // OrderDeferred accounts a merge deferred to preserve newer sample precedence.
 func (m *Merge) OrderDeferred(ctx context.Context, sig string) {
-	m.orderDeferred.Add(ctx, 1, sigAttr(sig))
+	m.orderDeferred.Add(ctx, 1, tenantSignalAttr(ctx, sig))
 }
 
 // NonReducing accounts an ordinary merge whose output did not reduce parts or apply a required transformation.
-func (m *Merge) NonReducing(ctx context.Context, sig string) { m.nonReducing.Add(ctx, 1, sigAttr(sig)) }
+func (m *Merge) NonReducing(ctx context.Context, sig string) {
+	m.nonReducing.Add(ctx, 1, tenantSignalAttr(ctx, sig))
+}
 
 // EarlyStop counts ordinary merges stopped before writing a non-reducing output.
 func (m *Merge) EarlyStop(ctx context.Context, sig, limit string) {
-	m.earlyStop.Add(ctx, 1, metric.WithAttributes(attribute.String("signal", sig), attribute.String("limit", limit)))
+	m.earlyStop.Add(ctx, 1, tenantSignalAttr(ctx, sig), metric.WithAttributes(attribute.String("limit", limit)))
 }
 
 // Discarded records stored column bytes discarded after rejecting an ordinary merge.
 func (m *Merge) Discarded(ctx context.Context, sig string, bytes int64) {
-	m.discarded.Add(ctx, bytes, sigAttr(sig))
+	m.discarded.Add(ctx, bytes, tenantSignalAttr(ctx, sig))
 }
 
 // RewriteBackoff records a record merge bucket exhausting its speculative rewrite budget.
 func (m *Merge) RewriteBackoff(ctx context.Context, sig string) {
-	m.rewriteBackoff.Add(ctx, 1, sigAttr(sig))
+	m.rewriteBackoff.Add(ctx, 1, tenantSignalAttr(ctx, sig))
 }
 
 // OverBudget accounts bytes a merge needed beyond the whole process merge budget: it ran alone, with
 // the whole budget reserved, and held that much more.
 func (m *Merge) OverBudget(ctx context.Context, sig string, bytes int64) {
-	m.over.Add(ctx, bytes, sigAttr(sig))
+	m.over.Add(ctx, bytes, tenantSignalAttr(ctx, sig))
 }
 
 // Parts reports the merge selector's view of a signal's flushed parts as gauges: how many parts
@@ -363,6 +406,8 @@ type Fetch struct {
 	partsScanned metric.Int64Counter
 	budgetForced metric.Int64Counter
 	ambiguous    metric.Int64Counter
+	readRefused  metric.Int64Counter
+	readPeak     metric.Int64Histogram
 }
 
 // ForcedAdmission accounts one query admitted over the decode-memory ceiling because its wait made
@@ -370,6 +415,17 @@ type Fetch struct {
 // caller holds several unscoped reads open) and the ceiling is not holding.
 func (f *Fetch) ForcedAdmission(ctx context.Context, sig string) {
 	f.budgetForced.Add(ctx, 1, sigAttr(sig))
+}
+
+// ReadBudget records a record fetch's peak reservation and whether admission rejected it.
+func (f *Fetch) ReadBudget(ctx context.Context, sig string, peak int64, refused bool) {
+	a := tenantSignalAttr(ctx, sig)
+	if refused {
+		f.readRefused.Add(ctx, 1, a)
+	}
+	if peak > 0 {
+		f.readPeak.Record(ctx, peak, a)
+	}
 }
 
 // AmbiguousTies accounts n timestamps at which a read met downsample representatives of different
@@ -381,7 +437,7 @@ func (f *Fetch) AmbiguousTies(ctx context.Context, sig string, n int64) {
 // Record accounts one fetch (matched `series` series, scanned `partsScanned` parts, returned
 // `rows` rows, took dur) for the given signal.
 func (f *Fetch) Record(ctx context.Context, sig string, dur time.Duration, series, partsScanned, rows int64) {
-	a := sigAttr(sig)
+	a := tenantSignalAttr(ctx, sig)
 	f.total.Add(ctx, 1, a)
 	f.duration.Record(ctx, dur.Seconds(), a)
 	f.series.Record(ctx, series, a)
@@ -507,6 +563,7 @@ type WAL struct {
 	written      metric.Int64Counter
 	appends      metric.Int64Counter
 	fsyncs       metric.Int64Counter
+	syncDuration metric.Float64Histogram
 	rotations    metric.Int64Counter
 	segments     metric.Int64Gauge
 	bytes        metric.Int64Gauge
@@ -535,7 +592,11 @@ func (w *WAL) Written(n int) { w.written.Add(context.Background(), int64(n)) }
 func (w *WAL) Append() { w.appends.Add(context.Background(), 1) }
 
 // Fsync accounts one WAL fsync.
-func (w *WAL) Fsync() { w.fsyncs.Add(context.Background(), 1) }
+func (w *WAL) Fsync(elapsed time.Duration) {
+	ctx := context.Background()
+	w.fsyncs.Add(ctx, 1)
+	w.syncDuration.Record(ctx, elapsed.Seconds())
+}
 
 // Rotate accounts one WAL segment rotation.
 func (w *WAL) Rotate() { w.rotations.Add(context.Background(), 1) }
@@ -557,6 +618,7 @@ func newWAL(m metric.Meter) (*WAL, error) {
 		packedBlocks: b.counter("storage.wal.packed_blocks", "WAL frames carrying packed singleton references", "{frame}"),
 		written:      b.counter("storage.wal.written", "bytes written to WAL files before checkpointing", "By"),
 		appends:      b.counter("storage.wal.appends", "WAL record-batch appends", "{append}"),
+		syncDuration: b.f64hist("storage.wal.fsync.duration", "WAL fsync wall time"),
 		fsyncs:       b.counter("storage.wal.fsyncs", "WAL fsyncs", "{fsync}"),
 		rotations:    b.counter("storage.wal.rotations", "WAL segment rotations", "{rotation}"),
 		segments:     b.gauge("storage.wal.segments", "WAL segments on disk", "{segment}"),
@@ -713,6 +775,11 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		bytes:             b.counter("storage.flush.bytes", "part bytes written by flushes", "By"),
 	}
 	merge := &Merge{
+		recordDecision: b.counter("storage.merge.record.decisions", "Record merge planning and admission decisions", "{attempt}"),
+		recordWorkspace: b.i64hist("storage.merge.record.workspace.bytes", "Record merge planned, granted, and observed bytes", "By",
+			1<<20, 4<<20, 16<<20, 32<<20, 64<<20, 128<<20, 256<<20, 512<<20, 1<<30, 2<<30, 4<<30, 8<<30, 16<<30, 32<<30, 64<<30),
+		recordSeals:   b.counter("storage.merge.record.seals", "Early record merge output seals by limit", "{part}"),
+		recordSpill:   b.counter("storage.merge.record.spill_bytes", "Record vertical merge row-order tape bytes committed to disk", "By"),
 		recordPaths:   b.counter("storage.merge.record.path", "record merge paths by execution stage", "{merge}"),
 		recordBatch:   b.i64hist("storage.merge.record.batch_size", "jobs admitted in one record merge turn", "{merge}", 1, 2, 3, 4, 6, 8, 16),
 		refused:       b.counter("storage.merge.admission_refused", "process-pool merge refusals by pool, across signals", "{attempt}"),
@@ -743,8 +810,16 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		partsScanned: b.counter("storage.fetch.parts_scanned", "parts scanned across fetches", "{part}"),
 		budgetForced: b.counter("storage.fetch.decode_budget_forced_admissions",
 			"queries admitted over the decode-memory ceiling after a stalled wait", "{admission}"),
+		readRefused: b.counter("storage.fetch.read_budget_refused", "Record fetches rejected by read memory admission", "{request}"),
+		readPeak: b.i64hist("storage.fetch.read_budget_peak.bytes", "Peak query-context reservation seen at record fetch completion", "By",
+			1<<20, 4<<20, 16<<20, 64<<20, 128<<20, 256<<20, 512<<20, 1<<30, 2<<30, 4<<30, 8<<30),
 		ambiguous: b.counter("storage.fetch.rollup_ambiguous_ties",
 			"timestamps where a read met downsample representatives of different aggregations", "{tie}"),
+	}
+
+	if b.err == nil {
+		merge.activeBuilds, b.err = m.Int64UpDownCounter("storage.merge.builds.active",
+			metric.WithDescription("Merge builders currently executing"), metric.WithUnit("{job}"))
 	}
 
 	return flush, merge, fetch, b.err

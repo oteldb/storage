@@ -3,6 +3,9 @@ package storage
 import (
 	"context"
 	"sort"
+	"time"
+
+	"github.com/go-faster/errors"
 
 	"github.com/oteldb/storage/internal/parallel"
 	"github.com/oteldb/storage/recordengine"
@@ -105,4 +108,41 @@ func (s *Storage) appendRecordMaintTasks(
 		}})
 	}
 	return tasks
+}
+
+func (s *Storage) startWorkers(ctx context.Context) error {
+	if err := s.registerHealthMetrics(); err != nil {
+		_ = s.Close(ctx)
+		return errors.Wrap(err, "register storage health metrics")
+	}
+
+	walSyncEvery := s.opts.walSyncInterval()
+	if s.opts.FlushInterval > 0 || walSyncEvery > 0 {
+		s.stopCh = make(chan struct{})
+	}
+
+	if s.opts.FlushInterval > 0 {
+		maintenanceCtx, cancelMaintenance := context.WithCancel(context.Background())
+		s.maintenanceCancel = cancelMaintenance
+		s.mergeWake = make(chan struct{}, 1)
+		s.wg.Add(1)
+
+		if s.opts.flushThresholdBytes() > 0 {
+			s.flushWake = make(chan struct{}, 1)
+			s.wg.Add(1)
+			go s.runPressureFlush(maintenanceCtx) //nolint:contextcheck // Lifetime is owned by Storage.Close.
+		}
+
+		// The maintenance loop's context is created inside the goroutine and scoped to
+		// its own lifetime (stopped via stopCh), not to this Open call.
+		interval := time.Duration(s.opts.FlushInterval)
+		go s.runMaintenance(maintenanceCtx, interval) //nolint:contextcheck // G118: loop-scoped context, see runMaintenance
+	}
+
+	if walSyncEvery > 0 {
+		s.wg.Add(1)
+		go s.runWALSync(walSyncEvery) //nolint:gosec,contextcheck // G118: loop-scoped context, see runWALSync
+	}
+
+	return nil
 }

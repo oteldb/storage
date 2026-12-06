@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-faster/errors"
 	"go.uber.org/zap"
@@ -451,11 +452,7 @@ func (sw *SegmentWriter) Sync() error {
 		return nil
 	}
 
-	if sw.metrics != nil {
-		sw.metrics.Fsync()
-	}
-
-	return sw.f.Sync()
+	return sw.syncSegment()
 }
 
 // Close syncs and closes the current segment and releases the writer's handle on the segment
@@ -560,11 +557,17 @@ func (sw *SegmentWriter) afterWrite(err error) error {
 		return nil
 	}
 
-	if sw.metrics != nil {
-		sw.metrics.Fsync()
-	}
+	return sw.syncSegment()
+}
 
-	return sw.f.Sync()
+func (sw *SegmentWriter) syncSegment() error {
+	if sw.metrics == nil {
+		return sw.f.Sync()
+	}
+	start := time.Now()
+	err := sw.f.Sync()
+	sw.metrics.Fsync(time.Since(start))
+	return err
 }
 
 func (sw *SegmentWriter) logger() *zap.Logger {

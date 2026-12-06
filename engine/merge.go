@@ -56,7 +56,7 @@ func (e *Engine) MergeSamplesStep(ctx context.Context, opts MergeOptions) (chang
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	ctx = obs.WithWritePhase(e.cfg.Obs.Base(ctx), "sample_merge")
+	ctx = obs.WithWritePhase(e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant)), "sample_merge")
 	e.recordRetentionRequest(opts.RetainFrom, opts.RetentionBoundBy)
 	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "engine.merge",
 		trace.WithAttributes(
@@ -316,6 +316,7 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 func (e *Engine) buildMergeOutputs(
 	ctx context.Context, selected []*part, start, capBytes int64, plan rollupPlan, opts MergeOptions, inputBytes, allowance int64,
 ) ([]*part, error) {
+	defer e.cfg.Obs.Merge.BuildStarted(ctx, metricSignal)()
 	if len(selected) == 1 && !splitsOutput(selected, start) && !e.cfg.DiskSeries {
 		single, err := e.compactParts(ctx, selected, start, plan.tiers)
 		if err != nil {

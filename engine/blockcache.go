@@ -33,6 +33,7 @@ import (
 type blockCache struct {
 	maxBytes      int64
 	hits, misses  atomic.Int64
+	evictions     atomic.Uint64
 	inflight      atomic.Int64
 	bytes         atomic.Int64 // Linked entries and in-flight insertion reservations.
 	marksBytes    atomic.Int64
@@ -260,6 +261,7 @@ func (c *blockCache) evictOldestShardEntry(required int64) bool {
 			}
 			if back != nil {
 				c.removeElem(shard, back)
+				c.evictions.Add(1)
 				shard.mu.Unlock()
 				return true
 			}
@@ -403,6 +405,7 @@ func (p *bufFreeList[T]) put(s []T) {
 // DecodeCacheStats is a snapshot of the decoded-block cache's effectiveness.
 type DecodeCacheStats struct {
 	Hits, Misses int64
+	Evictions    uint64
 	Bytes        int64
 	Items        int // cached blocks
 }
@@ -417,7 +420,7 @@ func (c *blockCache) stats() DecodeCacheStats {
 		}
 		shard.mu.Unlock()
 	}
-	return DecodeCacheStats{Hits: c.hits.Load(), Misses: c.misses.Load(), Bytes: c.bytes.Load(), Items: items}
+	return DecodeCacheStats{Hits: c.hits.Load(), Misses: c.misses.Load(), Bytes: c.bytes.Load(), Items: items, Evictions: c.evictions.Load()}
 }
 
 // DecodeCacheStats returns the engine's decoded-block cache statistics and whether a cache is

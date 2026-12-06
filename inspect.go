@@ -316,6 +316,7 @@ func (s *Storage) Inspect() StoreStats {
 		if dc, ok := eng.DecodeCacheStats(); ok {
 			decode.Hits += dc.Hits
 			decode.Misses += dc.Misses
+			decode.Evictions += dc.Evictions
 			decode.Bytes += dc.Bytes
 			decode.Items += dc.Items
 		}

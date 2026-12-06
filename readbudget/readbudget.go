@@ -97,6 +97,16 @@ func (b *Budget) Remaining() int64 {
 	return max(b.limit-b.held, 0)
 }
 
+// Usage reports the limit and current reservations together. Zero means unbounded.
+func (b *Budget) Usage() (limit, held int64) {
+	if b == nil {
+		return 0, 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limit, b.held
+}
+
 // Peak reports the most this query ever held at once, for diagnostics.
 func (b *Budget) Peak() int64 {
 	if b == nil {
