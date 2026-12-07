@@ -21,6 +21,7 @@ import (
 	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/diskguard"
 	"github.com/oteldb/storage/internal/engineguard"
+	"github.com/oteldb/storage/internal/mergeplan"
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/repair"
 	"github.com/oteldb/storage/internal/retention"
@@ -53,7 +54,7 @@ type Config struct {
 	// [Config.MaxPartBytes] and [Config.MergeMemoryBytes] written at the backend's sustained
 	// throughput, plus the clock skew between the writers of the prefix. 0 ⇒ one hour.
 	OrphanGrace time.Duration
-	// Now is the clock for orphan grace and background retention rewrites. nil ⇒ [time.Now].
+	// Now is the clock for orphan grace, background retention rewrites, and merge scheduling metrics. nil ⇒ [time.Now].
 	Now func() time.Time
 	// Term reports this writer's current ownership term for Prefix — which tenure of the shard
 	// this engine is writing as. It is stamped into every bucket index written, so a reader can
@@ -162,13 +163,15 @@ type Engine struct {
 	mu             engineguard.Mutex
 	// The build barrier excludes reset, prune and repair; admitted flush/merge builds take read slots.
 	// Identity lifecycle precedes catalog -> writer -> reader-visible state (see ARCH.md).
-	flushMu      sync.RWMutex
-	identityMu   sync.RWMutex
-	activeBuilds atomic.Int32
-	flushRun     sync.Mutex
-	mergeRun     sync.Mutex
-	head         *head
-	parts        []*part
+	flushMu        sync.RWMutex
+	identityMu     sync.RWMutex
+	activeBuilds   atomic.Int32
+	flushRun       sync.Mutex
+	mergeRun       sync.Mutex
+	mergePlanner   mergeplan.Planner
+	promotionSince [len(mergeTierNames)]time.Time
+	head           *head
+	parts          []*part
 	// repairs is what repair keeps across passes: its single-flight gate, absence evidence and
 	// lifetime counts.
 	repairs repair.State
@@ -976,6 +979,7 @@ func (e *Engine) Reset(ctx context.Context) error {
 		}
 	}
 	e.mergeFeedback.prune(nil)
+	e.clearPromotionWaits(obs.WithTenant(ctx, e.cfg.Tenant))
 	e.head = newEngineHead(e.cfg)
 	e.flushing = nil // discarded with the head: Reset drops the records, it does not flush them
 	e.flushingSide = nil

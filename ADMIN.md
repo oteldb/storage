@@ -202,6 +202,20 @@ like an idle one. The three numbers beside it answer it directly:
   sample or record in a flush makes — is never in this state: it is a candidate until a merge splits
   it on day boundaries.
 
+`storage.merge.record.scheduling` counts ordinary record compaction by tenant, signal, time
+tier (`1h`, `6h`, `24h`), trigger and outcome. The trigger distinguishes regular selection,
+a due promotion and a spare-slot promotion. Outcomes distinguish a tier with no qualifying group,
+over-limit plans, pool or disk refusals, admissions, build deferrals, no-gain attempts and
+reducing publications.
+Build spans carry `storage.merge.tier` and `storage.merge.trigger` to link these outcomes
+to a single merge's inputs and workspace.
+
+`storage.merge.record.promotion.wait` records seconds from the first qualifying promotion observed
+at a tier until a build in that tier starts. Admission retries keep the original timestamp.
+`storage.merge.record.promotion.pending_since` reports the Unix time of that observation while
+a promotion is still waiting, or zero when it clears. These are per-tenant, per-signal, per-tier
+metrics. The clock starts when the planner first finds work during a probe.
+
 Record candidates also include a compression rewrite when ordinary compaction selects nothing:
 the oldest bucket's parts below the configured merge compression profile, bounded by the same
 stored-byte cap and at most 16 sources. Sealed parts can need this rewrite too, so

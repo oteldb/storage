@@ -27,16 +27,7 @@ func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capByte
 		capBytes, maxTierParts); len(selected) > 0 {
 		return selected
 	}
-	var expected func([]*part) int
-	if !e.mergeFeedback.empty() {
-		expected = func(run []*part) int {
-			// A useful transformation may still be bundled with a ladder merge.
-			if opts.RetainFrom > 0 && slices.ContainsFunc(run, func(p *part) bool { return retentionForces(p, opts.RetainFrom) }) {
-				return 1
-			}
-			return e.mergeFeedback.plan(run, profile, capBytes, opts.Background && !opts.Force)
-		}
-	}
+	expected := e.expectedMergeOutputs(opts, profile, capBytes)
 	if maxRun >= minTierParts {
 		if selected := selectLadderGroupMax(src, capBytes, idle, maxRun, expected); len(selected) > 0 {
 			return selected
@@ -48,6 +39,19 @@ func (e *Engine) selectMergePartsProfile(src []*part, opts MergeOptions, capByte
 	return timebucket.Forced(src, partSpan, (*part).sizeBytes, e.compressionForces,
 		// Balanced compaction already had its turn; do not fill a compression-only rewrite with cold neighbors.
 		func(*part) bool { return true }, capBytes, maxTierParts)
+}
+
+func (e *Engine) expectedMergeOutputs(opts MergeOptions, profile mergeProfile, capBytes int64) func([]*part) int {
+	if e.mergeFeedback.empty() {
+		return nil
+	}
+	return func(run []*part) int {
+		// A useful transformation may still be bundled with a ladder merge.
+		if opts.RetainFrom > 0 && slices.ContainsFunc(run, func(p *part) bool { return retentionForces(p, opts.RetainFrom) }) {
+			return 1
+		}
+		return e.mergeFeedback.plan(run, profile, capBytes, opts.Background && !opts.Force)
+	}
 }
 
 func (e *Engine) speculativeMergeBackoff(opts MergeOptions, capBytes int64) bool {

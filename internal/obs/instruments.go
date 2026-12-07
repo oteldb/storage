@@ -51,13 +51,16 @@ var durationBuckets = []float64{
 }
 
 // f64hist builds a seconds-valued duration histogram (every duration instrument is in seconds).
-func (b *imb) f64hist(name, desc string) metric.Float64Histogram {
+func (b *imb) f64hist(name, desc string, buckets ...float64) metric.Float64Histogram {
 	if b.err != nil {
 		return nil
 	}
 
+	if len(buckets) == 0 {
+		buckets = durationBuckets
+	}
 	h, err := b.m.Float64Histogram(name, metric.WithDescription(desc), metric.WithUnit("s"),
-		metric.WithExplicitBucketBoundaries(durationBuckets...))
+		metric.WithExplicitBucketBoundaries(buckets...))
 	b.err = err
 
 	return h
@@ -162,30 +165,33 @@ func (f *Flush) Record(ctx context.Context, sig string, dur time.Duration, rows,
 
 // Merge instruments a background merge (compaction/retention/downsample/recompress).
 type Merge struct {
-	total           metric.Int64Counter
-	duration        metric.Float64Histogram
-	parts           metric.Int64Histogram
-	bytesIn         metric.Int64Counter
-	bytesOut        metric.Int64Counter
-	deferred        metric.Int64Counter
-	orderDeferred   metric.Int64Counter
-	over            metric.Int64Counter
-	nonReducing     metric.Int64Counter
-	earlyStop       metric.Int64Counter
-	discarded       metric.Int64Counter
-	rewriteBackoff  metric.Int64Counter
-	plans           metric.Int64Counter
-	planParts       metric.Int64Histogram
-	planBytes       metric.Int64Histogram
-	outputs         metric.Int64Histogram
-	refused         metric.Int64Counter
-	recordPaths     metric.Int64Counter
-	recordBatch     metric.Int64Histogram
-	activeBuilds    metric.Int64UpDownCounter
-	recordDecision  metric.Int64Counter
-	recordWorkspace metric.Int64Histogram
-	recordSeals     metric.Int64Counter
-	recordSpill     metric.Int64Counter
+	total            metric.Int64Counter
+	duration         metric.Float64Histogram
+	parts            metric.Int64Histogram
+	bytesIn          metric.Int64Counter
+	bytesOut         metric.Int64Counter
+	deferred         metric.Int64Counter
+	orderDeferred    metric.Int64Counter
+	over             metric.Int64Counter
+	nonReducing      metric.Int64Counter
+	earlyStop        metric.Int64Counter
+	discarded        metric.Int64Counter
+	rewriteBackoff   metric.Int64Counter
+	plans            metric.Int64Counter
+	planParts        metric.Int64Histogram
+	planBytes        metric.Int64Histogram
+	outputs          metric.Int64Histogram
+	refused          metric.Int64Counter
+	recordPaths      metric.Int64Counter
+	recordBatch      metric.Int64Histogram
+	activeBuilds     metric.Int64UpDownCounter
+	recordDecision   metric.Int64Counter
+	recordScheduling metric.Int64Counter
+	promotionWait    metric.Float64Histogram
+	promotionSince   metric.Int64Gauge
+	recordWorkspace  metric.Int64Histogram
+	recordSeals      metric.Int64Counter
+	recordSpill      metric.Int64Counter
 }
 
 // RecordPath counts decisions, starts, fallbacks and publications by record merge path.
@@ -210,6 +216,28 @@ func (m *Merge) BuildStarted(ctx context.Context, sig string) func() {
 func (m *Merge) RecordDecision(ctx context.Context, sig, mode, reason string) {
 	m.recordDecision.Add(ctx, 1, tenantSignalAttr(ctx, sig),
 		metric.WithAttributes(attribute.String("mode", mode), attribute.String("reason", reason)))
+}
+
+// RecordScheduling counts ordinary record merge outcomes by tier and scheduling trigger.
+func (m *Merge) RecordScheduling(ctx context.Context, sig, tier, trigger, outcome string) {
+	m.recordScheduling.Add(ctx, 1, tenantSignalAttr(ctx, sig), metric.WithAttributes(
+		attribute.String("tier", tier), attribute.String("trigger", trigger), attribute.String("outcome", outcome)))
+}
+
+// RecordPromotionWait records how long a wider merge tier waited before a job started.
+func (m *Merge) RecordPromotionWait(ctx context.Context, sig, tier string, elapsed time.Duration) {
+	m.promotionWait.Record(ctx, max(elapsed.Seconds(), 0), tenantSignalAttr(ctx, sig),
+		metric.WithAttributes(attribute.String("tier", tier)))
+}
+
+// RecordPromotionPendingSince records the Unix timestamp of a pending promotion, or zero.
+func (m *Merge) RecordPromotionPendingSince(ctx context.Context, sig, tier string, since time.Time) {
+	var seconds int64
+	if !since.IsZero() {
+		seconds = since.Unix()
+	}
+	m.promotionSince.Record(ctx, seconds, tenantSignalAttr(ctx, sig),
+		metric.WithAttributes(attribute.String("tier", tier)))
 }
 
 // RecordWorkspace observes a planned, granted, or measured quantity for a record merge.
@@ -775,7 +803,13 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		bytes:             b.counter("storage.flush.bytes", "part bytes written by flushes", "By"),
 	}
 	merge := &Merge{
-		recordDecision: b.counter("storage.merge.record.decisions", "Record merge planning and admission decisions", "{attempt}"),
+		recordDecision:   b.counter("storage.merge.record.decisions", "Record merge planning and admission decisions", "{attempt}"),
+		recordScheduling: b.counter("storage.merge.record.scheduling", "Record compaction scheduling outcomes by tier", "{attempt}"),
+		promotionWait: b.f64hist("storage.merge.record.promotion.wait",
+			"Time from discovering eligible record promotion work to starting a build",
+			0.01, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 21600),
+		promotionSince: b.gauge("storage.merge.record.promotion.pending_since",
+			"Unix time of the first pending record promotion at a tier, zero when idle", "s"),
 		recordWorkspace: b.i64hist("storage.merge.record.workspace.bytes", "Record merge planned, granted, and observed bytes", "By",
 			1<<20, 4<<20, 16<<20, 32<<20, 64<<20, 128<<20, 256<<20, 512<<20, 1<<30, 2<<30, 4<<30, 8<<30, 16<<30, 32<<30, 64<<30),
 		recordSeals:   b.counter("storage.merge.record.seals", "Early record merge output seals by limit", "{part}"),
