@@ -62,9 +62,10 @@ type recordPartStreamWriter struct {
 	identityBytes int64
 	idScratch     []byte
 
-	sinks         []*columnSink
-	mergedBlooms  []*bloom.Filter
-	granuleBlooms []*granuleBloomWriter
+	sinks                 []*columnSink
+	mergedBlooms          []*bloom.Filter
+	granuleBlooms         []*granuleBloomWriter
+	logBloomBudgetPercent int
 
 	// lengthCols maps byte columns to their optional part-only length column.
 	lengthCols []int
@@ -191,18 +192,50 @@ func (e *Engine) newHorizontalWriter(
 		return nil, err
 	}
 	w.reuseBlooms(reuse)
-	if !e.hybridMerge() {
-		return w, nil
-	}
-	byteLimit := e.horizontalByteGranuleBytes()
+	tier := e.logMergeTier(src)
+	w.logBloomBudgetPercent = tier.BloomBudgetPercent
 	for k := range e.cfg.Schema.numBytes() {
-		col := colSchemaIdx + e.cfg.Schema.numInts() + k
-		if err := w.w.BoundByteGranules(col, byteLimit); err != nil {
-			w.abort()
-			return nil, err
+		column := e.cfg.Schema.byteColumn(k)
+		var byteLimit int
+		if e.hybridMerge() {
+			byteLimit = e.horizontalByteGranuleBytes()
+		}
+		if column.Bloom == BloomFullText {
+			w.configureBodyBloom(ctx, k, column.Name, tier)
+			if tier.BodyChunkBytes > 0 {
+				byteLimit = tier.BodyChunkBytes
+			}
+		}
+		if byteLimit > 0 {
+			col := colSchemaIdx + e.cfg.Schema.numInts() + k
+			if err := w.w.BoundByteGranules(col, byteLimit); err != nil {
+				w.abort()
+				return nil, err
+			}
 		}
 	}
 	return w, nil
+}
+
+func (w *recordPartStreamWriter) configureBodyBloom(ctx context.Context, k int, column string, tier LogMergeTier) {
+	g := w.granuleBlooms[k]
+	if g == nil {
+		return
+	}
+	switch tier.BodyBloom {
+	case BodyBloomLegacy:
+		return
+	case BodyBloomPartOnly:
+		g.partOnly = true
+	case BodyBloomPaged:
+		b := w.e.cfg.Backend
+		if backend.IsNodeLocal(b) && backend.StreamsWrites(b) {
+			g.pages = &bloomPagesWriter{backend: b, open: func() (backend.ObjectWriter, error) {
+				return backend.CreateObjectDeferred(ctx, b, bloomPagesKey(w.prefix, column))
+			}}
+			g.rate = tier.BloomFalsePositiveRate
+		}
+	}
 }
 
 func (e *Engine) horizontalByteGranuleBytes() int {
@@ -461,7 +494,18 @@ func identityBytes(s signal.Series, scratch *[]byte) int64 {
 }
 
 // abort releases the part's in-flight column objects; a no-op once the part is written.
-func (w *recordPartStreamWriter) abort() { w.w.Abort() }
+func (w *recordPartStreamWriter) abort() {
+	w.w.Abort()
+	w.abortBloomPages()
+}
+
+func (w *recordPartStreamWriter) abortBloomPages() {
+	for _, g := range w.granuleBlooms {
+		if g != nil {
+			g.pages.abort()
+		}
+	}
+}
 
 // sealedPart is a synced private merge output. If its metadata fits the handoff budget, part
 // holds its reader and indexes. Other outputs open after the merge has finished its input scan.
@@ -481,6 +525,7 @@ const sealedPartBytes = int64(unsafe.Sizeof(sealedPart{})) + 64
 // only for rows it is about to append, so an empty one is a bug: it would burn a part id and leave an
 // unreadable prefix.
 func (w *recordPartStreamWriter) finish(ctx context.Context, handoffLimit int64) (_ sealedPart, err error) {
+	defer w.abortBloomPages()
 	if w.rows == 0 {
 		w.abort()
 
@@ -515,7 +560,7 @@ func (w *recordPartStreamWriter) finish(ctx context.Context, handoffLimit int64)
 	if err := w.writeBlooms(ctx, p); err != nil {
 		return sealedPart{}, err
 	}
-	if err := writeGranuleBlooms(ctx, b, prefix, schema, w.granuleBlooms); err != nil {
+	if err := w.writeMergeGranuleBlooms(ctx); err != nil {
 		return sealedPart{}, err
 	}
 
@@ -552,6 +597,28 @@ func (w *recordPartStreamWriter) finish(ctx context.Context, handoffLimit int64)
 		}
 	}
 	return sealed, nil
+}
+
+func (w *recordPartStreamWriter) writeMergeGranuleBlooms(ctx context.Context) error {
+	percent := w.logBloomBudgetPercent
+	if percent <= 0 {
+		percent = 6
+	}
+	allowance := w.w.StoredColumnBytes() / 100 * int64(min(percent, 100))
+	b := w.e.cfg.Backend
+	for k, g := range w.granuleBlooms {
+		column := w.e.cfg.Schema.byteColumn(k).Name
+		if g != nil && g.pages != nil {
+			if g.indexed && g.granules > 1 {
+				if err := g.pages.finish(ctx, bloomDirectoryKey(w.prefix, column), allowance); err != nil {
+					return errors.Wrapf(err, "write paged granule bloom %q", column)
+				}
+			}
+		} else if err := g.write(ctx, b, w.prefix, column); err != nil {
+			return errors.Wrapf(err, "write granule bloom %q", column)
+		}
+	}
+	return nil
 }
 
 func (w *recordPartStreamWriter) writeBlooms(ctx context.Context, p *part) error {

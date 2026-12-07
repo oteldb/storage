@@ -74,12 +74,8 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 	var held int64
 	for k, tests := range p.granuleBloomPredicates(part.schema) {
 		col := part.schema.byteColumn(k)
-		key := granuleBloomKey(part.prefix, col.Name)
-		n := granuleBloomSize(ctx, part.be, key)
-		if n < granuleBloomHeader+granuleBloomCRC || n > granuleBloomMaxSize {
-			continue
-		}
-		if p.memory != nil && !p.memory.hasRoom(fetchAdd(columnWorkspace, n+granuleBloomDecodeSpace+granuleBloomQuerySpace)) {
+		size, paged := bloomIndexSize(ctx, part, col)
+		if size == 0 {
 			continue
 		}
 		if rejects == nil {
@@ -89,14 +85,11 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 			held = granuleBloomQuerySpace
 			rejects = make([]rowRange, 0, granuleBloomMaxRejects)
 		}
-		if err := p.memory.reserve(n + granuleBloomDecodeSpace); err != nil {
-			continue
+		if paged {
+			rejects = p.readBloomPages(ctx, part, col, tests, size, columnWorkspace, rejects)
+		} else {
+			rejects = p.readLegacyBloom(ctx, part, col, tests, size, columnWorkspace, rejects)
 		}
-		data, err := backend.ReadViewAt(ctx, part.be, key, 0, n)
-		if err == nil && int64(len(data)) == n {
-			rejects = appendBloomRejects(rejects, data, part.reader.RowCount(), col.Bloom, tests)
-		}
-		p.memory.release(n + granuleBloomDecodeSpace)
 	}
 	if len(rejects) == 0 {
 		p.memory.release(held)
@@ -114,7 +107,39 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 	return merged, held
 }
 
+func bloomIndexSize(ctx context.Context, part *part, col Column) (int64, bool) {
+	if col.Bloom == BloomFullText {
+		if size, _, _ := backend.NativeSizeOf(ctx, part.be, bloomDirectoryKey(part.prefix, col.Name)); size > 0 && size <= bloomDirectoryBytes {
+			return size, true
+		}
+	}
+	n := granuleBloomSize(ctx, part.be, granuleBloomKey(part.prefix, col.Name))
+	if n < granuleBloomHeader+granuleBloomCRC || n > granuleBloomMaxSize {
+		return 0, false
+	}
+	return n, false
+}
+
+func (p *fetchPlan) readLegacyBloom(
+	ctx context.Context, part *part, col Column, tests []fetch.Condition, size, columnWorkspace int64, dst []rowRange,
+) []rowRange {
+	work := size + granuleBloomDecodeSpace
+	if !p.memory.hasRoom(fetchAdd(columnWorkspace, work)) || p.memory.reserve(work) != nil {
+		return dst
+	}
+	defer p.memory.release(work)
+	data, err := backend.ReadViewAt(ctx, part.be, granuleBloomKey(part.prefix, col.Name), 0, size)
+	if err != nil || int64(len(data)) != size {
+		return dst
+	}
+	return appendBloomRejects(dst, data, part.reader.RowCount(), col.Bloom, tests)
+}
+
 func appendBloomRejects(dst []rowRange, data []byte, rows int, mode BloomMode, tests []fetch.Condition) []rowRange {
+	return appendBloomRejectsInRange(dst, data, 0, rows, mode, tests)
+}
+
+func appendBloomRejectsInRange(dst []rowRange, data []byte, first, rows int, mode BloomMode, tests []fetch.Condition) []rowRange {
 	if len(data) < granuleBloomHeader+granuleBloomCRC || data[0] != granuleBloomVersion ||
 		uint64(binary.LittleEndian.Uint32(data[1:])) != uint64(len(data)) {
 		return dst
@@ -125,7 +150,7 @@ func appendBloomRejects(dst []rowRange, data []byte, rows int, mode BloomMode, t
 	}
 	body = body[granuleBloomHeader:]
 	start := len(dst)
-	pos := 0
+	pos := first
 	for len(body) > 0 && len(dst) < cap(dst) {
 		n, width := binary.Uvarint(body)
 		if width <= 0 || len(body)-width < 4 || n == 0 || n > uint64(rows-pos) {

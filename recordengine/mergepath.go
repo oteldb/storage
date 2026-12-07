@@ -106,6 +106,7 @@ func (e *Engine) mergeWriterGrowth(src []*part) (horizontal, largestBloomColumn 
 		horizontal = buildbudget.Add(horizontal, buildbudget.Mul(partsBytes(src), 2))
 	}
 
+	bodyChunk := e.logMergeTier(src).BodyChunkBytes
 	for k := range e.cfg.Schema.numBytes() {
 		col := e.cfg.Schema.byteColumn(k)
 		var raw, filterBytes int64
@@ -121,9 +122,14 @@ func (e *Engine) mergeWriterGrowth(src []*part) (horizontal, largestBloomColumn 
 		// Repeated values can have a large logical footprint but only need a
 		// small dictionary and encoded frame in the output writer.
 		staging := buildbudget.Mul(raw, 4)
+		limit := 0
 		if e.hybridMerge() {
-			stagingCap := int64(block.DefaultSharedDictBytes + 4*e.horizontalByteGranuleBytes())
-			staging = min(staging, stagingCap)
+			limit = e.horizontalByteGranuleBytes()
+		}
+		if col.Bloom == BloomFullText && bodyChunk > 0 {
+			staging = min(staging, bodyStagingBound(src, col.Name, int64(bodyChunk)))
+		} else if limit > 0 {
+			staging = min(staging, buildbudget.Add(block.DefaultSharedDictBytes, buildbudget.Mul(int64(limit), 4)))
 		}
 		horizontal = buildbudget.Add(horizontal, staging)
 		if col.Bloom == BloomNone {
@@ -148,4 +154,27 @@ func (g *mergeGrant) mode() string {
 		return "vertical"
 	}
 	return "horizontal"
+}
+
+// A wide single body keeps its own chunk even when it exceeds the configured target.
+func bodyStagingBound(src []*part, name string, chunkBytes int64) int64 {
+	for _, p := range src {
+		desc, ok := p.reader.ColumnDescByName(name)
+		if !ok {
+			continue
+		}
+		if desc.Const {
+			chunkBytes = max(chunkBytes, int64(len(desc.ConstBytes)))
+			continue
+		}
+		if !desc.HasSizing {
+			return math.MaxInt64
+		}
+		granuleRaw := desc.Sizing.MaxGranuleRaw
+		if granuleRaw <= 0 {
+			granuleRaw = desc.Sizing.StreamRaw
+		}
+		chunkBytes = max(chunkBytes, desc.DictRaw, granuleRaw)
+	}
+	return buildbudget.Add(block.DefaultSharedDictBytes, buildbudget.Mul(chunkBytes, 4))
 }

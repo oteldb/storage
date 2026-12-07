@@ -107,6 +107,9 @@ func (e *Engine) mergeJobs(
 	space := diskguard.New(diskguard.Reserve{Bytes: e.cfg.MinFreeBytes, Inodes: e.cfg.MinFreeInodes})
 	const tapeObjects = 1
 	objects := e.flushObjectsPerPart() + tapeObjects
+	if e.cfg.LogMerge.Small.BodyBloom == BodyBloomPaged || e.cfg.LogMerge.Large.BodyBloom == BodyBloomPaged {
+		objects += 2 // the body Bloom pages and their directory.
+	}
 	bytes, inodes := parallelMergeDiskBytes(first.parts), int64(len(first.parts))*objects
 	for range limit - 1 {
 		next := e.selectMergePartsProfile(remaining, opts, capBytes, profile, maxTierParts)
