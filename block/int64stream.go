@@ -96,7 +96,7 @@ func (d *Decoder) Int64StreamBound() (retained, transient int64, ok bool) {
 	encodedDir = satAdd(encodedDir, satMul(int64(dir.granules), binary.MaxVarintLen64))
 	transient = max(transient, encodedDir)
 	if src := dir.src; src != nil && !backend.RangesNatively(src.ctx, src.b, src.key) {
-		whole := satAdd(src.base, int64(dir.frameOff[len(dir.frameOff)-1]))
+		whole := satAdd(src.base, dir.frameOff[len(dir.frameOff)-1])
 		whole = satAdd(whole, encodedDir)
 		transient = max(transient, satAdd(satMul(whole, 2), int64(compress.DecodeWorkspace)))
 	}

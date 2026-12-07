@@ -75,16 +75,11 @@ func (r *PartReader) ScanBound(ctx context.Context, name string, window int64) (
 		open = desc.Bytes - desc.DictOff + desc.DictRaw + slack
 	}
 
-	n := 4 * (3*sz.NumFrames + 1 + 3*sz.NumGranules)
+	rows := int64(r.manifest.RowCount)
+	n := sizedDirectoryBytes(desc, rows)
 	n += desc.DictRaw + (binary.MaxVarintLen32+24)*desc.DictEntries
 	if desc.CompactDir {
 		open += compactDirOpenBytes(desc)
-	}
-	if desc.MaxBlockRows > 0 {
-		n -= 12 * sz.NumGranules
-		n += chunkGeometryBound(desc, int64(r.manifest.RowCount))
-	} else if desc.TimeBounds {
-		n += 16 * sz.NumGranules
 	}
 
 	switch {
@@ -104,7 +99,7 @@ func (r *PartReader) ScanBound(ctx context.Context, name string, window int64) (
 	n += 2 * (sz.MaxFrameRaw + slack)
 
 	// The granule count is ceil(rows / granule rows), so a granule holds fewer than rows / (count-1).
-	rows, granules := int64(r.manifest.RowCount), sz.NumGranules
+	granules := sz.NumGranules
 	if desc.MaxBlockRows > 0 {
 		rows = min(rows, int64(desc.MaxBlockRows))
 	} else if granules > 1 {
@@ -125,7 +120,7 @@ func (d *Decoder) ResidentBytes() int64 {
 	var maxFrame, maxRaw int64
 
 	for f := 0; f+1 < len(dir.frameOff); f++ {
-		maxFrame = max(maxFrame, int64(dir.frameOff[f+1]-dir.frameOff[f]))
+		maxFrame = max(maxFrame, dir.frameOff[f+1]-dir.frameOff[f])
 
 		if dir.frameRaw != nil {
 			maxRaw = max(maxRaw, int64(dir.frameRaw[f]))
@@ -140,7 +135,7 @@ func (d *Decoder) ResidentBytes() int64 {
 	case dir.data != nil:
 		n += int64(len(dir.data))
 	case dir.src != nil && dir.src.window > 0 && len(dir.frameOff) > 0:
-		n += min(max(dir.src.window, maxFrame), int64(dir.frameOff[len(dir.frameOff)-1]))
+		n += min(max(dir.src.window, maxFrame), dir.frameOff[len(dir.frameOff)-1])
 	default:
 		n += maxFrame
 	}
@@ -214,7 +209,7 @@ func (s *frameSource) fill(f int, off, n int64) error {
 	hi := off + n
 
 	for j := f + 1; j < len(s.frameOff)-1; j++ {
-		end := int64(s.frameOff[j+1])
+		end := s.frameOff[j+1]
 		if end-off > s.window {
 			break
 		}

@@ -148,15 +148,15 @@ func TestColumnScanWindowBoundsTheBuffer(t *testing.T) {
 
 			// A window of 1 cannot hold a frame, and a frame is indivisible: it is served alone
 			// rather than refused, so the buffer is one frame rather than one byte.
-			assert.LessOrEqual(t, src.hi-src.lo, max(window, int64(frameLen(scan.streams.dir))),
+			assert.LessOrEqual(t, src.hi-src.lo, max(window, frameLen(scan.streams.dir)),
 				"the read-ahead buffer outran its window")
 		})
 	}
 }
 
 // frameLen is the largest frame in the directory, the floor a window cannot go below.
-func frameLen(dir blockDir) int32 {
-	var n int32
+func frameLen(dir blockDir) int64 {
+	var n int64
 
 	for i := range len(dir.frameOff) - 1 {
 		n = max(n, dir.frameOff[i+1]-dir.frameOff[i])

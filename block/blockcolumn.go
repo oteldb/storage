@@ -198,7 +198,7 @@ type blockDir struct {
 	minKeys, maxKeys []int64
 	chunks           *chunkGeometry
 	granules         int
-	frameOff         []int32  // cumulative byte offsets into data; len == nFrames+1
+	frameOff         []int64  // cumulative byte offsets into data; len == nFrames+1
 	frameCRC         []uint32 // per frame: CRC32C over its compressed bytes; nil when unchecked
 	gFrame           []int32  // per granule: owning frame; nil in the legacy layout
 	gOff             []int32  // per granule: byte offset within the decompressed frame
@@ -235,7 +235,7 @@ func (d blockDir) frame(f int) ([]byte, error) {
 
 	if d.src == nil {
 		raw = d.data[lo:hi]
-	} else if raw, err = d.src.frame(f, int64(lo), int64(hi-lo)); err != nil {
+	} else if raw, err = d.src.frame(f, lo, hi-lo); err != nil {
 		return nil, err
 	}
 
@@ -278,7 +278,7 @@ func (d blockDir) residentBytes() int64 {
 	if d.chunks != nil {
 		chunks = d.chunks.bytes()
 	}
-	return chunks + 4*int64(len(d.frameOff)+len(d.frameCRC)+len(d.frameRaw)) +
+	return chunks + 8*int64(len(d.frameOff)) + 4*int64(len(d.frameCRC)+len(d.frameRaw)) +
 		4*int64(len(d.gFrame)+len(d.gOff)+len(d.gLen)) + 8*int64(len(d.rowStarts)+len(d.minKeys)+len(d.maxKeys))
 }
 
@@ -443,7 +443,7 @@ type dirCursor struct {
 	pos    int
 	// dataMax bounds the frames' total compressed length. It is not len(object) in general: under
 	// the footer layout the cursor reads a directory that is a fraction of the bytes it describes.
-	dataMax int
+	dataMax int64
 }
 
 // u32 reads a fixed little-endian uint32 (a frame checksum).
@@ -485,7 +485,7 @@ func parseFramedDir(object []byte, chk dirCheck) (blockDir, error) {
 		return d, nil
 	}
 
-	d, pos, total, err := parseFramedDirFields(object, len(object), chk)
+	d, pos, total, err := parseFramedDirFields(object, int64(len(object)), chk)
 	if err != nil {
 		return blockDir{}, err
 	}
@@ -502,11 +502,11 @@ func parseFramedDir(object []byte, chk dirCheck) (blockDir, error) {
 		return blockDir{}, err
 	}
 
-	if pos+total > len(object) {
+	if total > int64(len(object)-pos) {
 		return blockDir{}, errors.Wrap(ErrCorrupt, "block dir data exceeds object")
 	}
 
-	d.data = object[pos : pos+total]
+	d.data = object[pos : pos+int(total)]
 
 	return d, nil
 }
@@ -550,7 +550,7 @@ func parseDetachedDir(dir []byte, frameBytes int64, chk dirCheck) (blockDir, err
 		return parseCompactDir(dir, frameBytes, chk)
 	}
 
-	d, pos, total, err := parseFramedDirFields(dir, int(frameBytes), chk)
+	d, pos, total, err := parseFramedDirFields(dir, frameBytes, chk)
 	if err != nil {
 		return blockDir{}, err
 	}
@@ -571,7 +571,7 @@ func parseDetachedDir(dir []byte, frameBytes int64, chk dirCheck) (blockDir, err
 		return blockDir{}, err
 	}
 
-	if int64(total) != frameBytes {
+	if total != frameBytes {
 		return blockDir{}, errors.Wrapf(ErrCorrupt, "block dir frames total %d, want %d", total, frameBytes)
 	}
 
@@ -582,7 +582,7 @@ func parseDetachedDir(dir []byte, frameBytes int64, chk dirCheck) (blockDir, err
 // directory (without its data), the byte position just past the fields, and the frames' total
 // compressed length. dataMax bounds that total — the byte count available to the frames, which is
 // the object itself in the leading layout and the region before the directory in the footer one.
-func parseFramedDirFields(dir []byte, dataMax int, chk dirCheck) (blockDir, int, int, error) {
+func parseFramedDirFields(dir []byte, dataMax int64, chk dirCheck) (blockDir, int, int64, error) {
 	c := dirCursor{object: dir, dataMax: dataMax}
 
 	nGranules64, err := c.uvarint("nGranules")
@@ -620,8 +620,8 @@ func parseFramedDirFields(dir []byte, dataMax int, chk dirCheck) (blockDir, int,
 
 	nGranules, nFrames := int(nGranules64), int(nFrames64)
 
-	// One allocation for all five index arrays.
-	slots := 2*nFrames + 1
+	// Frame offsets are object-relative. Only within-frame indexes fit in 32 bits.
+	slots := nFrames
 	if chk.maxBlockRows == 0 {
 		slots += 3 * nGranules
 	}
@@ -629,15 +629,15 @@ func parseFramedDirFields(dir []byte, dataMax int, chk dirCheck) (blockDir, int,
 	d := blockDir{
 		blockRows: int(blockRows64),
 		granules:  nGranules,
-		frameOff:  buf[:nFrames+1],
-		frameRaw:  buf[nFrames+1 : 2*nFrames+1],
+		frameOff:  make([]int64, nFrames+1),
+		frameRaw:  buf[:nFrames],
 		legacyMax: unlimited,
 	}
 
 	if chk.maxBlockRows == 0 {
-		d.gFrame = buf[2*nFrames+1 : 2*nFrames+1+nGranules]
-		d.gOff = buf[2*nFrames+1+nGranules : 2*nFrames+1+2*nGranules]
-		d.gLen = buf[2*nFrames+1+2*nGranules:]
+		d.gFrame = buf[nFrames : nFrames+nGranules]
+		d.gOff = buf[nFrames+nGranules : nFrames+2*nGranules]
+		d.gLen = buf[nFrames+2*nGranules:]
 	} else if nFrames != nGranules {
 		return blockDir{}, 0, 0, errors.Wrap(ErrCorrupt, "chunks must use independent frames")
 	}
@@ -664,8 +664,9 @@ func parseFramedDirFields(dir []byte, dataMax int, chk dirCheck) (blockDir, int,
 
 // readFrameTable reads the per-frame (granule count, compressed length) pairs, filling d.frameOff and
 // d.gFrame, and returns the frames' total compressed byte length.
-func readFrameTable(c *dirCursor, d *blockDir, nFrames int, sz *ColumnSizing) (int, error) {
-	total, g, largest := 0, 0, uint64(0)
+func readFrameTable(c *dirCursor, d *blockDir, nFrames int, sz *ColumnSizing) (int64, error) {
+	var total int64
+	g, largest := 0, uint64(0)
 
 	for f := range nFrames {
 		count, err := c.uvarint("frame granules")
@@ -703,21 +704,14 @@ func readFrameTable(c *dirCursor, d *blockDir, nFrames int, sz *ColumnSizing) (i
 			}
 		}
 
-		// Bound each length and the running total against the bytes available to the frames so a
-		// corrupt uvarint cannot overflow into a negative span (which would panic the data slice in
-		// the caller).
-		if clen > uint64(c.dataMax) {
-			return 0, errors.Wrapf(ErrCorrupt, "frame %d len too large", f)
-		}
-
-		largest = max(largest, clen)
-
-		total += int(clen)
-		if total < 0 || total > c.dataMax {
+		// Check against the remaining bytes before adding a length from disk.
+		if c.dataMax < total || clen > uint64(c.dataMax-total) {
 			return 0, errors.Wrapf(ErrCorrupt, "frame %d data exceeds object", f)
 		}
 
-		d.frameOff[f+1] = int32(total)
+		largest = max(largest, clen)
+		total += int64(clen)
+		d.frameOff[f+1] = total
 	}
 
 	if g != d.granules {
@@ -821,7 +815,7 @@ func parseLegacyDir(object []byte, frameMax int64) (blockDir, error) {
 		return blockDir{}, errors.Wrapf(ErrCorrupt, "block dir nBlocks %d exceeds object", nBlocks64)
 	}
 
-	offsets := make([]int32, nBlocks+1)
+	offsets := make([]int64, nBlocks+1)
 
 	total := 0
 
@@ -833,21 +827,15 @@ func parseLegacyDir(object []byte, frameMax int64) (blockDir, error) {
 
 		pos += n
 
-		// Bound each length and the running total against the object so a corrupt uvarint cannot
-		// overflow int(l64) into a negative span (which would panic the data slice below).
-		if l64 > uint64(len(object)) {
-			return blockDir{}, errors.Wrapf(ErrCorrupt, "block dir len %d too large", i)
-		}
-
-		total += int(l64)
-		if total < 0 || total > len(object) {
+		if l64 > uint64(len(object)-total) {
 			return blockDir{}, errors.Wrapf(ErrCorrupt, "block dir data %d exceeds object", i)
 		}
 
-		offsets[i+1] = int32(total)
+		total += int(l64)
+		offsets[i+1] = int64(total)
 	}
 
-	if pos+total > len(object) {
+	if total > len(object)-pos {
 		return blockDir{}, errors.Wrap(ErrCorrupt, "block dir data exceeds object")
 	}
 

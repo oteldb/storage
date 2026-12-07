@@ -115,7 +115,7 @@ func TestColumnInputSizeMatchesDirectory(t *testing.T) {
 
 				var maxBytes, maxRaw, maxGran int64
 				for f := range len(dir.frameOff) - 1 {
-					maxBytes = max(maxBytes, int64(dir.frameOff[f+1]-dir.frameOff[f]))
+					maxBytes = max(maxBytes, dir.frameOff[f+1]-dir.frameOff[f])
 					maxRaw = max(maxRaw, int64(dir.frameRaw[f]))
 				}
 

@@ -98,7 +98,7 @@ func (s *frameSource) fillReader(off, n int64) error {
 	}
 	if int64(cap(s.ahead)) < n {
 		putRangeBuffer(s.ahead)
-		limit := min(max(s.window, n), int64(s.frameOff[len(s.frameOff)-1]))
+		limit := min(max(s.window, n), s.frameOff[len(s.frameOff)-1])
 		s.ahead = getRangeBuffer(n, limit)
 	}
 	s.ahead = s.ahead[:int(n)]
