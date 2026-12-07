@@ -95,7 +95,7 @@ func int64CursorDecoder(codec chunk.Codec, rows int, stream []byte) *Decoder {
 	c := compress.NewCompressor(compress.AlgorithmNone, compress.LevelFast)
 	data := c.Compress(nil, stream)
 	return &Decoder{rows: rows, kind: KindInt64, codec: codec, streams: newBlockStreams(blockDir{
-		blockRows: rows, granules: 1, frameOff: []int32{0, int32(len(data))}, data: data, legacyMax: int64(len(stream)),
+		blockRows: rows, granules: 1, frameOff: []int64{0, int64(len(data))}, data: data, legacyMax: int64(len(stream)),
 	}, c)}
 }
 

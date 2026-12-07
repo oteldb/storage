@@ -28,7 +28,7 @@ func TestFrameSourceCachePolicy(t *testing.T) {
 			cached := backend.Cached(counter, 4096)
 			for range 2 {
 				source := &frameSource{ctx: t.Context(), b: cached, key: "column", window: tt.window,
-					frameOff: []int32{0, 1024, 2048}}
+					frameOff: []int64{0, 1024, 2048}}
 				frame, err := source.frame(0, 0, 1024)
 				require.NoError(t, err)
 				require.Equal(t, bytes.Repeat([]byte{1}, 1024), frame)

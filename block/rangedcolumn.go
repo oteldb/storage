@@ -362,7 +362,7 @@ func readLeadingDir(
 		d.dataOff = off + int64(len(raw))
 		return d, nil
 	}
-	d, pos, total, err := parseFramedDirFields(raw, int(size), chk)
+	d, pos, total, err := parseFramedDirFields(raw, size, chk)
 	if err != nil {
 		return blockDir{}, err
 	}
@@ -379,8 +379,8 @@ func readLeadingDir(
 		return blockDir{}, err
 	}
 
-	if int64(pos)+int64(total) != size {
-		return blockDir{}, errors.Wrapf(ErrCorrupt, "block dir describes %d bytes, object holds %d", int64(pos)+int64(total), size)
+	if total != size-int64(pos) {
+		return blockDir{}, errors.Wrapf(ErrCorrupt, "block dir describes %d frame bytes, object holds %d", total, size-int64(pos))
 	}
 
 	d.dataOff = off + int64(pos)
@@ -457,7 +457,7 @@ type frameSource struct {
 	// Read-ahead, off when window is 0. frameOff is the directory's frame table, so a window is
 	// snapped to a frame boundary and a frame is never held in halves.
 	window      int64
-	frameOff    []int32
+	frameOff    []int64
 	ahead       []byte
 	lo, hi      int64 // data-region extent ahead covers
 	reader      backend.ObjectReader

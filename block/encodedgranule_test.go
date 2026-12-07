@@ -105,7 +105,7 @@ func TestEncodedGranuleCopy(t *testing.T) {
 func encodedDecoder(kind Kind, codec chunk.Codec, rows int, data []byte) *Decoder {
 	comp := compress.NewCompressor(compress.AlgorithmNone, compress.LevelFast)
 	frame := comp.Compress(nil, data)
-	dir := blockDir{blockRows: rows, rowStarts: []int64{0, int64(rows)}, granules: 1, frameOff: []int32{0, int32(len(frame))}, frameRaw: []int32{int32(len(data))}, frameCRC: []uint32{crc32.Checksum(frame, castagnoli)}, data: frame}
+	dir := blockDir{blockRows: rows, rowStarts: []int64{0, int64(rows)}, granules: 1, frameOff: []int64{0, int64(len(frame))}, frameRaw: []int32{int32(len(data))}, frameCRC: []uint32{crc32.Checksum(frame, castagnoli)}, data: frame}
 	return &Decoder{kind: kind, codec: codec, rows: rows, streams: newBlockStreams(dir, comp)}
 }
 

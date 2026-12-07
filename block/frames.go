@@ -50,7 +50,7 @@ func (r *ColumnReader) Frames() ([]FrameExtent, error) {
 		out = append(out, FrameExtent{
 			StartRow: lo,
 			EndRow:   hi,
-			Bytes:    int64(d.frameOff[f+1] - d.frameOff[f]),
+			Bytes:    d.frameOff[f+1] - d.frameOff[f],
 		})
 
 		g = h

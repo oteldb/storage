@@ -91,23 +91,7 @@ func sizedInput(desc ColumnDesc, rows int64) ColumnInputSize {
 	in.Resident = dict
 	in.MaxFrameBytes, in.MaxFrameRaw, in.MaxGranuleRaw = s.MaxFrameBytes, s.MaxFrameRaw, s.MaxGranuleRaw
 
-	// frameOff, frameRaw and (checked) frameCRC per frame, gFrame/gOff/gLen per granule: as
-	// [blockDir.residentBytes] counts them.
-	perFrame := int64(8)
-	if desc.Checked {
-		perFrame += 4
-	}
-
-	perGranule := int64(12)
-	if desc.MaxBlockRows > 0 {
-		perGranule = 0
-	}
-	in.DirBytes = satAdd(satAdd(4, satMul(perFrame, s.NumFrames)), satMul(perGranule, s.NumGranules))
-	if desc.MaxBlockRows > 0 {
-		in.DirBytes = satAdd(in.DirBytes, chunkGeometryBound(desc, rows))
-	} else if desc.TimeBounds {
-		in.DirBytes = satAdd(in.DirBytes, satMul(16, s.NumGranules))
-	}
+	in.DirBytes = sizedDirectoryBytes(desc, rows)
 
 	switch {
 	case desc.TrailerDict:
@@ -122,6 +106,29 @@ func sizedInput(desc ColumnDesc, rows int64) ColumnInputSize {
 		in.OpenBytes = satAdd(in.OpenBytes, compactDirOpenBytes(desc))
 	}
 	return in
+}
+
+func sizedDirectoryBytes(desc ColumnDesc, rows int64) int64 {
+	s := desc.Sizing
+	// frameOff, frameRaw and (checked) frameCRC per frame, gFrame/gOff/gLen per granule: as
+	// [blockDir.residentBytes] counts them.
+	perFrame := int64(12)
+	if desc.Checked {
+		perFrame += 4
+	}
+
+	perGranule := int64(12)
+	if desc.MaxBlockRows > 0 {
+		perGranule = 0
+	}
+	n := satAdd(satAdd(8, satMul(perFrame, s.NumFrames)), satMul(perGranule, s.NumGranules))
+	if desc.MaxBlockRows > 0 {
+		n = satAdd(n, chunkGeometryBound(desc, rows))
+	} else if desc.TimeBounds {
+		n = satAdd(n, satMul(16, s.NumGranules))
+	}
+
+	return n
 }
 
 // sourceWideInput charges a column without sizing as a whole read of its whole part. RawBytes counts
