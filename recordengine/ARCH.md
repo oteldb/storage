@@ -25,6 +25,18 @@ those are matchable. Profiles carry their profile-level attributes there, for th
 
 ## Merge selection and bounds
 
+`LogMerge` tunes horizontal log outputs by stored input size. Runs up to 64 MiB use the small
+layout. The facade can scope this setting to a tenant through `LogMergeTenant`. An output target
+applies within the existing ceiling when the projected output count can still reduce the inputs. The body-column chunk size can be bounded independently of other columns
+and the flush layout. The default settings retain the existing behavior.
+
+Paged body Blooms use a directory of contiguous row ranges and offsets into a single streamed
+object. Each page is checksummed and bounded at 256 KiB. Readers use timestamp marks to choose
+relevant pages and account for one page at a time. A stream that exceeds the configured percentage
+of stored column bytes is discarded before publication. Empty, unavailable or damaged filters
+leave the corresponding rows searchable. Whole-part filters and the original granule format are
+still supported.
+
 Records concatenate rows without deduplication; metrics resolve equal timestamps and can roll up
 values. Both select scored runs by stored column bytes inside the same 1h → 6h → 24h time ladder.
 At most 16 inputs join any merge, including retention, compression rewrites and straddler splits.

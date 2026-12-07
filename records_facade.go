@@ -84,7 +84,12 @@ func (s *Storage) recordEngineCached(
 		side = newSide()
 	}
 
-	limits := s.tenant.Resolve(s.normalizeTenant(tenantOfShard(tid))).Limits
+	tenantKey := s.normalizeTenant(tenantOfShard(tid))
+	limits := s.tenant.Resolve(tenantKey).Limits
+	var logMerge recordengine.LogMergeConfig
+	if sig == signal.Log && (s.opts.LogMergeTenant == "" || tenantKey == s.opts.LogMergeTenant) {
+		logMerge = s.opts.LogMerge
+	}
 	e := recordengine.New(recordengine.Config{
 		Tenant:            string(tenantOfShard(tid)),
 		Schema:            schema,
@@ -99,6 +104,7 @@ func (s *Storage) recordEngineCached(
 		Signal:            sig.String(),
 		MaxPartBytes:      partSizeOrDefault(limits.MaxPartSize),
 		MergeCeilingBytes: limits.MaxMergePartSize,
+		LogMerge:          logMerge,
 		MergeMemoryBytes:  s.mergeMemoryBytes(),
 		ReadAdmission:     s.recordReadAdmission,
 		ScanCache:         s.recordDecodeCache,

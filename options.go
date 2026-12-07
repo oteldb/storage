@@ -12,6 +12,7 @@ import (
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/cluster"
 	"github.com/oteldb/storage/encoding"
+	"github.com/oteldb/storage/recordengine"
 	"github.com/oteldb/storage/reliability"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/tenant"
@@ -273,6 +274,11 @@ type Options struct {
 	// MergeConcurrency caps background compaction without reducing flush or WAL sync fan-out.
 	// Zero uses MaintenanceConcurrency or its CPU-derived default.
 	MergeConcurrency int
+	// LogMerge optionally tunes horizontal log compaction by input size.
+	LogMerge recordengine.LogMergeConfig
+	// LogMergeTenant scopes the layout to one tenant. Empty applies it to all tenants.
+	LogMergeTenant signal.TenantID
+
 	// RecordVerticalMergeSignals selects workspace-based compaction for eligible log,
 	// trace, and exemplar parts. Nil enables traces and honors the legacy log switch.
 	// An explicit empty slice disables it for all signals.

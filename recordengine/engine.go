@@ -87,6 +87,8 @@ type Config struct {
 	// MergeCeilingBytes bounds merged parts in stored bytes, independently of flush size and memory.
 	// Zero derives the cap from free space, up to 16 GiB; negative disables disk sealing.
 	MergeCeilingBytes int64
+	// LogMerge optionally tunes horizontal log output by input size.
+	LogMerge LogMergeConfig
 	// MergeMemoryBytes bounds resident merge state. Zero derives a process share; negative is unbounded.
 	MergeMemoryBytes int64
 	// ReadAdmission caps reads across engines sharing this budget. A nil budget adds no shared cap.

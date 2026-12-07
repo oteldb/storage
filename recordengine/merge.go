@@ -532,7 +532,7 @@ func (e *Engine) compactStreamed(
 	ctx context.Context, src []*part, start, capBytes int64, grant *mergeGrant, trial *recordMergeTrial,
 ) ([]*part, error) {
 	ctx = obs.WithWritePhase(ctx, "record_merge")
-	partBytes := e.mergePartBytes(capBytes)
+	partBytes := e.horizontalPartTarget(src, e.mergePartBytes(capBytes))
 	runBytes := e.mergeRunBytes()
 
 	trial.start(src)

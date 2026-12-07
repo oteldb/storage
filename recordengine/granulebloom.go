@@ -43,6 +43,11 @@ type granuleBloomWriter struct {
 	part      *columnSink
 	partRows  int
 	partLimit int
+	pages     *bloomPagesWriter
+	partOnly  bool
+	rate      float64
+	filter    []byte
+	indexed   bool
 }
 
 func supportsGranuleBloom(col Column) bool {
@@ -58,7 +63,7 @@ func newGranuleBloomWriter(col Column) *granuleBloomWriter {
 
 func (w *granuleBloomWriter) observe(rows int, values [][]byte, counts []uint64) {
 	w.partRows += rows
-	if w.full {
+	if w.full || w.partOnly {
 		if w.partLimit > 0 {
 			w.part.bloom = nil
 			return
@@ -121,9 +126,26 @@ func (w *granuleBloomWriter) observeValue(value []byte) uint32 {
 func (w *granuleBloomWriter) encodeGranule(rows int) {
 	var f *bloom.Filter
 	filterBytes := 0
-	if w.pairs.n < granuleBloomMaxKeys {
-		f = bloom.New(w.pairs.n+1, falsePositiveRate(w.mode))
+	rate := w.rate
+	if !(rate > 0 && rate < 1) {
+		rate = falsePositiveRate(w.mode)
+	}
+	items := w.pairs.n + 1
+	if w.pairs.n < granuleBloomMaxKeys &&
+		(w.pages == nil || bloom.Bits(items, rate)/8+1+2*binary.MaxVarintLen64+4 <= granuleBloomDecodeSpace) {
+		f = bloom.New(items, rate)
 		filterBytes = f.EncodedBytes()
+	}
+	if w.pages != nil {
+		w.filter = w.filter[:0]
+		if f != nil && filterBytes <= granuleBloomDecodeSpace {
+			w.pairs.each(f.AddHashes)
+			w.filter = f.Encode(w.filter)
+			w.indexed = true
+		}
+		w.pages.append(rows, w.filter)
+		w.granules++
+		return
 	}
 	if w.data == nil {
 		w.data = make([]byte, granuleBloomHeader)
@@ -147,18 +169,25 @@ func (w *granuleBloomWriter) residentBytes() int64 {
 	if w == nil {
 		return 0
 	}
-	return int64(cap(w.data)) + int64(cap(w.pairs.slots))*16 + int64(cap(w.tok.attrs))*keyEntryBytes +
+	n := int64(cap(w.data)+cap(w.filter)) + int64(cap(w.pairs.slots))*16 + int64(cap(w.tok.attrs))*keyEntryBytes +
 		int64(cap(w.tok.text)+cap(w.tok.token))
+	if w.pages != nil {
+		n += int64(cap(w.pages.page) + 2*cap(w.pages.directory))
+	}
+	return n
 }
 
 func (w *granuleBloomWriter) write(ctx context.Context, b backend.Backend, prefix, column string) error {
 	if w == nil || w.granules < 2 {
 		return nil
 	}
-	w.data[0] = granuleBloomVersion
-	binary.LittleEndian.PutUint32(w.data[1:], uint32(len(w.data)+granuleBloomCRC))
-	w.data = binary.LittleEndian.AppendUint32(w.data, crc32.Checksum(w.data, granuleBloomChecksum))
-	return backend.WriteDeferred(ctx, b, granuleBloomKey(prefix, column), w.data)
+	return backend.WriteDeferred(ctx, b, granuleBloomKey(prefix, column), finishGranuleBloom(w.data))
+}
+
+func finishGranuleBloom(data []byte) []byte {
+	data[0] = granuleBloomVersion
+	binary.LittleEndian.PutUint32(data[1:], uint32(len(data)+granuleBloomCRC))
+	return binary.LittleEndian.AppendUint32(data, crc32.Checksum(data, granuleBloomChecksum))
 }
 
 func writeGranuleBlooms(ctx context.Context, b backend.Backend, prefix string, schema *Schema, filters []*granuleBloomWriter) error {
