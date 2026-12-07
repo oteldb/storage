@@ -179,8 +179,10 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 
 	profile := e.mergeProfile()
 	e.mergeFeedback.prune(src)
-	selected := e.selectMergePartsProfile(src, opts, capBytes, profile, maxTierParts)
+	selectRun := func(width int) []*part { return e.selectMergePartsProfile(src, opts, capBytes, profile, width) }
+	selected := selectRun(maxTierParts)
 	if len(selected) == 0 {
+		e.clearPromotionWaits(ctx)
 		if dropped == 0 {
 			if !e.speculativeMergeBackoff(opts, capBytes) {
 				e.idleMerges.Add(1)
@@ -211,7 +213,13 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 		start = retainFrom
 	}
 
-	first, err := e.admitFittingMergeJob(ctx, src, selected, opts, capBytes, start, profile, false)
+	var first recordMergeJob
+	if opts.Background && !opts.Force && !retentionStraddler(selected, retainFrom) {
+		first, err = e.admitPromotion(ctx, src, src, opts, capBytes, profile, false)
+	}
+	if err == nil && first.grant == nil {
+		first, err = e.admitFittingMergeJob(ctx, selected, opts, capBytes, start, false, "regular", selectRun)
+	}
 	if err != nil || first.grant == nil {
 		if err == nil {
 			if dropped > 0 {
@@ -223,7 +231,7 @@ func (e *Engine) mergeHeld(ctx context.Context, opts MergeOptions, abandoned *[]
 		return mergeResult{parts: dropped}, err
 	}
 	jobs := e.mergeJobs(ctx, first, src, opts, capBytes, start, profile)
-	return e.runMergeJobs(ctx, jobs, src, profile, stamp, capBytes, start, retainFrom, dropped, started, abandoned)
+	return e.runMergeJobs(ctx, jobs, src, profile, stamp, capBytes, start, opts, dropped, started, abandoned)
 }
 
 func (e *Engine) publishMergeJob(
@@ -233,12 +241,14 @@ func (e *Engine) publishMergeJob(
 	selected, trial, newParts, err := job.parts, job.trial, job.out, job.err
 
 	if errors.Is(err, errMergeNoGain) {
+		job.schedule.observe(ctx, e, "no_gain")
 		e.cfg.Obs.Merge.EarlyStop(ctx, e.cfg.Signal, trial.limit)
 		e.rejectMerge(ctx, src, selected, profile, capBytes, len(selected), trial.diskLimited, trial.discarded, trial.rowsPerOutput)
 		return mergeResult{}, nil
 	}
 
 	if errors.Is(err, errMergeDeclined) {
+		job.schedule.observe(ctx, e, "build_deferred")
 		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, job.grant.mode(), "deferred")
 		return e.deferMerge(ctx, 0, len(selected)), nil
 	}
@@ -248,6 +258,7 @@ func (e *Engine) publishMergeJob(
 	}
 
 	if !e.usefulMerge(selected, newParts) {
+		job.schedule.observe(ctx, e, "no_gain")
 		diskLimited := slices.ContainsFunc(newParts, func(p *part) bool { return p.mergeDiskSealed })
 		e.rejectMerge(ctx, src, selected, profile, capBytes, len(newParts), diskLimited, partsBytes(newParts),
 			partRows(newParts)/int64(len(newParts)))

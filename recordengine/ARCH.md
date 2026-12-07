@@ -30,8 +30,15 @@ values. Both select scored runs by stored column bytes inside the same 1h → 6h
 At most 16 inputs join any merge, including retention, compression rewrites and straddler splits.
 The count bound limits read windows, dictionaries and metadata independently of compression ratio.
 
-Within the narrowest eligible level, record runs maximize expected part reduction, then minimize
-stored bytes per expected part removed. The oldest input part ID breaks ties. An untried run
+Background planning favors the narrowest eligible level. After three published hourly reductions,
+the planner tries genuinely wider runs first and rotates between the 6h and 24h levels. A spare
+slot after an hourly job can also try a disjoint wider run. An unavailable promotion leaves the
+turn owed while ordinary selection can still proceed. A run serves the tier required by its time
+range when it publishes a reduction. Retention and forced work keep their own selection rules.
+Workers still use the same build and memory admission, with publication in batch order.
+
+Within a level, record runs maximize expected part reduction, then minimize stored bytes per
+expected part removed. The oldest input part ID breaks ties. An untried run
 assumes one output.
 The total / largest input multiplier must reach 1.7, with a spread guard.
 Rewrites totaling at most 128 KiB bypass those guards. Three consecutive selections with no

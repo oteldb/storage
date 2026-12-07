@@ -15,18 +15,23 @@ import (
 )
 
 type recordMergeJob struct {
-	parts   []*part
-	grant   *mergeGrant
-	trial   *recordMergeTrial
-	out     []*part
-	discard []*part
-	err     error
-	started time.Time
+	parts    []*part
+	grant    *mergeGrant
+	trial    *recordMergeTrial
+	out      []*part
+	discard  []*part
+	err      error
+	started  time.Time
+	schedule mergeSchedule
 }
 
 func (e *Engine) admitMergeJob(
-	ctx context.Context, src []*part, capBytes int64, opts MergeOptions, reduce bool,
+	ctx context.Context, src []*part, capBytes int64, opts MergeOptions, reduce bool, trigger string,
 ) (recordMergeJob, error) {
+	schedule := mergeSchedule{tier: -1, trigger: trigger}
+	if opts.Background && !opts.Force && len(src) >= 2 && !retentionStraddler(src, opts.RetainFrom) {
+		schedule.tier = mergeTier(src)
+	}
 	plan := e.planMergePath(ctx, src, capBytes, reduce && e.cfg.MergeAdmission != nil)
 	metrics := e.cfg.Obs.Merge
 	mode := plan.mode()
@@ -34,6 +39,7 @@ func (e *Engine) admitMergeJob(
 	metrics.RecordWorkspace(ctx, e.cfg.Signal, mode, "planned", plan.bytes)
 	if plan.writerGrowth > 0 && plan.bytes > memlimit.MergeBudget(e.cfg.MergeMemoryBytes) {
 		metrics.RecordDecision(ctx, e.cfg.Signal, mode, "plan_over_limit")
+		schedule.observe(ctx, e, "plan_over_limit")
 		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "deferred")
 		return recordMergeJob{}, nil
 	}
@@ -44,12 +50,14 @@ func (e *Engine) admitMergeJob(
 			reason = "admission_error"
 		}
 		metrics.RecordDecision(ctx, e.cfg.Signal, mode, reason)
+		schedule.observe(ctx, e, reason)
 		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "deferred")
 		return recordMergeJob{}, err
 	}
 	metrics.RecordDecision(ctx, e.cfg.Signal, mode, "admitted")
+	schedule.observe(ctx, e, "admitted")
 	grant.vertical, grant.tight, grant.writerGrowth = plan.vertical, plan.tight, plan.writerGrowth
-	job := recordMergeJob{parts: src, grant: grant}
+	job := recordMergeJob{parts: src, grant: grant, schedule: schedule}
 	if reduce {
 		job.trial = &recordMergeTrial{maxOutputs: len(src) - 1}
 	}
@@ -59,8 +67,8 @@ func (e *Engine) admitMergeJob(
 // admitFittingMergeJob retries the ladder with less fan-in before spending a build slot.
 // Limiting the retries geometrically keeps manifest planning off the full candidate scan.
 func (e *Engine) admitFittingMergeJob(
-	ctx context.Context, src, selected []*part, opts MergeOptions, capBytes, start int64,
-	profile mergeProfile, parallel bool,
+	ctx context.Context, selected []*part, opts MergeOptions, capBytes, start int64,
+	parallel bool, trigger string, selectRun func(int) []*part,
 ) (recordMergeJob, error) {
 	for len(selected) > 0 {
 		if parallel && !parallelMergeGroup(selected, opts.RetainFrom) {
@@ -71,12 +79,12 @@ func (e *Engine) admitFittingMergeJob(
 			return recordMergeJob{}, err
 		}
 		reduce := opts.Background && !opts.Force && e.requiresReduction(selected, start)
-		job, err := e.admitMergeJob(ctx, selected, capBytes, opts, reduce)
+		job, err := e.admitMergeJob(ctx, selected, capBytes, opts, reduce, trigger)
 		if job.grant != nil || err != nil || !reduce {
 			return job, err
 		}
 		maxRun := (len(selected) + 1) / 2
-		selected = e.selectMergePartsProfile(src, opts, capBytes, profile, maxRun)
+		selected = selectRun(maxRun)
 	}
 	return recordMergeJob{}, nil
 }
@@ -108,19 +116,31 @@ func (e *Engine) mergeJobs(
 	const tapeObjects = 1
 	objects := e.flushObjectsPerPart() + tapeObjects
 	bytes, inodes := parallelMergeDiskBytes(first.parts), int64(len(first.parts))*objects
+	tryPromotion := mergeTier(first.parts) == 0
 	for range limit - 1 {
-		next := e.selectMergePartsProfile(remaining, opts, capBytes, profile, maxTierParts)
+		selectRun := func(width int) []*part {
+			return e.selectMergePartsProfile(remaining, opts, capBytes, profile, width)
+		}
+		next := selectRun(maxTierParts)
 		if len(next) == 0 {
 			e.cfg.Obs.Merge.RecordDecision(ctx, e.cfg.Signal, "any", "parallel_no_candidates")
 			break
 		}
-		job, err := e.admitFittingMergeJob(ctx, remaining, next, opts, capBytes, start, profile, true)
+		var job recordMergeJob
+		var err error
+		if tryPromotion && parallelMergeGroup(next, opts.RetainFrom) {
+			job, err = e.admitPromotion(ctx, remaining, src, opts, capBytes, profile, true)
+		}
+		if err == nil && job.grant == nil {
+			job, err = e.admitFittingMergeJob(ctx, next, opts, capBytes, start, true, "regular", selectRun)
+		}
 		if err != nil || job.grant == nil {
 			break
 		}
 		nextBytes, nextInodes := parallelMergeDiskBytes(job.parts), int64(len(job.parts))*objects
 		if err := space.Admit(ctx, e.cfg.Backend, buildbudget.Add(bytes, nextBytes), inodes+nextInodes); err != nil {
 			e.cfg.Obs.Merge.RecordDecision(ctx, e.cfg.Signal, job.grant.mode(), "parallel_disk_refused")
+			job.schedule.observe(ctx, e, "disk_refused")
 			job.grant.done()
 			break
 		}
@@ -128,6 +148,7 @@ func (e *Engine) mergeJobs(
 		bytes += nextBytes
 		inodes += nextInodes
 		jobs = append(jobs, job)
+		tryPromotion = tryPromotion && mergeTier(job.parts) == 0
 	}
 	return jobs
 }
@@ -151,7 +172,7 @@ func parallelMergeDiskBytes(src []*part) int64 {
 
 func (e *Engine) runMergeJobs(
 	ctx context.Context, jobs []recordMergeJob, src []*part, profile mergeProfile, stamp uint64,
-	capBytes, start, retainFrom int64, dropped int, started time.Time, abandoned *[]*part,
+	capBytes, start int64, opts MergeOptions, dropped int, started time.Time, abandoned *[]*part,
 ) (mergeResult, error) {
 	defer func() {
 		for i := range jobs {
@@ -161,6 +182,9 @@ func (e *Engine) runMergeJobs(
 	e.mergeDeferred.Store(false)
 
 	e.cfg.Obs.Merge.RecordBatch(ctx, e.cfg.Signal, int64(len(jobs)))
+	for i := range jobs {
+		e.recordPromotionStart(ctx, jobs[i].schedule)
+	}
 	var done []chan struct{}
 	if len(jobs) == 1 {
 		e.buildMergeJob(ctx, &jobs[0], start, capBytes, false)
@@ -192,13 +216,14 @@ func (e *Engine) runMergeJobs(
 			continue
 		}
 		var result mergeResult
-		result, err = e.publishMergeJob(ctx, src, job, profile, stamp, capBytes, retainFrom, abandoned)
+		result, err = e.publishMergeJob(ctx, src, job, profile, stamp, capBytes, opts.RetainFrom, abandoned)
 		res.parts += result.parts
 		res.outputs += result.outputs
 		res.bytesIn += result.bytesIn
 		res.bytesOut += result.bytesOut
 		res.deferred = res.deferred || result.deferred
 		if err == nil && result.parts > 0 {
+			e.recordPromotionProgress(ctx, job, result.outputs)
 			mergeStarted := job.started
 			if len(jobs) == 1 {
 				mergeStarted = started
@@ -225,6 +250,7 @@ func (e *Engine) buildMergeJob(ctx context.Context, job *recordMergeJob, start, 
 		attribute.Int64("storage.merge.planned_workspace_bytes", job.grant.bytes),
 		attribute.Int64("storage.merge.horizontal_writer_growth_bytes", job.grant.writerGrowth),
 	}
+	attrs = job.schedule.traceAttributes(attrs)
 	if parallel {
 		var span trace.Span
 		ctx, span = e.cfg.Obs.Tracer.Start(ctx, "recordengine.merge.build", trace.WithAttributes(attrs...))

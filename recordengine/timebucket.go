@@ -43,8 +43,11 @@ func newestBucket(src []*part, level int64) int64 {
 // partitionGroups groups compactable parts by aligned bucket, oldest first.
 // Fine parts in a newest larger bucket wait for promotion; already-wide parts may merge there.
 func partitionGroups(src []*part, level int64) ([]int64, [][]*part) {
+	return partitionGroupsAt(src, level, newestBucket(src, level))
+}
+
+func partitionGroupsAt(src []*part, level, newest int64) ([]int64, [][]*part) {
 	groups := make(map[int64][]*part, len(src))
-	newest := newestBucket(src, level)
 
 	for _, p := range src {
 		if timebucket.CanCompact(p.minTime, p.maxTime, level, newest) {
@@ -88,32 +91,34 @@ func selectLadderGroupExpected(src []*part, capBytes int64, idle int, expected f
 
 func selectLadderGroupMax(src []*part, capBytes int64, idle, maxRun int, expected func([]*part) int) []*part {
 	for _, level := range mergeLadder {
-		_, groups := partitionGroups(src, level)
-
-		var best, fallback mergeCandidate
-		var bestOrder, fallbackOrder map[*part]int
-		for _, group := range groups {
-			if len(group) < minTierParts {
-				continue
-			}
-			bySize, order := eligibleBySize(group, capBytes)
-			qualified, unguarded, _ := scanRuns(bySize, capBytes, maxRun, expected)
-			if qualified.score.betterThan(best.score) {
-				best, bestOrder = qualified, order
-			}
-			if idle >= mergeIdleRounds && unguarded.score.betterThan(fallback.score) {
-				fallback, fallbackOrder = unguarded, order
-			}
-		}
-		if len(best.run) > 0 {
-			return inSrcOrder(best.run, bestOrder)
-		}
-		if len(fallback.run) > 0 {
-			return inSrcOrder(fallback.run, fallbackOrder)
+		if run := selectLadderLevel(src, level, newestBucket(src, level), capBytes, idle, maxRun, expected); len(run) > 0 {
+			return run
 		}
 	}
-
 	return nil
+}
+
+func selectLadderLevel(src []*part, level, newest, capBytes int64, idle, maxRun int, expected func([]*part) int) []*part {
+	_, groups := partitionGroupsAt(src, level, newest)
+	var best, fallback mergeCandidate
+	var bestOrder, fallbackOrder map[*part]int
+	for _, group := range groups {
+		if len(group) < minTierParts {
+			continue
+		}
+		bySize, order := eligibleBySize(group, capBytes)
+		qualified, unguarded, _ := scanRuns(bySize, capBytes, maxRun, expected)
+		if qualified.score.betterThan(best.score) {
+			best, bestOrder = qualified, order
+		}
+		if idle >= mergeIdleRounds && unguarded.score.betterThan(fallback.score) {
+			fallback, fallbackOrder = unguarded, order
+		}
+	}
+	if len(best.run) > 0 {
+		return inSrcOrder(best.run, bestOrder)
+	}
+	return inSrcOrder(fallback.run, fallbackOrder)
 }
 
 // selectForced returns the parts retention must rewrite this cycle: one bucket's worth, up to the cap
