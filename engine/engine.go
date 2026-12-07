@@ -36,6 +36,8 @@ import (
 
 // Config configures an [Engine].
 type Config struct {
+	// Tenant labels engine telemetry with the public tenant ID.
+	Tenant string
 	// OOOWindow is a per-series lateness bound: a sample older than OOOWindow (nanoseconds) behind
 	// the series' own newest admitted sample is rejected. 0 disables.
 	OOOWindow int64
@@ -1736,7 +1738,7 @@ func (e *Engine) SeriesCount() int {
 }
 
 func (e *Engine) observeFlush(ctx context.Context, flush func(context.Context) (int, int64, error)) error {
-	ctx = obs.WithWritePhase(e.cfg.Obs.Base(ctx), "flush")
+	ctx = obs.WithWritePhase(e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant)), "flush")
 	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "engine.flush",
 		trace.WithAttributes(attribute.String("storage.prefix", e.cfg.Prefix)))
 	defer span.End()

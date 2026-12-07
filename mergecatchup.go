@@ -159,7 +159,7 @@ func (s *Storage) mergeCatchupTasks(ctx context.Context) []mergeTask {
 			task := mergeTask{key: mergeTaskKey{tenant: tid, signal: sig}, deferred: eng.MergeDeferred(), run: func() mergeTurn {
 				return s.catchupRecords(ctx, tid, eng, sig, prefix, 1)
 			}}
-			if s.hybridRecordMerge(sig) {
+			if eng.SupportsParallelMerge() {
 				task.runParallel = func(limit int) mergeTurn { return s.catchupRecords(ctx, tid, eng, sig, prefix, limit) }
 			}
 			tasks = append(tasks, task)

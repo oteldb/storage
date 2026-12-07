@@ -86,6 +86,7 @@ func (s *Storage) recordEngineCached(
 
 	limits := s.tenant.Resolve(s.normalizeTenant(tenantOfShard(tid))).Limits
 	e := recordengine.New(recordengine.Config{
+		Tenant:            string(tenantOfShard(tid)),
 		Schema:            schema,
 		OOOWindow:         s.opts.OOOWindow,
 		Backend:           s.backendFor(tid),

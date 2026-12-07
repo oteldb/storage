@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/internal/memlimit"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
@@ -146,6 +147,41 @@ func TestMergeCatchupRetriesDeferredAlone(t *testing.T) {
 	require.Len(t, tasks, 1)
 	assert.Empty(t, runMergeTasks(tasks, 16))
 	assert.True(t, fresh)
+}
+
+func TestMergeCatchupUsesSpareSlotForHorizontalLogs(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	be, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	s, err := Open(ctx, Options{
+		Backend: be, FlushInterval: -1, MergeMemoryBytes: 1 << 30, MergeConcurrency: 2,
+		MaintenanceConcurrency: 2, MinFreeBytes: -1, MinFreeInodes: -1,
+		RecordVerticalMergeSignals: []signal.Signal{},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
+
+	const day = int64(24 * time.Hour)
+	for d := int64(1); d <= 3; d++ {
+		for row := range 2 {
+			ts := d*day + int64(row)
+			_, err := s.WriteLogs(ctx, logBatch("api", [3]any{int(ts), 9, "row-" + strconv.FormatInt(ts, 10)}))
+			require.NoError(t, err)
+			require.NoError(t, s.Admin().Flush(ctx, "default", signal.Log))
+		}
+	}
+	eng, ok := s.lookupRecordEngine(signal.Log, "default")
+	require.True(t, ok)
+	require.Len(t, eng.Parts(), 6)
+
+	tasks := s.mergeCatchupTasks(ctx)
+	require.Len(t, tasks, 1)
+	pending := runMergeTasks(tasks, s.mergeFanoutLimit())
+	require.Len(t, pending, 1)
+	require.Len(t, eng.Parts(), 4, "one turn should merge two disjoint pairs")
+	require.Len(t, logBodies(t, eng, fetch.Request{Start: day, End: 4 * day}), 6)
 }
 
 func TestMaintenanceCatchesUpBetweenTicks(t *testing.T) {

@@ -47,7 +47,7 @@ type MergeOptions struct {
 	// source count and the time-bucket ladder still bound the merge.
 	Force bool
 
-	// Parallelism sets the maximum number of disjoint jobs in a background hybrid turn.
+	// Parallelism sets the maximum number of disjoint jobs in a background merge turn.
 	// The default is one. Each job must independently reserve its workspace.
 	Parallelism int
 
@@ -68,7 +68,7 @@ func (e *Engine) MergeStep(ctx context.Context, opts MergeOptions) (changed bool
 		return false, err
 	}
 	retainFrom := opts.RetainFrom
-	ctx = e.cfg.Obs.Base(ctx)
+	ctx = e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant))
 	e.recordRetentionRequest(opts.RetainFrom, opts.RetentionBoundBy)
 	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "recordengine.merge",
 		trace.WithAttributes(attribute.String("storage.prefix", e.cfg.Prefix)))
@@ -577,15 +577,31 @@ func (e *Engine) compactStreamed(
 		MaxOpen:       timebucket.MaxOpenWriters,
 		ResidentLimit: writerLimit,
 		ReserveRun:    appendReserve,
+		Grow: func(required int64) (int64, error) {
+			limit, err := e.growMergeWriter(ctx, grant, writerLimit, required)
+			writerLimit = limit
+			return limit, err
+		},
 	}
 
 	// A part under way holds column objects the backend has not published yet; leaving on any path
 	// but Close must release them rather than strand them.
 	defer router.Drop((*recordPartStreamWriter).abort)
+	defer func() {
+		metrics := e.cfg.Obs.Merge
+		peak, _ := router.Peak()
+		metrics.RecordWorkspace(ctx, e.cfg.Signal, "horizontal", "grant", grant.bytes)
+		metrics.RecordWorkspace(ctx, e.cfg.Signal, "horizontal", "writer_limit", writerLimit)
+		metrics.RecordWorkspace(ctx, e.cfg.Signal, "horizontal", "writer_peak", peak)
+		metrics.RecordSeals(ctx, e.cfg.Signal, "resident_or_open", outputs.bounded)
+		metrics.RecordSeals(ctx, e.cfg.Signal, "disk", outputs.disk)
+	}()
 	if span.IsRecording() {
 		defer func() {
 			peak, run := router.Peak()
 			span.SetAttributes(
+				attribute.Int64("storage.merge.grant_bytes", grant.bytes),
+				attribute.Int64("storage.merge.writer_limit_bytes", writerLimit),
 				attribute.Int("storage.merge.sealed_resident_or_open_limit", outputs.bounded),
 				attribute.Int("storage.merge.sealed_disk_limit", outputs.disk),
 				attribute.Int("storage.merge.sealed_eof", len(outputs.sealed)-outputs.bounded-outputs.disk),

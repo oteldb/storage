@@ -595,13 +595,11 @@ isolation under a total ceiling. Only the newest part of each budgeted *signal* 
 drop, so the floor is one part per signal rather than one per tenant — pair a budget with
 `Limits.MaxPartSize` to make that granularity small.
 
-Resolving a budget reads per-part object sizes from the backend, like `PartsDetailed` — so a cycle
-only pays that I/O for tenants that set one, only for the signals a budget actually covers (a
-log-only budget never enumerates metric parts), and all of a tenant's signals resolve in one pass per
-cycle. It is also **memoized against the tenant's part set**: parts are immutable, so the cutoffs can
-only change when a flush, merge, or drop changes the part set (or a budget itself moves), and a cycle
-that follows an idle one does no part enumeration at all. Erasure-coding a part rewrites its stored
-bytes under the same identity, so the converter drops the tenant's memo.
+Byte retention caches the total size of each part's stored objects on its reader. A change to the
+tenant's part set or budget recomputes the cutoff using retained sizes for unchanged parts. The
+cutoff is memoized between changes. Erasure-code conversion changes stored bytes under the same
+part identity, so it invalidates both the tenant's cutoffs and its readers' size measurements.
+`PartsDetailed` reads the current per-object breakdown for display.
 
 In **cluster mode**, `Flush`/`Compact`/`CompactNow`/`PruneIdentities` act only on shards this node holds the etcd
 compaction claim on, returning `ErrNotOwner` otherwise — so a shard's parts are still written by exactly one node,

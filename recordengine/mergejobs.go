@@ -28,16 +28,26 @@ func (e *Engine) admitMergeJob(
 	ctx context.Context, src []*part, capBytes int64, opts MergeOptions, reduce bool,
 ) (recordMergeJob, error) {
 	plan := e.planMergePath(ctx, src, capBytes, reduce && e.cfg.MergeAdmission != nil)
-	e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "selected")
+	metrics := e.cfg.Obs.Merge
+	mode := plan.mode()
+	metrics.RecordPath(ctx, e.cfg.Signal, mode, "selected")
+	metrics.RecordWorkspace(ctx, e.cfg.Signal, mode, "planned", plan.bytes)
 	if plan.writerGrowth > 0 && plan.bytes > memlimit.MergeBudget(e.cfg.MergeMemoryBytes) {
+		metrics.RecordDecision(ctx, e.cfg.Signal, mode, "plan_over_limit")
 		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "deferred")
 		return recordMergeJob{}, nil
 	}
 	grant, admitted, err := e.admitMerge(ctx, plan.bytes, opts.Background)
 	if err != nil || !admitted {
+		reason := "pool_refused"
+		if err != nil {
+			reason = "admission_error"
+		}
+		metrics.RecordDecision(ctx, e.cfg.Signal, mode, reason)
 		e.cfg.Obs.Merge.RecordPath(ctx, e.cfg.Signal, plan.mode(), "deferred")
 		return recordMergeJob{}, err
 	}
+	metrics.RecordDecision(ctx, e.cfg.Signal, mode, "admitted")
 	grant.vertical, grant.tight, grant.writerGrowth = plan.vertical, plan.tight, plan.writerGrowth
 	job := recordMergeJob{parts: src, grant: grant}
 	if reduce {
@@ -54,6 +64,7 @@ func (e *Engine) admitFittingMergeJob(
 ) (recordMergeJob, error) {
 	for len(selected) > 0 {
 		if parallel && !parallelMergeGroup(selected, opts.RetainFrom) {
+			e.cfg.Obs.Merge.RecordDecision(ctx, e.cfg.Signal, "any", "parallel_group_ineligible")
 			break
 		}
 		if err := ctx.Err(); err != nil {
@@ -70,6 +81,11 @@ func (e *Engine) admitFittingMergeJob(
 	return recordMergeJob{}, nil
 }
 
+// SupportsParallelMerge reports whether the engine can admit parallel background merge jobs.
+func (e *Engine) SupportsParallelMerge() bool {
+	return e.cfg.MergeAdmission != nil && e.cfg.FlushAdmission != nil && e.streamsLocalMerges()
+}
+
 // mergeJobs plans under mergeRun using the same pinned snapshot for every job.
 // Removing a selected group from the candidate slice claims its inputs for this turn.
 func (e *Engine) mergeJobs(
@@ -77,8 +93,8 @@ func (e *Engine) mergeJobs(
 ) []recordMergeJob {
 	jobs := []recordMergeJob{first}
 	limit := memlimit.MergeConcurrency(e.cfg.MergeMemoryBytes, opts.Parallelism)
-	if limit < 2 || !opts.Background || opts.Force || e.cfg.MergeAdmission == nil ||
-		e.cfg.FlushAdmission == nil || !e.hybridMerge() || !parallelMergeGroup(first.parts, opts.RetainFrom) {
+	if limit < 2 || !opts.Background || opts.Force || !e.SupportsParallelMerge() ||
+		!parallelMergeGroup(first.parts, opts.RetainFrom) {
 		return jobs
 	}
 
@@ -94,12 +110,17 @@ func (e *Engine) mergeJobs(
 	bytes, inodes := parallelMergeDiskBytes(first.parts), int64(len(first.parts))*objects
 	for range limit - 1 {
 		next := e.selectMergePartsProfile(remaining, opts, capBytes, profile, maxTierParts)
+		if len(next) == 0 {
+			e.cfg.Obs.Merge.RecordDecision(ctx, e.cfg.Signal, "any", "parallel_no_candidates")
+			break
+		}
 		job, err := e.admitFittingMergeJob(ctx, remaining, next, opts, capBytes, start, profile, true)
 		if err != nil || job.grant == nil {
 			break
 		}
 		nextBytes, nextInodes := parallelMergeDiskBytes(job.parts), int64(len(job.parts))*objects
 		if err := space.Admit(ctx, e.cfg.Backend, buildbudget.Add(bytes, nextBytes), inodes+nextInodes); err != nil {
+			e.cfg.Obs.Merge.RecordDecision(ctx, e.cfg.Signal, job.grant.mode(), "parallel_disk_refused")
 			job.grant.done()
 			break
 		}
@@ -198,6 +219,7 @@ func (e *Engine) runMergeJobs(
 }
 
 func (e *Engine) buildMergeJob(ctx context.Context, job *recordMergeJob, start, capBytes int64, parallel bool) {
+	defer e.cfg.Obs.Merge.BuildStarted(ctx, e.cfg.Signal)()
 	attrs := []attribute.KeyValue{
 		attribute.String("storage.merge.planned_mode", job.grant.mode()),
 		attribute.Int64("storage.merge.planned_workspace_bytes", job.grant.bytes),

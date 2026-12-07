@@ -157,13 +157,8 @@ func (s *Storage) sizeCutoffCached(t signal.TenantID) (cutoffs bySignal, current
 // the pooled budget remains the tenant-wide outer bound while a per-signal budget keeps one signal's
 // growth from evicting the others' history.
 //
-// It reads per-part object sizes from the backend (like [Storage.EfficiencyStats]), so it is only
-// called for tenants that actually set a budget — and, within that, only for the signals a budget
-// covers, and only when the answer can have changed: the cutoffs are a pure function of the tenant's
-// part set and its budgets, so they are memoized against a fingerprint of both
-// ([Storage.partSetFingerprint], in-memory and I/O-free). Parts are immutable, so on a node where
-// nothing flushed, merged, or was dropped since the last cycle the enumeration would re-read every
-// part's object sizes to arrive at the same numbers.
+// A tenant's cutoffs are memoized against its part-set fingerprint and budgets.
+// When either changes, the calculation reuses each live part reader's stored-byte total.
 func (s *Storage) sizeCutoffFor(ctx context.Context, t signal.TenantID) bySignal {
 	cutoffs, _ := s.measureSizeCutoff(ctx, t)
 
@@ -191,11 +186,12 @@ func (s *Storage) measureSizeDecision(ctx context.Context, t signal.TenantID) (s
 	}
 
 	fp := s.partSetFingerprint(t, b)
+	revision := s.sizeRetention.revision(t)
 	if cutoffs, ok := s.sizeRetention.lookupDecision(t, fp); ok {
 		return cutoffs, true
 	}
 
-	parts, err := s.sizedParts(ctx, t, b)
+	parts, err := s.sizedParts(ctx, t, b, revision)
 	if err != nil {
 		// Best-effort, like the rest of the cycle: without sizes we fall back to age-only retention
 		// rather than dropping data on a guess.
@@ -230,7 +226,9 @@ func (s *Storage) measureSizeDecision(ctx context.Context, t signal.TenantID) (s
 		}
 	}
 
-	s.sizeRetention.storeDecision(t, fp, decision)
+	if !s.sizeRetention.storeDecision(t, fp, revision, decision) {
+		return sizeRetentionDecision{}, false
+	}
 
 	return decision, true
 }
@@ -238,7 +236,7 @@ func (s *Storage) measureSizeDecision(ctx context.Context, t signal.TenantID) (s
 // sizedParts collects the flushed parts this node holds for a tenant, bucketed by signal and pooled
 // across the tenant's shards. Signals no budget covers are skipped: measuring them would be pure
 // backend I/O for a number nothing reads.
-func (s *Storage) sizedParts(ctx context.Context, t signal.TenantID, b sizeBudgets) ([signalCount][]sizedPart, error) {
+func (s *Storage) sizedParts(ctx context.Context, t signal.TenantID, b sizeBudgets, revision uint64) ([signalCount][]sizedPart, error) {
 	var out [signalCount][]sizedPart
 
 	if b.covers(signal.Metric) {
@@ -247,7 +245,7 @@ func (s *Storage) sizedParts(ctx context.Context, t signal.TenantID, b sizeBudge
 				continue
 			}
 
-			parts, err := eng.PartsDetailed(ctx)
+			parts, err := eng.StoredParts(ctx, revision)
 			if err != nil {
 				return out, err
 			}
@@ -268,7 +266,7 @@ func (s *Storage) sizedParts(ctx context.Context, t signal.TenantID, b sizeBudge
 				continue
 			}
 
-			parts, err := eng.PartsDetailed(ctx)
+			parts, err := eng.StoredParts(ctx, revision)
 			if err != nil {
 				return out, err
 			}

@@ -30,6 +30,9 @@ type Router[W any] struct {
 	MaxOpen       int
 	ResidentLimit int64
 	ReserveRun    int64
+	// Grow may increase the resident limit before an early seal. It returns the limit
+	// the caller has reserved, or the current limit when no additional space is available.
+	Grow func(required int64) (int64, error)
 
 	open map[int64]W
 	// peak is the most the open writers held together, seen as each run landed; run the most one
@@ -133,8 +136,19 @@ func (r *Router[W]) Shed() error {
 			r.peak = max(r.peak, total)
 		}
 
-		if r.ResidentLimit <= 0 || total+r.reserve() < r.ResidentLimit {
+		required := total + r.reserve() + 1
+		if r.ResidentLimit <= 0 || required <= r.ResidentLimit {
 			return nil
+		}
+		if first && r.Grow != nil {
+			limit, err := r.Grow(required)
+			if err != nil {
+				return err
+			}
+			r.ResidentLimit = max(r.ResidentLimit, limit)
+			if required <= r.ResidentLimit {
+				return nil
+			}
 		}
 
 		if err := r.finishLargest(); err != nil {
