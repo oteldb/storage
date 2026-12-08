@@ -82,6 +82,9 @@ func TestMergeMaximumSeriesRowsFallbackAndOverflow(t *testing.T) {
 		t.Skip("an int-sized series maximum cannot overflow int64 on this platform")
 	}
 	huge := []*part{scratchTestPart(maxInt, true, nil)}
+	require.Equal(t, mergeSeriesScratchBound([]*part{scratchTestPart(mergeSmallSeries+1, true, nil)}, nil),
+		mergeSeriesScratchBound(huge, nil))
+	huge[0].rollup = []DownsampleTier{{Before: 1, Interval: 1, Agg: signal.AggSum}}
 	require.Equal(t, int64(math.MaxInt64), mergeSeriesScratchBound(huge, nil))
 	require.Equal(t, int64(math.MaxInt64), mergeSeriesScratchBound(huge,
 		[]DownsampleTier{{Before: 1, Interval: 1, Agg: signal.AggSum}}))
@@ -107,7 +110,7 @@ func (b *mergeScratchFile) ReadAt(ctx context.Context, key string, off, n int64)
 	return b.File.ReadAt(ctx, key, off, n)
 }
 
-func TestMergeRollupScratchRejectedBeforeColumnRead(t *testing.T) {
+func TestLongSeriesRollupFitsWhenTiersAlign(t *testing.T) {
 	t.Parallel()
 	const rows = 500000
 	const limit = int64(210000000)
@@ -139,7 +142,7 @@ func TestMergeRollupScratchRejectedBeforeColumnRead(t *testing.T) {
 		require.Equal(t, rows, p.rows())
 		require.EqualValues(t, rows, mergeMaximumSeriesRows(p))
 	}
-	opts := MergeOptions{Force: true, Downsample: []DownsampleTier{{Before: 1, Interval: 1, Agg: signal.AggSum}},
+	opts := MergeOptions{Force: true, Downsample: []DownsampleTier{{Before: 1, Interval: 2, Agg: signal.AggSum}},
 		Recompress: &RecompressSpec{Before: math.MaxInt64, Algorithm: compress.AlgorithmNone}}
 	base, err := e.mergeInputBound(t.Context(), e.parts, false)
 	require.NoError(t, err)
@@ -153,10 +156,11 @@ func TestMergeRollupScratchRejectedBeforeColumnRead(t *testing.T) {
 	require.False(t, changed)
 	require.Zero(t, b.columns.Load(), "rollup rejection precedes timestamp/value reads and map allocation")
 	require.Equal(t, 2, e.PartCount())
-	opts.Downsample = nil
+	opts.Downsample = []DownsampleTier{{Before: 2 * rows, Interval: 100, Agg: signal.AggSum}}
+	require.Less(t, buildbudget.Add(base.bytes(), buildbudget.Add(mergeSeriesScratchBound(e.parts, opts.Downsample), floor)), limit)
 	changed, err = e.MergeStep(t.Context(), opts)
 	require.NoError(t, err)
-	require.True(t, changed, "the same long raw series fits the no-map streaming path")
+	require.True(t, changed, "the same long series fits the streaming rollup path")
 	require.Equal(t, 1, e.PartCount())
-	require.Equal(t, 2*rows, e.parts[0].rows())
+	require.Equal(t, 2*rows/100, e.parts[0].rows())
 }

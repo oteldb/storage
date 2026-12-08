@@ -425,7 +425,7 @@ func (e *Engine) planRollup(ctx context.Context, src []*part, start int64, tiers
 
 	layout := mergeLayout(src, tiers)
 
-	if len(src) == 1 {
+	if len(src) == 1 && (mergeMaximumSeriesRows(src[0]) <= mergeSmallSeries || !windowedMergeInputs(src, layout)) {
 		changes, err := e.rollupChanges(ctx, src[0], start, layout)
 		if err != nil {
 			return rollupPlan{}, err

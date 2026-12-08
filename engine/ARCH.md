@@ -1469,8 +1469,10 @@ source part ─ ColumnScan cursors ┘  (one series range   (streampart.go)    e
  (one read-ahead window per column)   at a time)
 ```
 
-Working set is O(parts × (columns × read window + one series range)) plus the *encoded* output — not
-O(dataset), not the sources' encoded columns, and not the output's uncompressed rows.
+Long raw series use a heap over 512 decoded rows per input and emit bounded output batches,
+including for weighted samples. A rollup over known raw inputs can use the same windows and one
+bucket accumulator when cutoffs are aligned and tier intervals nest. Already-rolled inputs and
+other layouts use the per-series fallback, whose scratch is accounted for before admission.
 
 **The read side.** Each source column is read through `block.PartReader.ColumnScan` with a
 `defaultMergeReadWindow` (1 MiB) read-ahead, so a merge holds one window per source column rather than

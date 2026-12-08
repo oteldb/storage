@@ -84,7 +84,7 @@ func (e *Engine) selectMergeInputsWithAnchor(ctx context.Context, cohorts []merg
 		if limit == math.MaxInt64 {
 			return selection, nil
 		}
-		whole := len(parts) == 1 && !splitsOutput(parts, start)
+		whole := e.wholeMergeRewrite(parts, start, tiers)
 		bound, err := e.mergeInputBoundCached(ctx, parts, whole, fallback, prices)
 		if err != nil {
 			return boundedMergeSelection{}, err
@@ -100,7 +100,7 @@ func (e *Engine) selectMergeInputsWithAnchor(ctx context.Context, cohorts []merg
 		selection.plan.MetadataBytes = metadataBytes
 
 		floor := e.minimumMergeOutput(parts, selection.capBytes, opts, tiers)
-		if whole && !e.cfg.DiskSeries && buildbudget.Add(bound.bytes(), floor) <= limit {
+		if whole && buildbudget.Add(bound.bytes(), floor) <= limit {
 			floor = buildbudget.Add(floor, e.wholeMergeOutputBound(parts[0], selection.capBytes, opts, tiers))
 		}
 		selection.plan.OutputFloorBytes = floor
