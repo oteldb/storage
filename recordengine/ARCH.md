@@ -35,7 +35,9 @@ object. Each page is checksummed and bounded at 256 KiB. Readers use timestamp m
 relevant pages and account for one page at a time. A stream that exceeds the configured percentage
 of stored column bytes is discarded before publication. Empty, unavailable or damaged filters
 leave the corresponding rows searchable. Whole-part filters and the original granule format are
-still supported.
+still supported. During horizontal compaction, after reusing the whole-part Bloom, the writer
+can copy a paged filter for an unchanged contiguous source range that exactly matches the output
+granule. Mixed ranges rebuild their filters. One source directory and one page bound reuse memory.
 
 Records concatenate rows without deduplication; metrics resolve equal timestamps and can roll up
 values. Both select scored runs by stored column bytes inside the same 1h → 6h → 24h time ladder.

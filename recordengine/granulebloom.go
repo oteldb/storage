@@ -48,6 +48,7 @@ type granuleBloomWriter struct {
 	rate      float64
 	filter    []byte
 	indexed   bool
+	reuse     *mergeGranuleBlooms
 }
 
 func supportsGranuleBloom(col Column) bool {
@@ -75,6 +76,14 @@ func (w *granuleBloomWriter) observe(rows int, values [][]byte, counts []uint64)
 			}
 		}
 		return
+	}
+	if w.reuse != nil {
+		if f := w.reuse.take(rows); len(f) != 0 {
+			w.pages.append(rows, f)
+			w.indexed = true
+			w.granules++
+			return
+		}
 	}
 	clear(w.pairs.slots)
 	w.pairs.n, w.pairs.zero = 0, false
@@ -173,6 +182,9 @@ func (w *granuleBloomWriter) residentBytes() int64 {
 		int64(cap(w.tok.text)+cap(w.tok.token))
 	if w.pages != nil {
 		n += int64(cap(w.pages.page) + 2*cap(w.pages.directory))
+	}
+	if w.reuse != nil {
+		n += int64(cap(w.reuse.reader.dir) + cap(w.reuse.reader.page))
 	}
 	return n
 }

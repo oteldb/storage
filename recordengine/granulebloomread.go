@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
-	"hash/crc32"
 	"slices"
 
 	"github.com/oteldb/storage/backend"
@@ -140,29 +139,19 @@ func appendBloomRejects(dst []rowRange, data []byte, rows int, mode BloomMode, t
 }
 
 func appendBloomRejectsInRange(dst []rowRange, data []byte, first, rows int, mode BloomMode, tests []fetch.Condition) []rowRange {
-	if len(data) < granuleBloomHeader+granuleBloomCRC || data[0] != granuleBloomVersion ||
-		uint64(binary.LittleEndian.Uint32(data[1:])) != uint64(len(data)) {
+	if !validGranuleBloomBlock(data) {
 		return dst
 	}
-	body := data[:len(data)-granuleBloomCRC]
-	if crc32.Checksum(body, granuleBloomChecksum) != binary.LittleEndian.Uint32(data[len(body):]) {
-		return dst
-	}
-	body = body[granuleBloomHeader:]
+	body := data[granuleBloomHeader : len(data)-granuleBloomCRC]
 	start := len(dst)
 	pos := first
 	for len(body) > 0 && len(dst) < cap(dst) {
-		n, width := binary.Uvarint(body)
-		if width <= 0 || len(body)-width < 4 || n == 0 || n > uint64(rows-pos) {
+		n, filter, rest, ok := readGranuleBloomEntry(body, rows-pos)
+		if !ok {
 			return dst[:start]
 		}
-		size := binary.LittleEndian.Uint32(body[width:])
-		body = body[width+4:]
-		if uint64(size) > uint64(len(body)) || size > granuleBloomDecodeSpace {
-			return dst[:start]
-		}
-		end := pos + int(n)
-		matched, valid := matchGranuleBloom(body[:size], mode, tests)
+		end := pos + n
+		matched, valid := matchGranuleBloom(filter, mode, tests)
 		if !valid {
 			return dst[:start]
 		}
@@ -173,7 +162,7 @@ func appendBloomRejectsInRange(dst []rowRange, data []byte, first, rows int, mod
 				dst = append(dst, rowRange{start: pos, end: end})
 			}
 		}
-		pos, body = end, body[size:]
+		pos, body = end, rest
 	}
 	return dst
 }

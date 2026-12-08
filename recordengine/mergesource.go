@@ -326,7 +326,7 @@ func (r *arrayRun) emit(w *recordPartStreamWriter, si, n int) error {
 
 	for k := range r.bytes {
 		b := &r.bytes[k]
-		if err := w.appendBytes(si, k, b.g, b.entries, b.stable, b.base+lo, b.base+hi); err != nil {
+		if err := w.appendBytes(si, k, b.g, b.entries, b.stable, b.base+lo, b.base+hi, -1); err != nil {
 			return err
 		}
 	}
@@ -889,7 +889,7 @@ func (c *byteCursor) at(row int) []byte {
 // handed over as a one-entry table.
 func (c *byteCursor) emit(w *recordPartStreamWriter, si, k, lo, hi int) error {
 	if !c.constant {
-		return w.appendBytes(si, k, c.g, c.entries, c.stable, lo-c.lo, hi-c.lo)
+		return w.appendBytes(si, k, c.g, c.entries, c.stable, lo-c.lo, hi-c.lo, lo)
 	}
 
 	n := hi - lo
@@ -899,7 +899,7 @@ func (c *byteCursor) emit(w *recordPartStreamWriter, si, k, lo, hi int) error {
 
 	c.constCol.IDs = c.constIDs[:n]
 
-	return w.appendBytes(si, k, block.OwnedGranule(&c.constCol, c.constGen), c.constCol.Entries, true, 0, n)
+	return w.appendBytes(si, k, block.OwnedGranule(&c.constCol, c.constGen), c.constCol.Entries, true, 0, n, -1)
 }
 
 func (c *partCursor) close() {

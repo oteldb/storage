@@ -106,7 +106,8 @@ func (e *Engine) mergeWriterGrowth(src []*part) (horizontal, largestBloomColumn 
 		horizontal = buildbudget.Add(horizontal, buildbudget.Mul(partsBytes(src), 2))
 	}
 
-	bodyChunk := e.logMergeTier(src).BodyChunkBytes
+	tier := e.logMergeTier(src)
+	bodyChunk := tier.BodyChunkBytes
 	for k := range e.cfg.Schema.numBytes() {
 		col := e.cfg.Schema.byteColumn(k)
 		var raw, filterBytes int64
@@ -142,6 +143,9 @@ func (e *Engine) mergeWriterGrowth(src []*part) (horizontal, largestBloomColumn 
 		pairBytes := buildbudget.Mul(filterBytes, sampleItems*16*8/3) / sampleBytes
 		if supportsGranuleBloom(col) {
 			pairBytes = buildbudget.Add(pairBytes, min(granuleBloomWorkspace, buildbudget.Add(pairBytes, 128<<10)))
+		}
+		if col.Bloom == BloomFullText && tier.BodyBloom == BodyBloomPaged {
+			horizontal = buildbudget.Add(horizontal, mergeBloomReadWorkspace)
 		}
 		horizontal = buildbudget.Add(horizontal, pairBytes)
 		largestBloomColumn = max(largestBloomColumn, pairBytes)
