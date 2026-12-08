@@ -96,7 +96,7 @@ func TestWriterSidecarGenerationAndOutputIsolation(t *testing.T) {
 		for _, v := range [][]byte{a, b} {
 			dc := chunk.DictColumn{Entries: [][]byte{v, unused}, IDs: []byte{0, 0, 0, 0, 0, 0, 1}, IDWidth: 1}
 			g := block.OwnedGranule(&dc, block.NewDictGen())
-			require.NoError(t, w.appendBytes(0, 1, g, dc.Entries, stable, 0, 6))
+			require.NoError(t, w.appendBytes(0, 1, g, dc.Entries, stable, 0, 6, -1))
 			for range 6 {
 				expected.appendCell(v)
 			}
@@ -110,7 +110,7 @@ func TestWriterSidecarGenerationAndOutputIsolation(t *testing.T) {
 	defer other.abort()
 	dc := chunk.DictColumn{Entries: [][]byte{b}, IDs: []byte{0}, IDWidth: 1}
 	g := block.OwnedGranule(&dc, block.NewDictGen())
-	require.NoError(t, other.appendBytes(0, 1, g, dc.Entries, true, 0, 1))
+	require.NoError(t, other.appendBytes(0, 1, g, dc.Entries, true, 0, 1, -1))
 	require.NoError(t, other.w.SealColumn(colSchemaIdx+streamedSchema.numInts()+1))
 	require.Equal(t, [][]byte{[]byte("second")}, other.sinks[1].keys.sorted(), "each output sees only its emitted values")
 }

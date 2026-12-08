@@ -234,6 +234,9 @@ func (w *recordPartStreamWriter) configureBodyBloom(ctx context.Context, k int, 
 				return backend.CreateObjectDeferred(ctx, b, bloomPagesKey(w.prefix, column))
 			}}
 			g.rate = tier.BloomFalsePositiveRate
+			if s := g.part; s == nil || s.bloom == nil && s.keys == nil {
+				g.reuse = &mergeGranuleBlooms{ctx: ctx, column: column}
+			}
 		}
 	}
 }
@@ -292,13 +295,20 @@ func (w *recordPartStreamWriter) appendInts(k int, vals []int64) error {
 // the table g's ids index (nil when g holds a value per row), and stable says it stays intact for the
 // merge rather than only until the source's next decode.
 func (w *recordPartStreamWriter) appendBytes(
-	si, k int, g block.DecodedGranule, entries [][]byte, stable bool, lo, hi int,
+	si, k int, g block.DecodedGranule, entries [][]byte, stable bool, lo, hi, physicalRow int,
 ) error {
 	b, err := w.binding(si, k, g.Table(), entries, stable)
 	if err != nil {
 		return err
 	}
 
+	if f := w.granuleBlooms[k]; f != nil && f.reuse != nil {
+		if physicalRow >= 0 {
+			f.reuse.append(w.src[si], physicalRow, hi-lo)
+		} else {
+			f.reuse.append(nil, 0, hi-lo)
+		}
+	}
 	if err := b.AppendDict(g, lo, hi, nil); err != nil {
 		return err
 	}

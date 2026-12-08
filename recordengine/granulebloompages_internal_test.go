@@ -177,3 +177,75 @@ func FuzzBloomDirectory(f *testing.F) {
 		}
 	})
 }
+
+func TestMergeReusesExactGranuleBloom(t *testing.T) {
+	t.Parallel()
+
+	be, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	ctx := t.Context()
+	const column = "body"
+	e := New(Config{
+		Signal: "log", Prefix: "logs",
+		Schema:  NewSchema(Column{Name: column, Kind: KindBytes, Codec: chunk.CodecDict, Bloom: BloomFullText}),
+		Backend: be, MergeMemoryBytes: -1, MinFreeBytes: -1, MinFreeInodes: -1,
+		MergeCompression: compress.AlgorithmZSTD,
+		LogMerge: LogMergeConfig{Small: LogMergeTier{
+			BodyChunkBytes: 64, BodyBloom: BodyBloomPaged, BloomBudgetPercent: 100,
+		}},
+	})
+	t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
+
+	var id signal.Series
+	for src := range 2 {
+		b := Batch{Stream: id.Hash(), Identity: func() signal.Series { return id }, Bytes: make([][][]byte, 1)}
+		for i := range 512 {
+			b.Ts = append(b.Ts, int64(1+src*512+i))
+			v := fmt.Appendf(nil, " value%06d other%06d ", i, i+1)
+			b.Bytes[0] = append(b.Bytes[0], append(v, make([]byte, 64-len(v))...))
+		}
+		_, err := e.AppendBatch(&b, AppendLimits{})
+		require.NoError(t, err)
+		require.NoError(t, e.Flush(ctx))
+	}
+	require.Len(t, e.parts, 2)
+
+	src := append([]*part(nil), e.parts...)
+	marker := bloom.New(8, 0.01)
+	marker.Add([]byte("value000000"))
+	marker.Add([]byte("other000001"))
+	marker.Add([]byte("inherited"))
+	encoded := marker.Encode(nil)
+	for i, p := range src {
+		key := bloomPagesKey(p.prefix, column)
+		w := bloomPagesWriter{backend: be, open: func() (backend.ObjectWriter, error) {
+			return backend.CreateObjectDeferred(ctx, be, key)
+		}}
+		for row := range 512 {
+			if i == 0 && row == 0 {
+				w.append(1, encoded)
+			} else {
+				w.append(1, nil)
+			}
+		}
+		require.NoError(t, w.finish(ctx, bloomDirectoryKey(p.prefix, column), 1<<20))
+	}
+	// An invalid index on the second input must fall back to rebuilding.
+	require.NoError(t, be.Write(ctx, bloomDirectoryKey(src[1].prefix, column), []byte("bad")))
+	require.NoError(t, e.Merge(ctx, 0))
+	require.Len(t, e.parts, 1)
+
+	var page mergeBloomPage
+	require.Equal(t, encoded, page.find(ctx, e.parts[0], column, 0, 1))
+	rebuilt := page.find(ctx, e.parts[0], column, 512, 513)
+	f, _, err := bloom.Decode(rebuilt)
+	require.NoError(t, err)
+	require.True(t, f.Test([]byte("value000000")))
+	require.True(t, f.Test([]byte("other000001")))
+
+	// Spanning two source parts must never copy a filter for a single input.
+	h := mergeGranuleBlooms{ctx: ctx, column: column}
+	h.append(e.parts[0], 0, 1)
+	h.append(src[1], 1, 1)
+	require.Nil(t, h.take(2))
+}
