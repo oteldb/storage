@@ -31,6 +31,13 @@ func granuleBloomKey(prefix, column string) string {
 	return prefix + "/granule-bloom-" + column + ".bin"
 }
 
+func granuleBloomColumnKey(prefix, column string, mode BloomMode) string {
+	if mode == BloomAttrs {
+		prefix = attributeBloomPrefix(prefix)
+	}
+	return granuleBloomKey(prefix, column)
+}
+
 // granuleBloomWriter holds a bounded prefix of the column's granule filters. A large
 // vocabulary can leave a granule unindexed, and a large index can omit the column's tail.
 type granuleBloomWriter struct {
@@ -170,7 +177,7 @@ func (w *granuleBloomWriter) residentBytes() int64 {
 		return 0
 	}
 	n := int64(cap(w.data)+cap(w.filter)) + int64(cap(w.pairs.slots))*16 + int64(cap(w.tok.attrs))*keyEntryBytes +
-		int64(cap(w.tok.text)+cap(w.tok.token))
+		int64(cap(w.tok.token))
 	if w.pages != nil {
 		n += int64(cap(w.pages.page) + 2*cap(w.pages.directory))
 	}
@@ -181,7 +188,7 @@ func (w *granuleBloomWriter) write(ctx context.Context, b backend.Backend, prefi
 	if w == nil || w.granules < 2 {
 		return nil
 	}
-	return backend.WriteDeferred(ctx, b, granuleBloomKey(prefix, column), finishGranuleBloom(w.data))
+	return backend.WriteDeferred(ctx, b, granuleBloomColumnKey(prefix, column, w.mode), finishGranuleBloom(w.data))
 }
 
 func finishGranuleBloom(data []byte) []byte {

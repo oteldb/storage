@@ -35,8 +35,7 @@ const (
 	// condition can prune a part whose bloom lacks the token (e.g. a log body, a span name).
 	BloomFullText
 	// BloomAttrs treats the column as a serialized [signal.Attributes] blob and adds key-scoped
-	// equality (`key‖value`) and full-text (`key‖word`) tokens, so per-record attribute equality
-	// and contains conditions prune.
+	// equality (`key‖value`) tokens to prune per-record attribute equality and set membership.
 	BloomAttrs
 	// BloomEquality adds the column's exact value as a token so a `column == value` condition can
 	// prune (e.g. trace-by-id over the trace_id column).

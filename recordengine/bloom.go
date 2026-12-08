@@ -18,10 +18,18 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-// A column's per-part bloom is written to "{prefix}/bloom-{column}.bin" and consulted to prune the
-// whole part when a predicate's required token is proven absent (no false negatives; surviving
-// parts are still re-checked per row).
+// bloomKey names the part filter for a fixed column or a legacy attribute filter.
 func bloomKey(prefix, column string) string { return prefix + "/bloom-" + column + ".bin" }
+
+// Exact attribute filters use a separate namespace so older readers skip them.
+func attributeBloomPrefix(prefix string) string { return prefix + "/attrs-equality" }
+
+func partBloomKey(prefix string, col Column) string {
+	if col.Bloom == BloomAttrs {
+		prefix = attributeBloomPrefix(prefix)
+	}
+	return bloomKey(prefix, col.Name)
+}
 
 // attrToken builds the key-scoped token key ‖ 0x00 ‖ value used by [BloomAttrs] columns (and the
 // query side). A separator collision can only cause a false positive (an extra scan).
@@ -45,7 +53,6 @@ func appendAttrToken(dst, key, value []byte) []byte {
 type tokenizer struct {
 	words    bloom.Scanner     // token scanner, keeps its case-folding buffer
 	attrs    signal.Attributes // reused attribute-decode buffer
-	text     []byte            // reused rendered attribute value
 	token    []byte            // reused key-scoped token
 	keys     recordKeySet
 	keyBytes int64
@@ -54,8 +61,7 @@ type tokenizer struct {
 // tokens calls fn once per bloom token of val under mode:
 //   - FullText: a token per lowercased word.
 //   - Equality: val verbatim, unless it is empty — the empty value is never an equality lookup target.
-//   - Attrs: per attribute of the serialized blob, the equality token key‖value and a key‖word token
-//     per word of the rendered value. A blob that fails to decode yields nothing.
+//   - Attrs: one equality token key‖value per attribute. A blob that fails to decode yields nothing.
 //
 // Tokens alias the tokenizer's scratch and are invalid after fn returns.
 func (t *tokenizer) tokens(mode BloomMode, val []byte, fn func(token []byte)) {
@@ -80,23 +86,8 @@ func (t *tokenizer) tokens(mode BloomMode, val []byte, fn func(token []byte)) {
 					t.keyBytes += int64(len(a[j].Key)) + keyEntryBytes
 				}
 			}
-			t.text = a[j].Value.AppendText(t.text[:0])
-
-			t.token = appendAttrToken(t.token[:0], a[j].Key, t.text)
+			t.token = a[j].Value.AppendText(appendAttrToken(t.token[:0], a[j].Key, nil))
 			fn(t.token)
-
-			// The rendered text is scanned in place; the key-scoped token is rebuilt per word into
-			// the same buffer, which fn has finished with by then.
-			t.words.Reset(t.text)
-			for {
-				w, ok := t.words.Next()
-				if !ok {
-					break
-				}
-
-				t.token = appendAttrToken(t.token[:0], a[j].Key, w)
-				fn(t.token)
-			}
 		}
 	case BloomNone:
 	}
@@ -120,13 +111,7 @@ func (t *tokenizer) count(mode BloomMode, val []byte) int {
 
 		t.attrs = a
 
-		n := 0
-		for j := range a {
-			t.text = a[j].Value.AppendText(t.text[:0])
-			n += 1 + bloom.CountTokens(t.text)
-		}
-
-		return n
+		return len(a)
 	case BloomNone:
 	}
 
@@ -425,7 +410,7 @@ func writePartBlooms(
 			g = granuleBlooms[k]
 		}
 		filter := flushColumnBloom(bb, cols, k, col.Bloom, hasAttrs && k == attrs, g)
-		if err := backend.WriteDeferred(ctx, b, bloomKey(prefix, col.Name), filter.Encode(nil)); err != nil {
+		if err := backend.WriteDeferred(ctx, b, partBloomKey(prefix, col), filter.Encode(nil)); err != nil {
 			return errors.Wrapf(err, "write bloom %q", col.Name)
 		}
 		p.rememberBloom(col.Name, filter)
@@ -475,8 +460,9 @@ func (e *Engine) blooms() *bloomBuilder {
 // prefix offline.
 func loadBlooms(
 	ctx context.Context, b backend.Backend, schema *Schema, prefix string, corrupt *obs.Corruption,
-) (map[string]*bloom.Filter, error) {
+) (map[string]*bloom.Filter, map[string]struct{}, error) {
 	var out map[string]*bloom.Filter
+	var legacyAttrs map[string]struct{}
 
 	for k := range schema.byteCols {
 		col := schema.byteColumn(k)
@@ -484,13 +470,17 @@ func loadBlooms(
 			continue
 		}
 
-		data, err := b.Read(ctx, bloomKey(prefix, col.Name))
+		data, err := b.Read(ctx, partBloomKey(prefix, col))
+		legacy := col.Bloom == BloomAttrs && errors.Is(err, backend.ErrNotExist)
+		if legacy {
+			data, err = b.Read(ctx, bloomKey(prefix, col.Name))
+		}
 		if err != nil {
 			if errors.Is(err, backend.ErrNotExist) {
 				continue
 			}
 
-			return nil, errors.Wrapf(err, "read bloom %q", col.Name)
+			return nil, nil, errors.Wrapf(err, "read bloom %q", col.Name)
 		}
 
 		f, _, err := bloom.Decode(data)
@@ -507,9 +497,15 @@ func loadBlooms(
 		}
 
 		out[col.Name] = f
+		if legacy {
+			if legacyAttrs == nil {
+				legacyAttrs = make(map[string]struct{})
+			}
+			legacyAttrs[col.Name] = struct{}{}
+		}
 	}
 
-	return out, nil
+	return out, legacyAttrs, nil
 }
 
 // mayContain reports whether the part can hold a record satisfying every condition's serializable
@@ -597,17 +593,7 @@ func attributeBloomMayMatch(f *bloom.Filter, c *fetch.Condition) bool {
 	}
 
 	key := []byte(c.Column)
-	if !anyTokenPresent(f, c.AnyEqual, func(v []byte) []byte { return attrToken(key, v) }) {
-		return false
-	}
-
-	for _, tok := range c.Tokens {
-		if !f.Test(attrToken(key, tok)) {
-			return false
-		}
-	}
-
-	return true
+	return anyTokenPresent(f, c.AnyEqual, func(v []byte) []byte { return attrToken(key, v) })
 }
 
 // anyTokenPresent is the set-membership prune test for [fetch.Condition.AnyEqual]: the part

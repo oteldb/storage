@@ -126,7 +126,7 @@ type Request struct {
 	Scope *Scope
 }
 
-// BloomHint requires every token to be present in a part's full-text or attribute Bloom.
+// BloomHint requires every token to be present in a part's full-text column Bloom.
 type BloomHint struct {
 	Column string
 	Tokens [][]byte
@@ -144,7 +144,7 @@ type BloomHint struct {
 //
 // Optional hints let a fetcher prune whole parts before scanning (the engine
 // always re-checks Match per row, so a hint only ever skips work, never changes results):
-//   - Tokens: the full-text tokens the column value must contain (lowered) — consulted against a
+//   - Tokens: the tokens a full-text column value must contain (lowercased) — consulted against a
 //     per-part token bloom for a `contains` condition (an empty Tokens ⇒ not full-text).
 //   - Equal: an exact column=value equality — consulted against a per-part value bloom. For a
 //     per-record attribute condition, Column is the attribute key and Equal carries key=value.

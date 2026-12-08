@@ -811,8 +811,8 @@ The stream id column stays unframed: a fetch resolves streams through the row-ra
 decodes it.
 
 Dictionary-framed body and attribute columns report each granule's distinct values and their row
-counts. One token walk feeds the granule Bloom and the part Bloom with the same probe hashes, while
-the counts preserve part filter sizing. A flush uses its whole-column builder if the bounded
+counts. One pass feeds the granule Bloom and the part Bloom with the same probe hashes. The body
+contributes words, and each attribute contributes its exact key and rendered value as a pair. A flush uses its whole-column builder if the bounded
 accumulator fills or the encoder does not report the full column. The checksummed granule sidecar
 can omit filters with large vocabularies or leave the column's tail unindexed at its size cap.
 Filtered reads intersect the rejected row ranges with their time and stream windows before decoding
@@ -897,9 +897,14 @@ scan a contiguous raw blob without dictionary decode.
 
 | object | contents |
 |---|---|
-| `bloom-{col}.bin` | per-column token blooms |
+| `bloom-{col}.bin` | full-text and fixed-column equality Blooms |
+| `attrs-equality/bloom-{col}.bin` and `attrs-equality/granule-bloom-{col}.bin` | part and granule Blooms for exact attribute pairs |
 | `keys.bin` (`OTKY`, magic+version+CRC32C) | the part's distinct per-record **attribute keys** |
 | `sym-{name}.bin` (`OTSP`) | the optional **side store**, in the signal's format (`../signal/ARCH.md`) |
+
+The attribute namespace keeps filters optional for older readers, which look up different keys.
+The current reader can apply equality probes to older attribute filters. Compaction rebuilds old
+attribute filters so their word tokens do not carry forward.
 
 The blooms are **advisory**: they only ever remove parts the per-row re-check would have removed
 anyway, so a sidecar that is absent *or fails to decode* degrades to "this column does not prune
