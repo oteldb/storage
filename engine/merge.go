@@ -317,7 +317,7 @@ func (e *Engine) buildMergeOutputs(
 	ctx context.Context, selected []*part, start, capBytes int64, plan rollupPlan, opts MergeOptions, inputBytes, allowance int64,
 ) ([]*part, error) {
 	defer e.cfg.Obs.Merge.BuildStarted(ctx, metricSignal)()
-	if len(selected) == 1 && !splitsOutput(selected, start) && !e.cfg.DiskSeries {
+	if e.wholeMergeRewrite(selected, start, plan.tiers) {
 		single, err := e.compactParts(ctx, selected, start, plan.tiers)
 		if err != nil {
 			return nil, err
@@ -330,6 +330,11 @@ func (e *Engine) buildMergeOutputs(
 	}
 
 	return e.compactStreamWithInputs(ctx, selected, start, capBytes, plan, opts, inputBytes, allowance)
+}
+
+func (e *Engine) wholeMergeRewrite(parts []*part, start int64, tiers []DownsampleTier) bool {
+	return len(parts) == 1 && !e.cfg.DiskSeries && !splitsOutput(parts, start) &&
+		(mergeMaximumSeriesRows(parts[0]) <= mergeSmallSeries || !windowedMergeInputs(parts, tiers))
 }
 
 // trySmallerMerge replans before admitting the reduced allowance.
@@ -784,7 +789,7 @@ func (e *Engine) compactStreamWithInputs(
 	var item mergeIdentityItem
 	encoded := e.newEncodedMergePlan(precision, withSF, plan.tiers)
 	var windows mergeSeriesWindows
-	plain := plainMergeInputs(src, plan.tiers)
+	windowed := windowedMergeInputs(src, plan.tiers)
 	// Check encoded bytes for disk capacity and resident bytes for per-series sidecars.
 	// Every successful append reaches this before the router checks growth and shedding.
 	reached := func(w *partStreamWriter) bool {
@@ -799,7 +804,7 @@ func (e *Engine) compactStreamWithInputs(
 		if !ok {
 			break
 		}
-		handled, err := item.tryStreamSamples(ctx, &encoded, &windows, streams, &router, start, plain, reached)
+		handled, err := item.tryStreamSamples(ctx, &encoded, &windows, streams, &router, start, windowed, plan.tiers, reached)
 		if err != nil {
 			return nil, err
 		}
@@ -853,9 +858,9 @@ func (e *Engine) primaryMergeIndexFits(inputs []*part) bool {
 
 func (item *mergeIdentityItem) tryStreamSamples(
 	ctx context.Context, encoded *encodedMergePlan, windows *mergeSeriesWindows, streams []*partStream,
-	router *timebucket.Router[*partStreamWriter], start int64, plain bool, reached func(*partStreamWriter) bool,
+	router *timebucket.Router[*partStreamWriter], start int64, windowed bool, tiers []DownsampleTier, reached func(*partStreamWriter) bool,
 ) (bool, error) {
-	if plain && encoded.enabled && item.shortMergeFragments() {
+	if windowed && encoded.enabled && item.shortMergeFragments() {
 		return false, nil
 	}
 	copied, err := encoded.copySeries(item, streams, router, start, reached)
@@ -863,12 +868,13 @@ func (item *mergeIdentityItem) tryStreamSamples(
 		return copied, err
 	}
 	lo, hi := item.sourceRange()
-	if !plain || !largeMergeSeries(item.ranges[lo:hi]) {
+	if !windowed || !largeMergeSeries(item.ranges[lo:hi]) {
 		return false, nil
 	}
-	return true, windows.merge(ctx, streams, item.ranges, start, item.covered, func(ts []int64, values []float64, covered int64) error {
-		return item.routeSamples(router, ts, values, nil, covered, false, reached)
-	})
+	emit := func(ts []int64, values, sf []float64, covered int64) error {
+		return item.routeSamples(router, ts, values, sf, covered, false, reached)
+	}
+	return true, windows.merge(ctx, streams, item.ranges, start, item.covered, tiers, emit)
 }
 
 func (item *mergeIdentityItem) collectSamples(
