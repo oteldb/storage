@@ -480,7 +480,7 @@ func (v *verticalMerge) bytes(ctx context.Context, t *mergeTape, k int) error {
 		return err
 	}
 	data := s.bloom.encode()
-	if err := backend.WriteDeferred(ctx, v.e.cfg.Backend, bloomKey(w.prefix, name), data); err != nil {
+	if err := backend.WriteDeferred(ctx, v.e.cfg.Backend, partBloomKey(w.prefix, v.e.cfg.Schema.byteColumn(k)), data); err != nil {
 		return err
 	}
 	s.bloom, s.seen, s.attrs = nil, nil, nil

@@ -23,6 +23,10 @@ func (e *Engine) mergeBlooms(src []*part, start, capBytes int64) []*bloom.Filter
 		}
 		for i, p := range src {
 			inputs[i] = p.blooms[col.Name]
+			if _, legacy := p.legacyAttrBlooms[col.Name]; legacy {
+				// Rebuild to shed the old word tokens rather than copying them into a new part.
+				inputs[i] = nil
+			}
 		}
 		if f := bloom.Union(inputs); f != nil {
 			if reused == nil {

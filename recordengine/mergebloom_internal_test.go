@@ -11,8 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/index/bloom"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
 )
@@ -102,6 +104,46 @@ func TestMergeReusesBloomsAfterRestart(t *testing.T) {
 
 	src[0].maxTime += streamedDay
 	require.Nil(t, e.mergeBlooms(src, minInt64, 0), "day split")
+}
+
+func TestMergeRebuildsLegacyAttributeBlooms(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e := bloomMergeFixture(t, 128)
+	be := e.cfg.Backend
+	k, ok := e.cfg.Schema.attrsByteCol()
+	require.True(t, ok)
+	col := e.cfg.Schema.byteColumn(k)
+	p := e.parts[0]
+	words := bloom.New(4, 0.01)
+	words.Add(attrToken([]byte("event.id"), []byte("word-only")))
+	legacy := bloom.Union([]*bloom.Filter{p.blooms[col.Name], words})
+	require.NotNil(t, legacy)
+	require.NoError(t, be.Write(ctx, bloomKey(p.prefix, col.Name), legacy.Encode(nil)))
+	require.NoError(t, be.Delete(ctx, partBloomKey(p.prefix, col)))
+
+	reopened := New(e.cfg)
+	t.Cleanup(func() { require.NoError(t, reopened.Close(context.Background())) })
+	require.NoError(t, reopened.LoadParts(ctx))
+	require.Len(t, reopened.parts, 2)
+	require.Contains(t, reopened.parts[0].legacyAttrBlooms, col.Name)
+	require.True(t, reopened.parts[0].blooms[col.Name].Test(attrToken([]byte("event.id"), []byte("1"))))
+	reused := reopened.mergeBlooms(reopened.parts, minInt64, 0)
+	require.NotNil(t, reused)
+	require.Nil(t, reused[k])
+
+	changed, err := reopened.MergeStep(ctx, MergeOptions{Background: true})
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, reopened.parts, 1)
+	merged := reopened.parts[0]
+	require.Empty(t, merged.legacyAttrBlooms)
+	_, err = be.Read(ctx, bloomKey(merged.prefix, col.Name))
+	require.ErrorIs(t, err, backend.ErrNotExist)
+	for _, token := range []string{"1", "2"} {
+		require.True(t, merged.blooms[col.Name].Test(attrToken([]byte("event.id"), []byte(token))))
+	}
 }
 
 func BenchmarkMergeBloomReuse(b *testing.B) {

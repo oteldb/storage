@@ -62,7 +62,7 @@ func TestSharedBloomHashesPreservePartFilter(t *testing.T) {
 
 func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"flush", "horizontal", "vertical"} {
+	for _, mode := range []string{"flush", "horizontal", "vertical", "legacy"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -76,13 +76,20 @@ func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 					Column{Name: "attrs", Kind: KindBytes, Codec: chunk.CodecDict, Bloom: BloomAttrs},
 				),
 			})
-			t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
+			initial := e
+			t.Cleanup(func() { require.NoError(t, initial.Close(context.Background())) })
 			const rows = 24576
 			series := signal.Series{}
 			common := []byte("regular request")
 			needle := []byte("rare token")
-			usualAttrs := attrsCell(t, signal.KeyValue{Key: []byte("event.id"), Value: signal.IntValue(1)})
-			unusualAttrs := attrsCell(t, signal.KeyValue{Key: []byte("event.id"), Value: signal.IntValue(42)})
+			usualAttrs := attrsCell(t,
+				signal.KeyValue{Key: []byte("event.id"), Value: signal.IntValue(1)},
+				signal.KeyValue{Key: []byte("detail"), Value: signal.StringValue([]byte("routine request"))},
+			)
+			unusualAttrs := attrsCell(t,
+				signal.KeyValue{Key: []byte("event.id"), Value: signal.IntValue(42)},
+				signal.KeyValue{Key: []byte("detail"), Value: signal.StringValue([]byte("rare phrase"))},
+			)
 			for part := range 2 {
 				batch := Batch{Stream: series.Hash(), Identity: func() signal.Series { return series }, Bytes: make([][][]byte, 2)}
 				for i := range rows {
@@ -98,7 +105,29 @@ func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, e.Flush(ctx))
 			}
-			if mode != "flush" {
+			if mode == "legacy" {
+				col := e.cfg.Schema.byteColumn(1)
+				for _, p := range e.parts {
+					for _, keys := range [][2]string{
+						{partBloomKey(p.prefix, col), bloomKey(p.prefix, col.Name)},
+						{granuleBloomColumnKey(p.prefix, col.Name, col.Bloom), granuleBloomKey(p.prefix, col.Name)},
+					} {
+						data, err := be.Read(ctx, keys[0])
+						require.NoError(t, err)
+						require.NoError(t, be.Write(ctx, keys[1], data))
+						require.NoError(t, be.Delete(ctx, keys[0]))
+					}
+				}
+				reopened := New(e.cfg)
+				t.Cleanup(func() { require.NoError(t, reopened.Close(context.Background())) })
+				require.NoError(t, reopened.LoadParts(ctx))
+				require.Len(t, reopened.parts, 2)
+				for _, p := range reopened.parts {
+					require.Contains(t, p.legacyAttrBlooms, col.Name)
+				}
+				e = reopened
+			}
+			if mode == "horizontal" || mode == "vertical" {
 				src := e.parts
 				grant := &mergeGrant{bytes: 512 << 20}
 				var out []*part
@@ -116,9 +145,16 @@ func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 				}
 			}
 			for _, p := range e.parts {
-				for _, col := range []string{"body", "attrs"} {
-					_, err := be.Read(ctx, granuleBloomKey(p.prefix, col))
+				_, err := be.Read(ctx, granuleBloomKey(p.prefix, "body"))
+				require.NoError(t, err)
+				if mode != "legacy" {
+					col := e.cfg.Schema.byteColumn(1)
+					_, err = be.Read(ctx, granuleBloomColumnKey(p.prefix, col.Name, col.Bloom))
 					require.NoError(t, err)
+					_, err = be.Read(ctx, granuleBloomKey(p.prefix, col.Name))
+					require.ErrorIs(t, err, backend.ErrNotExist)
+					_, err = be.Read(ctx, bloomKey(p.prefix, col.Name))
+					require.ErrorIs(t, err, backend.ErrNotExist)
 				}
 			}
 			// Body tokens arrive separately from the exact matcher on the split query path.
@@ -151,6 +187,15 @@ func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 			hints := []fetch.BloomHint{{Column: "body", Tokens: [][]byte{[]byte("rare")}}}
 			require.Positive(t, read(body, hints))
 			require.Positive(t, read(attr, nil))
+			attrSet := attr
+			attrSet.Equal = nil
+			attrSet.AnyEqual = [][]byte{[]byte("42"), []byte("99")}
+			require.Positive(t, read(attrSet, nil))
+			word := fetch.Condition{Column: "detail", Tokens: [][]byte{[]byte("rare")},
+				Match: func(v signal.Value) bool { return string(v.Str()) == "rare phrase" }}
+			wordHints := []fetch.BloomHint{{Column: word.Column, Tokens: word.Tokens}}
+			require.Zero(t, read(word, wordHints), "word hints must not cause a false negative")
+
 			// An optional index is safe to lose or corrupt, including its row boundaries.
 			for _, p := range e.parts {
 				key := granuleBloomKey(p.prefix, "body")

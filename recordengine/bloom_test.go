@@ -15,13 +15,10 @@ import (
 // buildColumnBloomReference is the single-pass build that [buildColumnBloom] replaced: it
 // materializes every token, sketches the materialized set to size the filter, and hashes them in a
 // second loop. It is kept here
-// purely as the oracle for the two-pass build — the encoded filter must be byte-identical, since
-// blooms are persisted per part and an old part must stay readable by the new code (and vice
-// versa).
+// purely as an oracle for the two-pass builder.
 func buildColumnBloomReference(mode BloomMode, values *byteCol) []byte {
 	var (
 		tokens  [][]byte
-		words   [][]byte
 		scratch []byte
 	)
 
@@ -48,11 +45,6 @@ func buildColumnBloomReference(mode BloomMode, values *byteCol) []byte {
 			for i := range a {
 				scratch = a[i].Value.AppendText(scratch[:0])
 				tokens = append(tokens, attrToken(a[i].Key, scratch))
-
-				words = bloom.Tokenize(words[:0], scratch)
-				for _, w := range words {
-					tokens = append(tokens, attrToken(a[i].Key, w))
-				}
 			}
 		}
 	case BloomNone:

@@ -644,11 +644,11 @@ func (w *recordPartStreamWriter) writeBlooms(ctx context.Context, p *part) error
 			filter = s.bloom.filter()
 		}
 
-		name := w.e.cfg.Schema.byteColumn(k).Name
-		if err := backend.WriteDeferred(ctx, w.e.cfg.Backend, bloomKey(w.prefix, name), filter.Encode(nil)); err != nil {
-			return errors.Wrapf(err, "write bloom %q", name)
+		col := w.e.cfg.Schema.byteColumn(k)
+		if err := backend.WriteDeferred(ctx, w.e.cfg.Backend, partBloomKey(w.prefix, col), filter.Encode(nil)); err != nil {
+			return errors.Wrapf(err, "write bloom %q", col.Name)
 		}
-		p.rememberBloom(name, filter)
+		p.rememberBloom(col.Name, filter)
 	}
 
 	return nil

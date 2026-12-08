@@ -33,7 +33,7 @@ func (p *fetchPlan) granuleBloomPredicates(schema *Schema) map[int][]fetch.Condi
 			if col.Bloom != BloomFullText || len(c.Tokens) == 0 {
 				return
 			}
-		} else if len(c.Tokens) == 0 && c.Equal == nil && len(c.AnyEqual) == 0 {
+		} else if c.Equal == nil && len(c.AnyEqual) == 0 {
 			return
 		}
 		if predicates == nil {
@@ -73,7 +73,7 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 	var held int64
 	for k, tests := range p.granuleBloomPredicates(part.schema) {
 		col := part.schema.byteColumn(k)
-		size, paged := bloomIndexSize(ctx, part, col)
+		key, size, paged := bloomIndexObject(ctx, part, col)
 		if size == 0 {
 			continue
 		}
@@ -87,7 +87,7 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 		if paged {
 			rejects = p.readBloomPages(ctx, part, col, tests, size, columnWorkspace, rejects)
 		} else {
-			rejects = p.readLegacyBloom(ctx, part, col, tests, size, columnWorkspace, rejects)
+			rejects = p.readGranuleBloom(ctx, part, col, key, tests, size, columnWorkspace, rejects)
 		}
 	}
 	if len(rejects) == 0 {
@@ -106,28 +106,33 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 	return merged, held
 }
 
-func bloomIndexSize(ctx context.Context, part *part, col Column) (int64, bool) {
+func bloomIndexObject(ctx context.Context, part *part, col Column) (key string, size int64, paged bool) {
 	if col.Bloom == BloomFullText {
 		if size, _, _ := backend.NativeSizeOf(ctx, part.be, bloomDirectoryKey(part.prefix, col.Name)); size > 0 && size <= bloomDirectoryBytes {
-			return size, true
+			return "", size, true
 		}
 	}
-	n := granuleBloomSize(ctx, part.be, granuleBloomKey(part.prefix, col.Name))
-	if n < granuleBloomHeader+granuleBloomCRC || n > granuleBloomMaxSize {
-		return 0, false
+	key = granuleBloomColumnKey(part.prefix, col.Name, col.Bloom)
+	size = granuleBloomSize(ctx, part.be, key)
+	if size == 0 && col.Bloom == BloomAttrs {
+		key = granuleBloomKey(part.prefix, col.Name)
+		size = granuleBloomSize(ctx, part.be, key)
 	}
-	return n, false
+	if size < granuleBloomHeader+granuleBloomCRC || size > granuleBloomMaxSize {
+		return "", 0, false
+	}
+	return key, size, false
 }
 
-func (p *fetchPlan) readLegacyBloom(
-	ctx context.Context, part *part, col Column, tests []fetch.Condition, size, columnWorkspace int64, dst []rowRange,
+func (p *fetchPlan) readGranuleBloom(
+	ctx context.Context, part *part, col Column, key string, tests []fetch.Condition, size, columnWorkspace int64, dst []rowRange,
 ) []rowRange {
 	work := size + granuleBloomDecodeSpace
 	if !p.memory.hasRoom(fetchAdd(columnWorkspace, work)) || p.memory.reserve(work) != nil {
 		return dst
 	}
 	defer p.memory.release(work)
-	data, err := backend.ReadViewAt(ctx, part.be, granuleBloomKey(part.prefix, col.Name), 0, size)
+	data, err := backend.ReadViewAt(ctx, part.be, key, 0, size)
 	if err != nil || int64(len(data)) != size {
 		return dst
 	}

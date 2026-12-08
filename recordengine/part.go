@@ -43,8 +43,9 @@ type part struct {
 
 	// ranges is the stream → row-span index, sorted by stream id, so a query resolves its streams by
 	// a merge-join ([part.heldStreams]) rather than one hash probe per (part, stream) pair.
-	ranges []streamRange
-	blooms map[string]*bloom.Filter // column name → its bloom (FullText/Attrs/Equality); absent ⇒ scan
+	ranges           []streamRange
+	blooms           map[string]*bloom.Filter // column name → its bloom (FullText/Attrs/Equality); absent ⇒ scan
+	legacyAttrBlooms map[string]struct{}
 
 	// recordKeys is the part's distinct per-record attribute keys (the "keys.bin" footer), for
 	// [Engine.Keys] enumeration. nil when the part has no record attributes (or predates the footer).
@@ -155,7 +156,7 @@ func openPart(
 	}
 	orderRanges(ranges)
 
-	blooms, err := loadBlooms(ctx, b, schema, prefix, corrupt)
+	blooms, legacyAttrs, err := loadBlooms(ctx, b, schema, prefix, corrupt)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +166,10 @@ func openPart(
 		return nil, err
 	}
 
-	p := &part{schema: schema, be: b, prefix: prefix, ranges: ranges, blooms: blooms, recordKeys: recordKeys}
+	p := &part{
+		schema: schema, be: b, prefix: prefix, ranges: ranges,
+		blooms: blooms, legacyAttrBlooms: legacyAttrs, recordKeys: recordKeys,
+	}
 	p.setReader(r)
 	return p, nil
 }

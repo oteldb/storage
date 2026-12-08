@@ -1,4 +1,5 @@
-bloom-attrs.bin             45497 5b5ab0114145c2e5e371751f7bc69e2d36749ce8a4ce548445726ff9a0090a1d
+attrs-equality/bloom-attrs.bin    22633 2190e4398e631ea34cde3393a779817e6a08ac96b9f3c68a58210ccb3981b82c
+attrs-equality/granule-bloom-attrs.bin    22884 d5f509a73082e6606d5bf048a8abb4f0255f0da3f9575f0600cf372912a1fae8
 bloom-body.bin                 72 c360d8e8c00b0e38fb7654aaec53d3835f9d771b8bf47cfe64e5f7acd75144b3
 bloom-tid.bin              210681 0c6e85f3987e1e887ebcca9543ff59f17cd47ad69b47b6166b24083ec1c6cbfe
 bloom-trace.bin            211585 26f055350992bdfea5508423717ada5ef9df9fa00256f2ed0fe52123d0b98bf9
@@ -11,7 +12,6 @@ c/6                        250074 bda12cb0ce639d261020dbc9fc6934cd62f43eb398b94b
 c/7                        683899 294421d26a2d4707caee1978fb242c6ae7a1a4dcd8f8edaf474b8c528b80c39d
 c/8                        950540 b8a088adb952c413f2c0e30f62bcaddec3796153b5e17e08e95403148778543e
 c/9                        106282 3c71d49a448af0ca022d90efea0e4746001eaee5d077641a11972f67220befa2
-granule-bloom-attrs.bin     45632 9b748e0a4312d0c0868192ba9496181f3d277c4d1159a925a22f3df682e855cc
 granule-bloom-body.bin        633 e3e6e382121264e427ea53c77514e1a44d0c6c91ef0d4d3fc42f7bcdd638240c
 identity                      252 9cdd720782dc1a9c173fb9daaf6f10c988bc20ac20d2e47aba38138d32e70700
 keys.bin                       15 e41bcbbf2b07846ce6e61110046d4a2390bf65c46d4f959388c96cbb07060e51

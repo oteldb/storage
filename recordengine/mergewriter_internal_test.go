@@ -290,7 +290,7 @@ func checkPartMatchesBuffered(t *testing.T, e *Engine, p *part) {
 		col := e.cfg.Schema.byteColumn(k)
 		switch col.Bloom {
 		case BloomEquality:
-			sidecars = append(sidecars, bloomKey(p.prefix, col.Name))
+			sidecars = append(sidecars, partBloomKey(p.prefix, col))
 		case BloomFullText, BloomAttrs:
 			f := p.blooms[col.Name]
 			require.NotNil(t, f, col.Name)
