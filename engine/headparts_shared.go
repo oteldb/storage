@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -139,7 +140,9 @@ func prepareSharedHeadJob(ctx context.Context, e *Engine, ids identitySnapshot, 
 			release()
 		}
 	}()
-	return e.ensureSeriesIdentities(ctx, ids, func(bytes int64) error {
+	// Concurrent preflight can spend the descriptor grant up front. Serial
+	// preflight can borrow within the same target from the shared flush pool.
+	reserve := func(bytes, limit int64) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -152,7 +155,7 @@ func prepareSharedHeadJob(ctx context.Context, e *Engine, ids identitySnapshot, 
 		if bytes <= held {
 			return nil
 		}
-		want := max(bytes, buildbudget.Add(held, held/2))
+		want := min(limit, max(bytes, buildbudget.Add(held, held/2)))
 		release, ok := e.cfg.TryFlushAdmission(want - held)
 		if !ok && want != bytes {
 			want = bytes
@@ -164,5 +167,15 @@ func prepareSharedHeadJob(ctx context.Context, e *Engine, ids identitySnapshot, 
 		releases = append(releases, release)
 		held = want
 		return nil
+	}
+	limit := e.flushMemoryBytes() - references
+	return e.ensureSeriesIdentities(ctx, ids, descriptorWorkspace{
+		reserve: func(bytes int64) error { return reserve(bytes, math.MaxInt64) },
+		grow: func(bytes int64) error {
+			if bytes > limit {
+				return errHeadPlanUnavailable
+			}
+			return reserve(bytes, limit)
+		},
 	})
 }

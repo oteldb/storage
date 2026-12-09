@@ -41,10 +41,10 @@ func testConcurrentSeriesDeltas(t *testing.T, be backend.Backend) {
 				captured <- struct{}{}
 				<-start
 			})
-			done <- e.ensureSeriesIdentities(t.Context(), entries, func(int64) error {
+			done <- e.ensureSeriesIdentities(t.Context(), entries, descriptorWorkspace{reserve: func(int64) error {
 				wait()
 				return nil
-			})
+			}})
 		}()
 	}
 	<-captured

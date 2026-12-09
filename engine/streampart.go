@@ -500,5 +500,5 @@ func (p *partStreamWriter) ensureSharedIdentities(ctx context.Context, identitie
 	if p.sharedIdentitiesReady {
 		return nil
 	}
-	return p.e.ensureSeriesIdentities(ctx, identities, p.reserveSeriesMetadata)
+	return p.e.ensureSeriesIdentities(ctx, identities, descriptorWorkspace{reserve: p.reserveSeriesMetadata})
 }

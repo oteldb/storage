@@ -2226,7 +2226,11 @@ numeric parts carry SIDX, coverage watermarks and aggregate statistics, with a m
 
 Flush planning checks descriptors by bounded series-ID ranges before launching parallel numeric
 builders. Native descriptor builders borrow the pinned series view and spill sorted postings from
-oversized batches. Initial spills and bounded fan-in reductions carry only postings with local
+oversized batches. Native preflight can grow the builder past the soft spill threshold within
+its workspace target using the existing descriptor grant or a nonblocking shared-pool reservation.
+A refused request spills the admitted builder. If an enlarged spill outgrows the final cursor grant,
+private spills are discarded and the batch retries at the original threshold.
+Initial spills and bounded fan-in reductions carry only postings with local
 ordinals. The final run encodes the IDs and descriptors once from the frozen view. A metadata writer serializes final bindings after
 workspace admission and retries if a sibling changed the descriptor snapshot. Two frozen
 generations may build concurrently. In standalone mode the commit owner seals and swaps after a
