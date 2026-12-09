@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
 	backendfile "github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/internal/seriestable"
@@ -14,11 +17,11 @@ import (
 )
 
 // descriptorBenchRuns writes independently sorted, overlapping descriptor runs to native files.
-func descriptorBenchRuns(b *testing.B, runs, perRun, overlap int) (*Engine, *cpuFixtureFile) {
+func descriptorBenchRuns(b *testing.B, runs, perRun, overlap int) (*Engine, *descriptorBenchFile) {
 	b.Helper()
 	files, err := backendfile.New(b.TempDir())
 	require.NoError(b, err)
-	counter := &cpuFixtureFile{File: files}
+	counter := &descriptorBenchFile{cpuFixtureFile: cpuFixtureFile{File: files}}
 	e := separateCatalogEngine(counter)
 	b.Cleanup(func() { require.NoError(b, e.CloseWAL()) })
 	roots := make([]bucketindex.SeriesRoot, 0, runs)
@@ -64,13 +67,14 @@ func BenchmarkDescriptorRunMerge(b *testing.B) {
 				b.StartTimer()
 			}
 			b.ReportMetric(float64(counter.Bytes())/float64(b.N), "backend-read-B/op")
+			b.ReportMetric(float64(counter.written.Load())/float64(b.N), "stream-write-B/op")
 			b.ReportMetric(runs*perRun, "input-rows/op")
 			b.ReportMetric(float64(want), "distinct/op")
 		})
 	}
 }
 
-func descriptorUnproductiveFixture(b *testing.B) (*Engine, *cpuFixtureFile) {
+func descriptorUnproductiveFixture(b *testing.B) (*Engine, *descriptorBenchFile) {
 	b.Helper()
 	e, counter := descriptorBenchRuns(b, 2, 32768, 0)
 	e.cfg.MergeMemoryBytes = 1 << 30
@@ -95,6 +99,7 @@ func BenchmarkDescriptorUnproductiveRetry(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(counter.Bytes())/float64(b.N), "backend-read-B/op")
+	b.ReportMetric(float64(counter.written.Load())/float64(b.N), "stream-write-B/op")
 }
 
 // BenchmarkDescriptorFirstAttempt isolates the cost of discovering a genuinely unproductive group.
@@ -118,4 +123,58 @@ func BenchmarkDescriptorFirstAttempt(b *testing.B) {
 		b.StartTimer()
 	}
 	b.ReportMetric(float64(counter.Bytes())/float64(b.N), "backend-read-B/op")
+	b.ReportMetric(float64(counter.written.Load())/float64(b.N), "stream-write-B/op")
+}
+
+// BenchmarkDescriptorMultiRootNoGain prices a group that would previously write
+// several output roots before discovering it could not reduce the input count.
+func BenchmarkDescriptorMultiRootNoGain(b *testing.B) {
+	const runs, perRun = 8, 16384
+	e, counter := descriptorBenchRuns(b, runs, perRun, 0)
+	var largest int64
+	for _, source := range e.seriesTable.roots {
+		largest = max(largest, source.run.MaxCanonicalBytes())
+	}
+	allowance := max(64<<10, largest)*32 + (512+4*largest)*(perRun/2)
+	counter.Reset()
+	b.SetBytes(16 * runs * perRun)
+	b.ReportAllocs()
+	for b.Loop() {
+		out, err := e.buildSeriesMerge(b.Context(), e.seriesTable.roots, allowance)
+		require.ErrorIs(b, err, errDescriptorNoGain)
+		require.Empty(b, out)
+	}
+	b.ReportMetric(float64(counter.Bytes())/float64(b.N), "backend-read-B/op")
+	b.ReportMetric(float64(counter.written.Load())/float64(b.N), "stream-write-B/op")
+}
+
+type descriptorBenchFile struct {
+	cpuFixtureFile
+
+	written atomic.Int64
+}
+
+func (f *descriptorBenchFile) Reset() {
+	f.cpuFixtureFile.Reset()
+	f.written.Store(0)
+}
+
+func (f *descriptorBenchFile) CreateObjectDeferred(ctx context.Context, key string) (backend.ObjectWriter, error) {
+	w, err := f.File.CreateObjectDeferred(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &cpuFixtureWriter{ObjectWriter: w, bytes: &f.written}, nil
+}
+
+type cpuFixtureWriter struct {
+	backend.ObjectWriter
+
+	bytes *atomic.Int64
+}
+
+func (w *cpuFixtureWriter) Write(buf []byte) (int, error) {
+	n, err := w.ObjectWriter.Write(buf)
+	w.bytes.Add(int64(n))
+	return n, err
 }

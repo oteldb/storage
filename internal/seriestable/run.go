@@ -23,6 +23,7 @@ var ErrClosed = errors.New("seriestable: closed run")
 // Run retains immutable metadata only. The engine owns catalog and object reclamation.
 type Run struct {
 	maxCanonicalBytes int64
+	storedBytes       int64
 	idCache           *IDCache
 	idFilter          *idRoutingFilter
 	part              *block.PartReader
@@ -81,7 +82,8 @@ func openRun(ctx context.Context, be backend.Backend, prefix string, cache *IDCa
 	if len(expected) == 1 && expected[0] != p.ManifestDigest() {
 		return nil, errors.Wrap(ErrCorrupt, "catalog manifest digest")
 	}
-	if _, err := requireObject(ctx, be, prefix+"/series-index", 0); err != nil {
+	indexBytes, err := requireObject(ctx, be, prefix+"/series-index", 0)
+	if err != nil {
 		return nil, err
 	}
 	idx, err := seriesindex.Open(p.ReaderContext(ctx), be, prefix+"/series-index")
@@ -91,7 +93,7 @@ func openRun(ctx context.Context, be backend.Backend, prefix string, cache *IDCa
 	if uint64(idx.Count()) != uint64(m.RowCount) || idx.ParentDigest() != p.ManifestDigest() {
 		return nil, errors.Wrap(ErrCorrupt, "index manifest binding")
 	}
-	r := &Run{part: p, index: idx, idCache: cache}
+	r := &Run{part: p, index: idx, idCache: cache, storedBytes: m.DiskBytes + indexBytes}
 	if err := r.validate(ctx, be, prefix+"/c/0", c, writtenMax); err != nil {
 		return nil, err
 	}
@@ -114,6 +116,9 @@ func requireObject(ctx context.Context, be backend.Backend, key string, limit in
 
 // Count is descriptor cardinality, not active sample cardinality.
 func (r *Run) Count() uint32 { return r.index.Count() }
+
+// StoredBytes reports the size of the ID part and descriptor index.
+func (r *Run) StoredBytes() int64 { return r.storedBytes }
 
 // MaxCanonicalBytes is the maximum canonical record size.
 func (r *Run) MaxCanonicalBytes() int64 { return r.maxCanonicalBytes }

@@ -55,7 +55,12 @@ func (e *Engine) compactSeriesRuns(ctx context.Context, background bool) (bool, 
 		return false, nil
 	}
 	candidates := slices.Clone(snapshot.roots)
-	slices.SortFunc(candidates, func(a, b *seriesRootHandle) int { return cmp.Compare(a.run.Count(), b.run.Count()) })
+	slices.SortFunc(candidates, func(a, b *seriesRootHandle) int {
+		if n := cmp.Compare(a.run.StoredBytes(), b.run.StoredBytes()); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.binding.Prefix, b.binding.Prefix)
+	})
 	allowance := e.mergeMemoryBudgetBytes()
 	sources, scratch, attempt := e.pickDescriptorMerge(candidates, remaining, allowance)
 	if len(sources) < 2 {
@@ -69,7 +74,7 @@ func (e *Engine) compactSeriesRuns(ctx context.Context, background bool) (bool, 
 	defer release()
 	outputs, err := e.buildSeriesMerge(ctx, sources, allowance-scratch)
 	if errors.Is(err, errDescriptorNoGain) {
-		e.seriesNoGain.remember(attempt)
+		e.seriesNoGain.rejected(attempt, candidates, allowance)
 		e.cfg.Obs.Merge.EarlyStop(ctx, metricSignal, "descriptor")
 		return false, nil
 	}
@@ -133,6 +138,15 @@ func (e *Engine) buildSeriesMerge(ctx context.Context, sources []*seriesRootHand
 	if backend.StreamsWrites(e.cfg.Backend) && len(sources) <= maxDescriptorMergeInputs {
 		return e.buildRawSeriesMerge(ctx, sources, allowance)
 	}
+	if _, err := e.buildBufferedSeriesMerge(ctx, sources, allowance, true); err != nil {
+		return nil, err
+	}
+	return e.buildBufferedSeriesMerge(ctx, sources, allowance, false)
+}
+
+func (e *Engine) buildBufferedSeriesMerge(
+	ctx context.Context, sources []*seriesRootHandle, allowance int64, dry bool,
+) (_ []*seriesRootHandle, err error) {
 	iterators := make([]*seriestable.Iterator, len(sources))
 	live := make([]bool, len(sources))
 	defer func() {
@@ -148,7 +162,7 @@ func (e *Engine) buildSeriesMerge(ctx context.Context, sources []*seriesRootHand
 		live[i] = iterators[i].Next()
 	}
 
-	output := seriesMergeOutput{engine: e, ctx: ctx, allowance: allowance, maxOutputs: len(sources) - 1, first: true}
+	output := seriesMergeOutput{engine: e, ctx: ctx, allowance: allowance, maxOutputs: len(sources) - 1, first: true, dry: dry}
 	defer func() {
 		if err != nil {
 			e.discardSeriesOutputs(ctx, output.roots)
@@ -200,10 +214,17 @@ type seriesMergeOutput struct {
 	canonical  []byte
 	identity   signal.Series
 	first      bool
+	dry        bool
+	written    int
 }
 
 func (o *seriesMergeOutput) flush() error {
 	if o.builder.Count() == 0 {
+		return nil
+	}
+	o.written++
+	if o.dry {
+		o.builder = seriestable.Builder{}
 		return nil
 	}
 	prefix := o.engine.cfg.Prefix + "/s-" + partid.New().String()
@@ -235,7 +256,7 @@ func (o *seriesMergeOutput) add(id signal.SeriesID, raw []byte) error {
 		if single > o.allowance {
 			return errors.New("engine: series identity exceeds merge allowance")
 		}
-		if len(o.roots)+1 >= o.maxOutputs {
+		if o.written+1 >= o.maxOutputs {
 			return errDescriptorNoGain
 		}
 		if err := o.flush(); err != nil {

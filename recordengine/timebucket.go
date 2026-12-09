@@ -108,10 +108,10 @@ func selectLadderLevel(src []*part, level, newest, capBytes int64, idle, maxRun 
 		}
 		bySize, order := eligibleBySize(group, capBytes)
 		qualified, unguarded, _ := scanRuns(bySize, capBytes, maxRun, expected)
-		if qualified.score.betterThan(best.score) {
+		if qualified.score.BetterThan(best.score) {
 			best, bestOrder = qualified, order
 		}
-		if idle >= mergeIdleRounds && unguarded.score.betterThan(fallback.score) {
+		if idle >= mergeIdleRounds && unguarded.score.BetterThan(fallback.score) {
 			fallback, fallbackOrder = unguarded, order
 		}
 	}
