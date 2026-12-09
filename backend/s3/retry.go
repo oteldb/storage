@@ -156,6 +156,16 @@ func (s *retryStore) HeadObject(ctx context.Context, key string) (bool, error) {
 	})
 }
 
+func (s *retryStore) ObjectSize(ctx context.Context, key string) (int64, error) {
+	size, ok := s.inner.(SizeObjectStore)
+	if !ok {
+		return 0, errSizeUnavailable
+	}
+	return retry.Do(ctx, s.list, func(ctx context.Context) (int64, error) {
+		return size.ObjectSize(ctx, key)
+	})
+}
+
 func (s *retryStore) ListObjects(ctx context.Context, prefix string) ([]string, error) {
 	return retry.Do(ctx, s.list, func(ctx context.Context) ([]string, error) {
 		return s.inner.ListObjects(ctx, prefix)

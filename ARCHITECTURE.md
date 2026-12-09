@@ -110,10 +110,11 @@ complete cluster inventory; `Owned` separately names held compaction claims.
   remain charged to head admission until publication. Durable metric stores use disk-backed
   identities and postings and bound active/frozen metadata with `MetricResidentHeadBytes` pressure flushes. `MetricSeriesCacheBytes` separately bounds retained ID/watermark cache memory
   per engine (512 MiB default, allocated on demand). Part-local sidecars share catalog publication,
-  replication and repair. New standalone catalogs on backends with native ranged reads use
-  separate immutable descriptor and postings runs. Existing catalogs determine their own layout. Catalog v9
-  publishes both sets atomically; v10 retirement bindings preserve bounded metadata-run compaction
-  across catalog retries. Cluster use and physical metadata reclamation remain unavailable. The maintenance workspace allowance is separate from head bytes.
+  replication and repair. Fresh standalone catalogs on backends with native size and range reads use
+  separate immutable descriptor and postings runs, as do fresh cluster catalogs on a shared
+  object backend. A catalog CAS publishes both sets and the writer's WAL checkpoint. Retirement
+  bindings preserve descriptor compaction across catalog retries. Existing catalogs retain their
+  layout. Physical descriptor reclamation is deferred. Maintenance and head bytes have separate budgets.
   Catalog CAS/rebase admits ingestion, then installs a coherent read view before WAL checkpoint.
   Close cancels queued work and drains both workers. See `engine/ARCH.md` for lifetime and budgets.
 - **Read-only** — `WithReadOnly()` opens a handle that never mutates the backend: the sweep-nothing

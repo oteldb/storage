@@ -166,7 +166,7 @@ func TestDefaultMetricLayoutFollowsBackendCapabilities(t *testing.T) {
 	}{
 		{name: "memory", be: backend.Memory()},
 		{name: "standalone", be: files, disk: true, separate: true},
-		{name: "cluster", be: files, cluster: &cluster.Config{}, disk: true},
+		{name: "private disk cluster", be: files, cluster: &cluster.Config{PrivateBackend: true}, disk: true},
 		{name: "without bounded reads", be: durableBackend{backend.Memory()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

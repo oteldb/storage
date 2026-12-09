@@ -34,3 +34,17 @@ func TestMetricCatalogVersion(t *testing.T) {
 		require.ErrorIs(t, err, bucketindex.ErrCorrupt)
 	}
 }
+
+func TestSharedSeriesFeatureSurvivesEmptyCatalog(t *testing.T) {
+	t.Parallel()
+	ix := bucketindex.Index{MetricFeatures: bucketindex.MetricFeatureSharedSeries}
+	out, err := bucketindex.Decode(ix.AppendBinary(nil))
+	require.NoError(t, err)
+	require.True(t, out.HasSeparateSeries())
+	require.Equal(t, ix.MetricFeatures, out.MetricFeatures)
+	require.Empty(t, out.SeriesRoots)
+
+	ix.CompactMetricMetadata = true
+	_, err = bucketindex.Decode(ix.AppendBinary(nil))
+	require.ErrorIs(t, err, bucketindex.ErrCorrupt)
+}

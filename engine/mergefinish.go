@@ -83,10 +83,11 @@ func (b *mergeFinishBudget) bytes() int64 {
 func (p *partStreamWriter) mergeResidentBytes() int64 {
 	n := buildbudget.Add(p.residentBytes(), p.w.FinishBytes())
 	n = buildbudget.Add(n, p.identityWriterBytes)
-	if p.mergeFinish == nil {
+	if p.mergeFinish != nil {
+		n = buildbudget.Add(n, p.mergeFinish.bytes())
+	} else if !p.bufferedOrdinalCoverage() {
 		return n
 	}
-	n = buildbudget.Add(n, p.mergeFinish.bytes())
 	identities := int64(len(p.runs))
 	// Sidecars finish sequentially. Reopening may read a whole SIDx while its encoding survives.
 	sidx := buildbudget.Add(5+2*binary.MaxVarintLen64+4, buildbudget.Mul(identities, sidxEntryW))

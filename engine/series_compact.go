@@ -43,14 +43,22 @@ func (e *Engine) compactSeriesRuns(ctx context.Context, background bool) (bool, 
 	if !e.cfg.SeparateSeries {
 		return false, nil
 	}
+	if err := e.establishTenure(ctx); err != nil {
+		return false, err
+	}
 	unlock := e.lockMerge()
 	defer unlock()
 	e.mu.RLock()
+	stamp := e.term()
+	err := e.tenureLocked(stamp)
 	snapshot := e.seriesTable
 	snapshot.acquire()
 	remaining := maxSeriesRetirements - len(e.seriesRetired)
 	e.mu.RUnlock()
 	defer snapshot.release()
+	if err != nil {
+		return false, err
+	}
 	if snapshot == nil || len(snapshot.roots) < 2 || remaining < 2 || background && len(snapshot.roots) < 4 {
 		return false, nil
 	}
@@ -97,6 +105,9 @@ func (e *Engine) compactSeriesRuns(ctx context.Context, background bool) (bool, 
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.tenureLocked(stamp); err != nil {
+		return false, err
+	}
 	for _, source := range sources {
 		if !slices.Contains(e.seriesTable.roots, source) {
 			return false, nil
@@ -126,7 +137,7 @@ func (e *Engine) compactSeriesRuns(ctx context.Context, background bool) (bool, 
 	keep = true
 	old.release()
 	// Like new identity deltas, synced replacement roots remain pending after an unsuccessful CAS.
-	if err := e.updateIndexLocked(ctx); err != nil {
+	if err := e.commitIndexLocked(ctx, e.parts, e.flushedEpoch, stamp, nil); err != nil {
 		return false, err
 	}
 	zctx.From(ctx).Debug("compacted series metadata runs",

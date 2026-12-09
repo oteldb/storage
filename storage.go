@@ -1341,6 +1341,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		AsyncPressureFlush:  s.opts.MetricAsyncPressureFlush,
 		PressureGenerations: s.opts.MetricPressureGenerations,
 		SeparateSeries:      separateSeries,
+		SharedSeriesBackend: separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
 		PackedWAL:           s.opts.MetricPackedWAL,
 		ResidentHeadBytes:   s.opts.MetricResidentHeadBytes,
 		HeadRotationBytes:   s.opts.MetricHeadRotationBytes,

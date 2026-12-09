@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 
+	"github.com/go-faster/errors"
+
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/engine"
@@ -43,25 +45,41 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 }
 
 // selectMetricSeriesLayout keeps the catalog's existing layout. A fresh
-// standalone backend with bounded reads starts with separate series metadata.
+// standalone backend or shared cluster with bounded reads uses separate metadata.
 func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backend, prefix string) (disk, separate bool, err error) {
 	if be.IsEphemeral() {
 		return false, false, nil
 	}
 	_, sizes := s.opts.Backend.(backend.NativeSizer)
 	disk = sizes && backend.RangesNatively(ctx, be, prefix+"/smax")
-	if s.opts.Cluster != nil {
+	if s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend {
 		return disk, false, nil
 	}
-	catalog, version, err := bucketindex.LoadVersioned(ctx, be, prefix+"/"+bucketindex.Object)
+	key := prefix + "/" + bucketindex.Object
+	catalog, version, err := bucketindex.LoadVersioned(ctx, be, key)
 	if err != nil {
 		return false, false, err
 	}
-	if catalog.CompactMetricMetadata || len(catalog.SeriesRoots) > 0 || len(catalog.RetiredSeriesRoots) > 0 {
+	if catalog.MetricFeatures&bucketindex.MetricFeatureSharedSeries != 0 {
+		if !disk || s.opts.Cluster == nil && !s.opts.ReadOnly {
+			return false, false, errOptionInvalid("clustered separate series requires a shared backend with bounded reads, or read-only access")
+		}
 		return true, true, nil
 	}
-	if version != backend.VersionAbsent {
+	if catalog.HasSeparateSeries() {
+		if s.opts.Cluster != nil {
+			return false, false, errOptionInvalid("cannot open a standalone separate-series catalog in cluster mode")
+		}
+		return true, true, nil
+	}
+	if version != backend.VersionAbsent || !disk {
 		return disk, false, nil
 	}
-	return disk, disk, nil
+	// A backend can implement the optional interface while declining to report native sizes.
+	// Missing catalogs still report whether sizing is supported.
+	_, known, err := backend.NativeSizeOf(ctx, be, key)
+	if err != nil && !errors.Is(err, backend.ErrNotExist) {
+		return false, false, errors.Wrap(err, "probe metric catalog sizing")
+	}
+	return known, known, nil
 }

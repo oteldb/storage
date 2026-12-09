@@ -3,7 +3,9 @@ package watermark
 import (
 	"context"
 	"encoding/binary"
+	"hash/crc32"
 	"math/bits"
+	"slices"
 
 	"github.com/go-faster/errors"
 
@@ -95,11 +97,53 @@ func (w *OrdinalWriter) Commit(ctx context.Context, binding [32]byte, count int)
 // Abort discards an uncommitted object and returns writer scratch.
 func (w *OrdinalWriter) Abort() { w.out.Abort() }
 
+func pagedOrdinalEncodedBound(count int) int64 {
+	return 4 + int64(count)*8 + int64(ordinalPageCount(count))*ordinalPageEntry + sidecar.OrdinalFooterBytes
+}
+
+// AppendPagedOrdinal appends manifest-bound coverage in the order of the associated SIDX.
+func AppendPagedOrdinal(dst []byte, values []int64, binding [32]byte) []byte {
+	start := len(dst)
+	dst = slices.Grow(dst, int(pagedOrdinalEncodedBound(len(values))))
+	dst = binary.BigEndian.AppendUint32(dst, scaledOrdinalMagic)
+	dir := make([]byte, 0, ordinalPageCount(len(values))*ordinalPageEntry)
+	for page := range slices.Chunk(values, ordinalPageRows) {
+		offset := len(dst) - start - 4
+		var base uint64
+		var encoding byte
+		dst, base, encoding = appendPackedPage(dst, page)
+		dir = appendOrdinalPage(dir, uint64(offset), base, encoding)
+	}
+	dst = append(dst, dir...)
+	dst = append(dst, binding[:]...)
+	dst = binary.BigEndian.AppendUint64(dst, uint64(len(values)))
+	return binary.BigEndian.AppendUint32(dst, crc32.Checksum(dst[start:], crcTable))
+}
+
 func (w *OrdinalWriter) flushPage(ctx context.Context) error {
 	if w.used == 0 {
 		return nil
 	}
-	values := w.page[:w.used]
+	var scratch [ordinalPageRows * 8]byte
+	packed, base, encoding := appendPackedPage(scratch[:0], w.page[:w.used])
+	if len(packed) > 0 {
+		if err := w.out.Append(ctx, packed); err != nil {
+			return err
+		}
+	}
+	w.directory = appendOrdinalPage(w.directory, w.bytes, base, encoding)
+	w.bytes += uint64(len(packed))
+	w.used = 0
+	return nil
+}
+
+func appendOrdinalPage(dst []byte, offset, base uint64, encoding byte) []byte {
+	dst = binary.BigEndian.AppendUint64(dst, offset)
+	dst = binary.BigEndian.AppendUint64(dst, base)
+	return append(dst, encoding)
+}
+
+func appendPackedPage(dst []byte, values []int64) ([]byte, uint64, byte) {
 	low, high := values[0], values[0]
 	for _, v := range values[1:] {
 		low, high = min(low, v), max(high, v)
@@ -116,30 +160,25 @@ func (w *OrdinalWriter) flushPage(ctx context.Context) error {
 			bitsOnDisk = ordinalScaled | byte(width)
 		}
 	}
-	if width == 8 {
+	switch width {
+	case 0:
+		return dst, uint64(low), bitsOnDisk
+	case 8:
 		low = 0
 	}
-	if width != 0 {
-		var packed [ordinalPageRows * 8]byte
-		var delta [8]byte
-		for i, v := range values {
-			value := uint64(v) - uint64(low)
-			if bitsOnDisk&ordinalScaled != 0 {
-				value /= ordinalScale
-			}
-			binary.BigEndian.PutUint64(delta[:], value)
-			copy(packed[i*width:(i+1)*width], delta[8-width:])
+	size := len(values) * width
+	dst = slices.Grow(dst, size)
+	packed := dst[len(dst) : len(dst)+size]
+	var delta [8]byte
+	for i, v := range values {
+		value := uint64(v) - uint64(low)
+		if bitsOnDisk&ordinalScaled != 0 {
+			value /= ordinalScale
 		}
-		if err := w.out.Append(ctx, packed[:w.used*width]); err != nil {
-			return err
-		}
+		binary.BigEndian.PutUint64(delta[:], value)
+		copy(packed[i*width:(i+1)*width], delta[8-width:])
 	}
-	w.directory = binary.BigEndian.AppendUint64(w.directory, w.bytes)
-	w.directory = binary.BigEndian.AppendUint64(w.directory, uint64(low))
-	w.directory = append(w.directory, bitsOnDisk)
-	w.bytes += uint64(w.used * width)
-	w.used = 0
-	return nil
+	return dst[:len(dst)+size], uint64(low), bitsOnDisk
 }
 
 func ordinalScaleAligned(values []int64, base int64) bool {

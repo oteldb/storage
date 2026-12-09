@@ -60,8 +60,8 @@ func TestPackedOrdinalRoundTrip(t *testing.T) {
 			raw := writeOrdinalTest(t, t.Context(), be, values, tc.paged)
 			if tc.paged {
 				require.Less(t, len(raw), len(values)*8)
-			}
-			if tc.paged {
+				require.Equal(t, append([]byte("prefix"), raw...),
+					AppendPagedOrdinal([]byte("prefix"), values, binding))
 				start, err := ordinalDirectoryStart(int64(len(raw)), len(values))
 				require.NoError(t, err)
 				dir := raw[4+int(start):]
@@ -172,4 +172,30 @@ func TestReadLegacyPagedOrdinal(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, entry.Max)
 	}
+}
+
+func FuzzAppendPagedOrdinal(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte{25, 30, 0, 0, 0, 0, 0, 0, 11})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 16<<10 {
+			return
+		}
+		values := make([]int64, len(data)/8)
+		for i := range values {
+			values[i] = int64(binary.BigEndian.Uint64(data[i*8:]))
+		}
+		binding := [32]byte{1}
+		raw := AppendPagedOrdinal(nil, values, binding)
+		require.LessOrEqual(t, int64(len(raw)), pagedOrdinalEncodedBound(len(values)))
+		i := 0
+		err := VisitOrdinal(raw, binding, len(values), func(v int64) bool {
+			require.Less(t, i, len(values))
+			require.Equal(t, values[i], v)
+			i++
+			return true
+		})
+		require.NoError(t, err)
+		require.Equal(t, len(values), i)
+	})
 }

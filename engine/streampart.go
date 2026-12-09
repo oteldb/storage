@@ -34,6 +34,7 @@ type partStreamWriter struct {
 	runs                                []chunk.U128Run
 	indexOnly                           bool
 	indexCRC                            [4]byte
+	manifestDigest                      [32]byte
 	haveIndexCRC                        bool
 	tsColumn, valueColumn, weightColumn int
 	writtenReader                       *block.PartReader
@@ -187,10 +188,16 @@ func newPartStreamWriterMode(
 
 func (p *partStreamWriter) prepareSeriesMetadata(ctx context.Context) {
 	p.sidecarWriterBytes, _ = p.sidecarWorkspace()
-	if !p.e.cfg.SeparateSeries || p.sidecarWriterBytes <= 0 {
+	if !p.e.cfg.SeparateSeries {
 		return
 	}
-	if bytes, ok := p.ordinalWorkspace(); ok && p.e.fixedHeadRotation() {
+	if p.sidecarWriterBytes == 0 {
+		if p.bufferedOrdinalCoverage() {
+			p.w.RequireScaledCoverage()
+		}
+		return
+	}
+	if bytes, ok := p.ordinalWorkspace(); ok && (p.e.fixedHeadRotation() || p.e.cfg.SharedSeriesBackend) {
 		p.ordinal = &ordinalMetadata{}
 		p.metaWorkspace, p.metaCtx = bytes, ctx
 		if p.indexOnly {

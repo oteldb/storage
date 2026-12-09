@@ -460,6 +460,17 @@ gainer serves the shard's parts from the store, the loser stops), not a copy. `P
 per-tenant RF, so the recorded plan is each shard's full owner-set diff — the replicas that must
 backfill under shared-nothing.
 
+## Shared metric descriptors
+
+Fresh metric catalogs on a shared object backend with native size and range reads use separate
+descriptors by default. Upgrade all readers and writers before creating fresh metric catalogs
+during a rolling upgrade. Older readers reject the new catalog feature. Existing inline catalogs
+retain their layout, and recovery selects the layout from the persisted catalog.
+
+One tenure-fenced catalog CAS publishes shared descriptor roots, sample parts and the owner's WAL
+epoch. Replicas open the same immutable objects, and startup without a claim never sweeps their
+prefixes. Private-backend replication and erasure coding require a separate dependency protocol.
+
 ## `partsync` — shared-nothing part replication
 
 `Config.PrivateBackend` declares the backend per-node private (a local disk), so peers cannot read
