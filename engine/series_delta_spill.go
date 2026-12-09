@@ -35,6 +35,7 @@ type seriesDeltaSpills struct {
 	scratch int64
 	serial  int
 	active  map[string]struct{}
+	grew    bool
 }
 
 func (s *seriesDeltaSpills) key() string {
@@ -82,6 +83,55 @@ func (s *seriesDeltaSpills) write(ctx context.Context, b *seriestable.Builder, l
 	}
 	index, err := seriesindex.OpenPostingsSpill(ctx, s.be, key)
 	return seriesDeltaSpill{key: key, index: index, lo: lo, hi: hi, directoryBytes: dir}, err
+}
+
+func (s *seriesDeltaSpills) build(ctx context.Context, softTarget int64, grow func(int64) error) (
+	seriestable.Builder, []seriesDeltaSpill, error,
+) {
+	target := softTarget
+	b := seriestable.NewBorrowedBuilder(s.entries.view)
+	var spills []seriesDeltaSpill
+	lo := 0
+	for i, ref := range s.entries.refs {
+		single := buildbudget.Add(s.entries.view.IdentityWorkspace(int(ref)), s.entries.view.EncodingBytes(int(ref)))
+		next := buildbudget.Add(b.Bytes(), buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32)))
+		if b.Count() != 0 && next > target && grow != nil {
+			larger, err := s.growTarget(target, next, grow)
+			if err != nil {
+				return seriestable.Builder{}, nil, err
+			}
+			s.grew = s.grew || larger > target
+			target = larger
+			if next > target {
+				grow = nil
+				target = softTarget
+			}
+		}
+		if b.Count() != 0 && next > target {
+			spill, err := s.write(ctx, &b, lo, i)
+			if err != nil {
+				return seriestable.Builder{}, nil, err
+			}
+			spills = append(spills, spill)
+			lo = i
+			b = seriestable.NewBorrowedBuilder(s.entries.view)
+			next = buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32))
+		}
+		if err := s.reserve(s.workingBytes(next)); err != nil {
+			return seriestable.Builder{}, nil, err
+		}
+		if err := b.AddBorrowed(int(ref)); err != nil {
+			return seriestable.Builder{}, nil, err
+		}
+	}
+	if len(spills) == 0 {
+		return b, nil, nil
+	}
+	spill, err := s.write(ctx, &b, lo, len(s.entries.refs))
+	if err != nil {
+		return seriestable.Builder{}, nil, err
+	}
+	return seriestable.Builder{}, append(spills, spill), nil
 }
 
 func (s *seriesDeltaSpills) group(spills []seriesDeltaSpill, final bool) ([]*seriesindex.PostingsSpill, int64, error) {
@@ -177,49 +227,15 @@ func (e *Engine) writeNativeSeriesDelta(ctx context.Context, entries identitySna
 		active:  make(map[string]struct{}),
 	}
 	defer s.cleanup(ctx)
-	softTarget := min(e.flushMemoryBytes(), 96<<20)
-	target := softTarget
-	grew := false
 	defer func() {
 		// A larger spill can also enlarge the final merge cursors.
-		if grew && errors.Is(err, errHeadPlanUnavailable) {
+		if s.grew && errors.Is(err, errHeadPlanUnavailable) {
 			err = errElasticDescriptorBudget
 		}
 	}()
-	b := seriestable.NewBorrowedBuilder(delta.view)
-	var spills []seriesDeltaSpill
-	lo := 0
-	for i, ref := range delta.refs {
-		single := buildbudget.Add(delta.view.IdentityWorkspace(int(ref)), delta.view.EncodingBytes(int(ref)))
-		next := buildbudget.Add(b.Bytes(), buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32)))
-		if b.Count() != 0 && next > target && grow != nil {
-			larger, err := s.growTarget(target, next, grow)
-			if err != nil {
-				return err
-			}
-			grew = grew || larger > target
-			target = larger
-			if next > target {
-				grow = nil
-				target = softTarget
-			}
-		}
-		if b.Count() != 0 && next > target {
-			spill, err := s.write(ctx, &b, lo, i)
-			if err != nil {
-				return err
-			}
-			spills = append(spills, spill)
-			lo = i
-			b = seriestable.NewBorrowedBuilder(delta.view)
-			next = buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32))
-		}
-		if err := reserve(s.workingBytes(next)); err != nil {
-			return err
-		}
-		if err := b.AddBorrowed(int(ref)); err != nil {
-			return err
-		}
+	b, spills, err := s.build(ctx, min(e.flushMemoryBytes(), 96<<20), grow)
+	if err != nil {
+		return err
 	}
 	if len(spills) == 0 {
 		needed := s.workingBytes(buildbudget.Add(b.Bytes(), b.StreamingDirectoryBytes()))
@@ -230,12 +246,7 @@ func (e *Engine) writeNativeSeriesDelta(ctx context.Context, entries identitySna
 			return seriestable.WriteWithIDCache(ctx, e.cfg.Backend, prefix, &b, e.seriesIDs)
 		})
 	}
-	spill, err := s.write(ctx, &b, lo, len(delta.refs))
-	if err != nil {
-		return err
-	}
-	b = seriestable.Builder{}
-	spills, err = s.reduce(ctx, append(spills, spill))
+	spills, err = s.reduce(ctx, spills)
 	if err != nil {
 		return err
 	}
