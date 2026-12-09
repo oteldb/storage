@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,7 +116,7 @@ func TestApplyDefaultsFlushInterval(t *testing.T) {
 	d := Options{Backend: durableBackend{backend.Memory()}}
 	d.applyDefaults()
 	require.NotEqual(t, DurabilityEphemeral, d.Durability)
-	assert.Equal(t, int64(defaultFlushInterval), d.FlushInterval, "a durable store flushes by default")
+	assert.Equal(t, int64(time.Minute), d.FlushInterval, "the default cadence for a durable store")
 
 	// A negative interval is the explicit opt-out (manual/Admin-driven maintenance) and is preserved.
 	off := Options{Backend: durableBackend{backend.Memory()}, FlushInterval: -1}

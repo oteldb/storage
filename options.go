@@ -248,14 +248,10 @@ type Options struct {
 	// Zero uses 512 MiB, allocated on demand; negative disables the cache.
 	MetricSeriesCacheBytes int64
 
-	// FlushInterval is the max age of unflushed head data: the cadence of the background loop that
-	// flushes each head to a part and runs compaction/retention. Zero ⇒ a sane default
-	// ([defaultFlushInterval]) for a durable store — a non-ephemeral engine MUST flush periodically
-	// or its head and WAL grow unbounded in RAM until the process OOMs (and every restart replays the
-	// whole WAL). A negative value explicitly disables the background loop (manual/[Admin]-driven
-	// maintenance only) — the opt-in escape hatch for that unbounded-growth mode. The ephemeral
-	// in-memory engine never flushes, so the default does not apply to it.
-	// (Resolved into a duration internally to keep the API import-light.)
+	// FlushInterval is the periodic cadence for flushing heads and running compaction and
+	// retention. A durable store defaults to one minute when this is zero. Size-triggered
+	// flushes can happen earlier. A negative value leaves maintenance to [Admin].
+	// Ephemeral in-memory stores have no default flush interval.
 	FlushInterval int64 // nanoseconds
 
 	// OOOWindow is the out-of-order ingestion window in nanoseconds: a per-series (per-stream, on
@@ -402,11 +398,8 @@ func WithWALSyncInterval(d time.Duration) Option {
 // explicit interval.
 const defaultWALSyncInterval = 200 * time.Millisecond
 
-// defaultFlushInterval is the background flush + compaction cadence applied to a durable store when
-// [Options.FlushInterval] is left at zero. A non-ephemeral engine must flush periodically or its head
-// and WAL grow unbounded in RAM (issue 23); 10s matches the known-good operational setting and keeps
-// the WAL bounded (it is truncated each flush). It does not apply to the ephemeral in-memory engine.
-const defaultFlushInterval = 10 * time.Second
+// defaultFlushInterval gives low-rate heads time to accumulate larger parts before compaction.
+const defaultFlushInterval = time.Minute
 
 // walSyncInterval returns the background WAL fsync period, or 0 when background syncing is off (no
 // WAL, or a non-interval sync mode).
