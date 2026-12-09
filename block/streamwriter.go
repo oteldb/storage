@@ -30,7 +30,6 @@ import (
 // compression frames go to the backend as they seal, leaving only one frame per column resident.
 type StreamWriter struct {
 	partConfig
-	packedSeriesRows bool
 
 	encodedRun encodedRun
 	cols       []*streamColumn

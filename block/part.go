@@ -49,6 +49,7 @@ type partConfig struct {
 	primarySeriesIndex bool
 	pagedCoverage      bool
 	scaledCoverage     bool
+	packedSeriesRows   bool
 	rollup             *Rollup
 
 	// given are compressors the caller hands in to share across writers; comps is what this writer
@@ -533,7 +534,6 @@ func newPartReader(b backend.Backend, prefix string, m Manifest, digest [32]byte
 	}
 
 	r := &PartReader{
-
 		b:              b,
 		prefix:         prefix,
 		manifest:       m,
