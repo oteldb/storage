@@ -6,6 +6,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/internal/mergeplan"
 	"github.com/oteldb/storage/internal/timebucket"
 )
 
@@ -55,8 +56,8 @@ func (o mergeObservation) applies(profile mergeProfile, capBytes int64) bool {
 }
 
 const (
-	discardedMergeBytesLimit = 256 << 20
-	discardedMergeAttempts   = 4
+	discardedMergeBytesLimit = mergeplan.DiscardedBytesLimit
+	discardedMergeAttempts   = mergeplan.DiscardedAttempts
 )
 
 type mergeBucket struct{ level, start int64 }
@@ -171,7 +172,7 @@ func (f *mergeFeedback) observe(
 		}
 		return false
 	}
-	if b.bytes < discardedMergeBytesLimit && b.attempts < discardedMergeAttempts {
+	if !mergeplan.SpeculationExhausted(b.attempts, b.bytes) {
 		return false
 	}
 	b.parked = make(map[string]struct{})

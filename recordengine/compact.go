@@ -5,6 +5,7 @@ import (
 	"math/bits"
 	"slices"
 
+	"github.com/oteldb/storage/internal/mergeplan"
 	"github.com/oteldb/storage/internal/mergestream"
 	"github.com/oteldb/storage/signal"
 )
@@ -144,10 +145,10 @@ func scanRuns(bySize []*part, capBytes int64, maxRun int, expected func([]*part)
 			score := scoreMergeRun(run, total, removed)
 			m := float64(total) / float64(run[n-1].sizeBytes())
 			bestMultiplier = max(bestMultiplier, m)
-			if score.betterThan(fallback.score) {
+			if score.BetterThan(fallback.score) {
 				fallback = mergeCandidate{run: run, score: score}
 			}
-			if runQualifies(run, total, m) && score.betterThan(best.score) {
+			if runQualifies(run, total, m) && score.BetterThan(best.score) {
 				best = mergeCandidate{run: run, score: score}
 			}
 		}
@@ -157,32 +158,15 @@ func scanRuns(bySize []*part, capBytes int64, maxRun int, expected func([]*part)
 
 type mergeCandidate struct {
 	run   []*part
-	score mergeRunScore
+	score mergeplan.Score
 }
 
-type mergeRunScore struct {
-	removed int
-	cost    float64
-	oldest  string
-}
-
-func scoreMergeRun(run []*part, total int64, removed int) mergeRunScore {
+func scoreMergeRun(run []*part, total int64, removed int) mergeplan.Score {
 	oldest := run[0].prefix
 	for _, p := range run[1:] {
 		oldest = min(oldest, p.prefix)
 	}
-	return mergeRunScore{removed: removed, cost: float64(total) / float64(removed), oldest: oldest}
-}
-
-func (s mergeRunScore) betterThan(other mergeRunScore) bool {
-	if s.removed != other.removed {
-		return s.removed > other.removed
-	}
-	if s.cost != other.cost {
-		return s.cost < other.cost
-	}
-	// Part ids sort by creation time even when their data timestamps overlap.
-	return s.oldest < other.oldest
+	return mergeplan.NewScore(removed, total, oldest)
 }
 
 // runQualifies reports whether a run is worth merging on its own merits. Both tests argue about the

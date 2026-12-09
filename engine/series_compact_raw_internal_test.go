@@ -69,3 +69,21 @@ func TestDescriptorMergeHistorySkipsSameInputsAndBudget(t *testing.T) {
 	require.Equal(t, group, next)
 	require.NotEqual(t, noGain, retry)
 }
+
+func TestRawDescriptorNoGainRejectsBeforeOutput(t *testing.T) {
+	t.Parallel()
+	be, err := backendfile.New(t.TempDir())
+	require.NoError(t, err)
+	counted := &descriptorBenchFile{cpuFixtureFile: cpuFixtureFile{File: be}}
+	e := compactSeriesFixture(t, counted)
+	var largest int64
+	for _, source := range e.seriesTable.roots {
+		largest = max(largest, source.run.MaxCanonicalBytes())
+	}
+	allowance := descriptorOutputScratch(largest) + descriptorRowCost(largest)
+	counted.Reset()
+	out, err := e.buildSeriesMerge(t.Context(), e.seriesTable.roots, allowance)
+	require.ErrorIs(t, err, errDescriptorNoGain)
+	require.Empty(t, out)
+	require.Zero(t, counted.written.Load())
+}

@@ -2371,3 +2371,10 @@ bounded native object writer. The unstreamed ID column still owns its run list a
 object; reopening still reads and validates SIDX. Those remaining lifetimes are charged separately
 from the eliminated whole-sidecar encoding buffers. CRCs, canonical order and sidecar bytes match
 the buffered path.
+
+Descriptor compaction shares record candidate scoring and its speculation limit.
+The stream writer prices each unique ID against the writer grant before building
+postings. When a cheap bound cannot prove net root reduction, an ID-only pass
+checks the same split points used by the writer. Failed probes leave the catalog
+unchanged and park speculative groups until enough new descriptors arrive or the
+merge grant grows. Candidates whose output bound proves a reduction remain eligible.
