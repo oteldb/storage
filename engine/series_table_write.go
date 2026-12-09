@@ -89,13 +89,22 @@ func readSeriesReference(ctx context.Context, r *block.PartReader, be backend.Ba
 	return nil
 }
 
-func (e *Engine) ensureSeriesIdentities(ctx context.Context, entries identitySnapshot, reserve func(int64) error) error {
+type descriptorWorkspace struct {
+	reserve func(int64) error
+	grow    func(int64) error
+}
+
+func (e *Engine) ensureSeriesIdentities(ctx context.Context, entries identitySnapshot, workspace descriptorWorkspace) error {
 	for {
-		err := e.writeSeriesDelta(ctx, entries, reserve)
-		if !errors.Is(err, errSeriesSnapshotChanged) {
+		err := e.writeSeriesDelta(ctx, entries, workspace)
+		switch {
+		case errors.Is(err, errSeriesSnapshotChanged):
+			e.cfg.Obs.Flush.DescriptorPlanRetry(ctx)
+		case errors.Is(err, errElasticDescriptorBudget):
+			workspace.grow = nil
+		default:
 			return err
 		}
-		e.cfg.Obs.Flush.DescriptorPlanRetry(ctx)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -104,7 +113,8 @@ func (e *Engine) ensureSeriesIdentities(ctx context.Context, entries identitySna
 
 var errSeriesSnapshotChanged = errors.New("engine: shared series snapshot changed during planning")
 
-func (e *Engine) writeSeriesDelta(ctx context.Context, entries identitySnapshot, reserve func(int64) error) error {
+func (e *Engine) writeSeriesDelta(ctx context.Context, entries identitySnapshot, workspace descriptorWorkspace) error {
+	reserve := workspace.reserve
 	ctx = obs.WithWritePhase(ctx, "descriptor_delta")
 	e.mu.RLock()
 	snapshot := e.seriesTable
@@ -131,7 +141,7 @@ func (e *Engine) writeSeriesDelta(ctx context.Context, entries identitySnapshot,
 	}
 
 	if backend.StreamsWrites(e.cfg.Backend) {
-		return e.writeNativeSeriesDelta(ctx, entries, known, snapshot, base, reserve)
+		return e.writeNativeSeriesDelta(ctx, entries, known, snapshot, base, workspace)
 	}
 	builder := seriestable.NewBorrowedBuilder(entries.view)
 	var largest int64

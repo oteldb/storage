@@ -17,6 +17,8 @@ import (
 
 const seriesSpillFanIn = 8
 
+var errElasticDescriptorBudget = errors.New("engine: retry descriptor batch with bounded postings spills")
+
 type seriesDeltaSpill struct {
 	key            string
 	index          *seriesindex.PostingsSpill
@@ -33,6 +35,7 @@ type seriesDeltaSpills struct {
 	scratch int64
 	serial  int
 	active  map[string]struct{}
+	grew    bool
 }
 
 func (s *seriesDeltaSpills) key() string {
@@ -48,9 +51,29 @@ func (s *seriesDeltaSpills) cleanup(ctx context.Context) {
 	}
 }
 
+func (s *seriesDeltaSpills) workingBytes(builder int64) int64 {
+	return buildbudget.Add(s.base, buildbudget.Add(s.scratch, builder))
+}
+
+func (s *seriesDeltaSpills) growTarget(target, required int64, grow func(int64) error) (int64, error) {
+	if grow == nil {
+		return target, nil
+	}
+	want := max(required, buildbudget.Add(target, 8<<20))
+	err := grow(s.workingBytes(want))
+	if errors.Is(err, errHeadPlanUnavailable) && want > required {
+		want = required
+		err = grow(s.workingBytes(want))
+	}
+	if errors.Is(err, errHeadPlanUnavailable) {
+		return target, nil
+	}
+	return want, err
+}
+
 func (s *seriesDeltaSpills) write(ctx context.Context, b *seriestable.Builder, lo, hi int) (seriesDeltaSpill, error) {
 	dir := b.StreamingDirectoryBytes()
-	if err := s.reserve(buildbudget.Add(s.base, buildbudget.Add(s.scratch, buildbudget.Add(b.Bytes(), dir)))); err != nil {
+	if err := s.reserve(s.workingBytes(buildbudget.Add(b.Bytes(), dir))); err != nil {
 		return seriesDeltaSpill{}, err
 	}
 	key := s.key()
@@ -60,6 +83,55 @@ func (s *seriesDeltaSpills) write(ctx context.Context, b *seriestable.Builder, l
 	}
 	index, err := seriesindex.OpenPostingsSpill(ctx, s.be, key)
 	return seriesDeltaSpill{key: key, index: index, lo: lo, hi: hi, directoryBytes: dir}, err
+}
+
+func (s *seriesDeltaSpills) build(ctx context.Context, softTarget int64, grow func(int64) error) (
+	seriestable.Builder, []seriesDeltaSpill, error,
+) {
+	target := softTarget
+	b := seriestable.NewBorrowedBuilder(s.entries.view)
+	var spills []seriesDeltaSpill
+	lo := 0
+	for i, ref := range s.entries.refs {
+		single := buildbudget.Add(s.entries.view.IdentityWorkspace(int(ref)), s.entries.view.EncodingBytes(int(ref)))
+		next := buildbudget.Add(b.Bytes(), buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32)))
+		if b.Count() != 0 && next > target && grow != nil {
+			larger, err := s.growTarget(target, next, grow)
+			if err != nil {
+				return seriestable.Builder{}, nil, err
+			}
+			s.grew = s.grew || larger > target
+			target = larger
+			if next > target {
+				grow = nil
+				target = softTarget
+			}
+		}
+		if b.Count() != 0 && next > target {
+			spill, err := s.write(ctx, &b, lo, i)
+			if err != nil {
+				return seriestable.Builder{}, nil, err
+			}
+			spills = append(spills, spill)
+			lo = i
+			b = seriestable.NewBorrowedBuilder(s.entries.view)
+			next = buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32))
+		}
+		if err := s.reserve(s.workingBytes(next)); err != nil {
+			return seriestable.Builder{}, nil, err
+		}
+		if err := b.AddBorrowed(int(ref)); err != nil {
+			return seriestable.Builder{}, nil, err
+		}
+	}
+	if len(spills) == 0 {
+		return b, nil, nil
+	}
+	spill, err := s.write(ctx, &b, lo, len(s.entries.refs))
+	if err != nil {
+		return seriestable.Builder{}, nil, err
+	}
+	return seriestable.Builder{}, append(spills, spill), nil
 }
 
 func (s *seriesDeltaSpills) group(spills []seriesDeltaSpill, final bool) ([]*seriesindex.PostingsSpill, int64, error) {
@@ -116,8 +188,9 @@ func (s *seriesDeltaSpills) reduce(ctx context.Context, spills []seriesDeltaSpil
 }
 
 func (e *Engine) writeNativeSeriesDelta(ctx context.Context, entries identitySnapshot, known []bool,
-	snapshot *seriesSnapshot, base int64, reserve func(int64) error,
-) error {
+	snapshot *seriesSnapshot, base int64, workspace descriptorWorkspace,
+) (err error) {
+	reserve, grow := workspace.reserve, workspace.grow
 	if reserve == nil {
 		reserve = func(int64) error { return ctx.Err() }
 	}
@@ -154,32 +227,18 @@ func (e *Engine) writeNativeSeriesDelta(ctx context.Context, entries identitySna
 		active:  make(map[string]struct{}),
 	}
 	defer s.cleanup(ctx)
-	target := min(e.flushMemoryBytes(), 96<<20)
-	b := seriestable.NewBorrowedBuilder(delta.view)
-	var spills []seriesDeltaSpill
-	lo := 0
-	for i, ref := range delta.refs {
-		single := buildbudget.Add(delta.view.IdentityWorkspace(int(ref)), delta.view.EncodingBytes(int(ref)))
-		next := buildbudget.Add(b.Bytes(), buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32)))
-		if b.Count() != 0 && next > target {
-			spill, err := s.write(ctx, &b, lo, i)
-			if err != nil {
-				return err
-			}
-			spills = append(spills, spill)
-			lo = i
-			b = seriestable.NewBorrowedBuilder(delta.view)
-			next = buildbudget.Add(b.StreamingDirectoryBytes(), buildbudget.Mul(single, 32))
+	defer func() {
+		// A larger spill can also enlarge the final merge cursors.
+		if s.grew && errors.Is(err, errHeadPlanUnavailable) {
+			err = errElasticDescriptorBudget
 		}
-		if err := reserve(buildbudget.Add(base, buildbudget.Add(s.scratch, next))); err != nil {
-			return err
-		}
-		if err := b.AddBorrowed(int(ref)); err != nil {
-			return err
-		}
+	}()
+	b, spills, err := s.build(ctx, min(e.flushMemoryBytes(), 96<<20), grow)
+	if err != nil {
+		return err
 	}
 	if len(spills) == 0 {
-		needed := buildbudget.Add(base, buildbudget.Add(s.scratch, buildbudget.Add(b.Bytes(), b.StreamingDirectoryBytes())))
+		needed := s.workingBytes(buildbudget.Add(b.Bytes(), b.StreamingDirectoryBytes()))
 		if err := reserve(needed); err != nil {
 			return err
 		}
@@ -187,12 +246,7 @@ func (e *Engine) writeNativeSeriesDelta(ctx context.Context, entries identitySna
 			return seriestable.WriteWithIDCache(ctx, e.cfg.Backend, prefix, &b, e.seriesIDs)
 		})
 	}
-	spill, err := s.write(ctx, &b, lo, len(delta.refs))
-	if err != nil {
-		return err
-	}
-	b = seriestable.Builder{}
-	spills, err = s.reduce(ctx, append(spills, spill))
+	spills, err = s.reduce(ctx, spills)
 	if err != nil {
 		return err
 	}
