@@ -76,6 +76,20 @@ func (e *Engine) appendKnownPrepared(
 	if err != nil {
 		return AppendResult{}, preparedDone, err
 	}
+	p.warm = true
+	stage := func(h *head) AppendResult {
+		return p.stageRows(h, ids, ts, values, sf, e.cfg.OOOWindow, limits, func(i int) signal.Series {
+			p.materializeAt[p.positions[i]] = i
+			return signal.Series{}
+		})
+	}
+	limited := limits.MaxInFlightBytes > 0 || limits.MaxSeries > 0
+	var res AppendResult
+	if !limited {
+		// The series snapshots are pinned by ownership and the writer/generation gates.
+		// With no tenant limits, rows can be staged entirely inside the bounded scratch slot.
+		res = stage(nil)
+	}
 	admissionStart := time.Now()
 	ph.admission.Lock()
 	admissionWait := time.Since(admissionStart)
@@ -87,12 +101,17 @@ func (e *Engine) appendKnownPrepared(
 		return AppendResult{}, preparedPressure, nil
 	}
 	packedWAL := e.packedWALEnabled()
-	p.otherPendingBytes, p.otherPendingSeries = ph.pending.Load(), ph.pendingSeries.Load()
-	p.warm = true
-	res := e.stagePreparedRows(ids, ts, values, sf, func(i int) signal.Series {
-		p.materializeAt[p.positions[i]] = i
-		return signal.Series{}
-	}, limits, p)
+	lineage := e.seriesTable.membershipLineage()
+	if limited {
+		// Evaluate per-row limits against the exact published and reserved totals.
+		p.descriptorLineage = lineage
+		p.otherPendingBytes, p.otherPendingSeries = ph.pending.Load(), ph.pendingSeries.Load()
+		res = stage(e.head)
+	} else if p.descriptorLineage != lineage {
+		e.mu.RUnlock()
+		ph.admission.Unlock()
+		return AppendResult{}, preparedSnapshot, nil
+	}
 	bytes := int64(p.batch.samples) * SampleBytes
 	registered := int64(p.batch.registered)
 	ph.pending.Add(bytes)
@@ -189,6 +208,7 @@ func (e *Engine) parallelSnapshots(p *preparedBatch, lookupErr error) (series.Vi
 	if err := e.checkDiskAdmissionLocked(); err != nil {
 		return series.View{}, true, err
 	}
+	p.descriptorLineage = e.seriesTable.membershipLineage()
 	p.snapshots = resize(p.snapshots, len(p.groups))
 	for i, id := range p.ownedIDs {
 		ref, known := e.head.series.Ref(id)

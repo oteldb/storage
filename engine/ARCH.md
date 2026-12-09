@@ -52,9 +52,12 @@ pressure waits run outside ownership. Retries precede materialization and WAL su
 exceeding the private preparation bound stays ordered immediately; retry exhaustion uses the same
 ordered progress path. Preparation-pool and pending admission bounds are unchanged.
 
-A short admission section stages the accepted subset and reserves pending sample/cardinality
-counts. Identity materialization, numeric copying and WAL framing then use request-owned scratch;
-queries see only the old slice headers until the journal succeeds. WAL ownership spans grouped
+Prepared appends without cardinality or in-flight byte limits stage rows from their pinned
+series snapshots in private scratch. Admission rechecks head pressure and descriptor lineage
+before reserving the accepted bytes and series. An explicit capacity limit keeps the per-row
+decision under admission so every rejection accounts for published and outstanding reservations.
+Identity materialization, numeric copying and WAL framing use request-owned scratch. Queries see
+only the old slice headers until the journal succeeds. WAL ownership spans grouped
 atomic header/metadata publication. Failed writes return their reservations and publish no staged
 identities or rows. Scoped limits preserve pointwise partial rejections, including pending writes.
 Prepared scratch and 32-MiB private-work estimates use the process-wide eight-slot pool; oversized
