@@ -89,7 +89,7 @@ func (c *Cursor) atPacked(index int) (int64, error) {
 		}
 	}
 	off := (index - c.first) * c.page.width
-	return unpackOrdinalValue(c.data[off:off+c.page.width], c.page.base), nil
+	return c.page.unpack(c.data[off : off+c.page.width]), nil
 }
 
 func (c *Cursor) loadPacked(block int) error {

@@ -15,6 +15,9 @@ An incompletely written part (no manifest) is not openable — that is the commi
 writer (flush, merge, partsync mirroring) relies on. `PartPresent` probes that same manifest, which is
 how a holder of an already-open part asks whether the part still exists without reopening it.
 
+A metric part with scaled ordinal coverage uses manifest version 7 so earlier readers can fence
+it before validating its sidecars. The primary series index still supplies its row ranges.
+
 ## Columns
 
 One physical `Kind` per column (`Int64`/`Float64`/`Bytes`/`Int128`), a codec selected per kind

@@ -14,10 +14,13 @@ type ordinalPage struct {
 	offset uint64
 	base   uint64
 	width  int
+	scaled bool
 }
 
 func readOrdinalPage(raw []byte) ordinalPage {
-	return ordinalPage{binary.BigEndian.Uint64(raw), binary.BigEndian.Uint64(raw[8:]), int(raw[16])}
+	flag := raw[16]
+	return ordinalPage{offset: binary.BigEndian.Uint64(raw), base: binary.BigEndian.Uint64(raw[8:]),
+		width: int(flag &^ ordinalScaled), scaled: flag&ordinalScaled != 0}
 }
 
 func ordinalPageCount(count int) int {
@@ -34,11 +37,11 @@ func ordinalDirectoryStart(size int64, count int) (int64, error) {
 	return end - int64(ordinalPageCount(count))*ordinalPageEntry, nil
 }
 
-func validateDirectory(raw []byte, count, first int, offset, limit uint64) (uint64, error) {
+func validateDirectory(raw []byte, count, first int, offset, limit uint64, scaled bool) (uint64, error) {
 	for i := 0; i < len(raw); i += ordinalPageEntry {
 		p := readOrdinalPage(raw[i : i+ordinalPageEntry])
 		n := uint64(ordinalRowsInPage(count, first+i/ordinalPageEntry) * p.width)
-		if p.width > 8 || p.offset != offset || n > limit-offset {
+		if !p.valid(scaled) || p.offset != offset || n > limit-offset {
 			return 0, errors.Wrap(ErrCorrupt, "invalid ordinal page")
 		}
 		offset += n
@@ -56,7 +59,10 @@ func openPagedOrdinal(
 	if err := verifyOrdinal(ctx, b, key, count, size, binding, header); err != nil {
 		return nil, err
 	}
-	r := &Reader{be: b, key: key, count: count, ordinal: true, paged: true, offset: start + 4}
+	r := &Reader{
+		be: b, key: key, count: count, offset: start + 4,
+		ordinal: true, paged: true, scaled: binary.BigEndian.Uint32(header) == scaledOrdinalMagic,
+	}
 	end := size - sidecar.OrdinalFooterBytes
 	var scratch []byte
 	var offset uint64
@@ -70,7 +76,7 @@ func openPagedOrdinal(
 		if int64(len(scratch)) != n {
 			return nil, errors.Wrap(ErrCorrupt, "short ordinal directory")
 		}
-		offset, err = validateDirectory(scratch, count, int((off-r.offset)/ordinalPageEntry), offset, uint64(start))
+		offset, err = validateDirectory(scratch, count, int((off-r.offset)/ordinalPageEntry), offset, uint64(start), r.scaled)
 		if err != nil {
 			return nil, err
 		}
@@ -104,7 +110,7 @@ func (r *Reader) packedPage(ctx context.Context, block int) (ordinalPage, error)
 	page := readOrdinalPage(raw)
 	limit := uint64(r.offset - 4)
 	size := uint64(ordinalRowsInPage(r.count, block) * page.width)
-	if page.width > 8 || page.offset > limit || size > limit-page.offset {
+	if !page.valid(r.scaled) || page.offset > limit || size > limit-page.offset {
 		return ordinalPage{}, errors.Wrap(ErrCorrupt, "ordinal payload bounds")
 	}
 	return page, nil
@@ -127,15 +133,25 @@ func (r *Reader) lookupPackedOrdinal(ctx context.Context, pos int) (int64, error
 	if len(buf) != page.width {
 		return 0, errors.Wrap(ErrCorrupt, "short ordinal value")
 	}
-	return unpackOrdinalValue(buf, page.base), nil
+	return page.unpack(buf), nil
 }
 
-func unpackOrdinalValue(raw []byte, base uint64) int64 {
+func (p ordinalPage) valid(scaled bool) bool {
+	if p.scaled {
+		return scaled && p.width > 0 && p.width <= 5
+	}
+	return p.width <= 8
+}
+
+func (p ordinalPage) unpack(raw []byte) int64 {
 	var delta uint64
 	for _, b := range raw {
 		delta = delta<<8 | uint64(b)
 	}
-	return int64(base + delta)
+	if p.scaled {
+		delta *= ordinalScale
+	}
+	return int64(p.base + delta)
 }
 
 // IsOrdinal identifies the legacy or packed coverage encodings bound to a part.
@@ -144,7 +160,7 @@ func IsOrdinal(raw []byte) bool {
 		return false
 	}
 	magic := binary.BigEndian.Uint32(raw)
-	return magic == OrdinalMagic || magic == PagedOrdinalMagic
+	return magic == OrdinalMagic || magic == PagedOrdinalMagic || magic == scaledOrdinalMagic
 }
 
 // VisitOrdinal validates a complete sidecar and visits timestamps in SIDX order.
@@ -172,7 +188,7 @@ func VisitOrdinal(raw []byte, binding [32]byte, count int, visit func(int64) boo
 		return err
 	}
 	frames, dir := body[:start], body[start:]
-	offset, err := validateDirectory(dir, count, 0, 0, uint64(start))
+	offset, err := validateDirectory(dir, count, 0, 0, uint64(start), binary.BigEndian.Uint32(raw) == scaledOrdinalMagic)
 	if err != nil {
 		return err
 	}
@@ -183,7 +199,7 @@ func VisitOrdinal(raw []byte, binding [32]byte, count int, visit func(int64) boo
 		page := readOrdinalPage(dir[off : off+ordinalPageEntry])
 		for row := range ordinalRowsInPage(count, off/ordinalPageEntry) {
 			i := int(page.offset) + row*page.width
-			if !visit(unpackOrdinalValue(frames[i:i+page.width], page.base)) {
+			if !visit(page.unpack(frames[i : i+page.width])) {
 				return nil
 			}
 		}

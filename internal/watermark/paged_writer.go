@@ -14,6 +14,9 @@ import (
 const (
 	// PagedOrdinalMagic identifies ordinal watermarks with packed, independently seekable pages.
 	PagedOrdinalMagic        = 0x534d4150 // SMAP.
+	scaledOrdinalMagic       = 0x534d4151 // SMAQ.
+	ordinalScaled            = 1 << 7
+	ordinalScale             = 1_000_000 // Nanoseconds in a millisecond.
 	ordinalPageRows          = 512
 	ordinalPageEntry         = 8 + 8 + 1
 	maxOrdinalDirectoryCache = readerWindowBytes
@@ -37,7 +40,7 @@ func OpenOrdinalWriter(ctx context.Context, b backend.Backend, key string, paged
 	magic := uint32(OrdinalMagic)
 	var page *[ordinalPageRows]int64
 	if paged {
-		magic = PagedOrdinalMagic
+		magic = scaledOrdinalMagic
 		page = new([ordinalPageRows]int64)
 	}
 	out, err := sidecar.OpenOrdinalWriter(ctx, b, key, magic)
@@ -101,7 +104,18 @@ func (w *OrdinalWriter) flushPage(ctx context.Context) error {
 	for _, v := range values[1:] {
 		low, high = min(low, v), max(high, v)
 	}
-	width := (bits.Len64(uint64(high)-uint64(low)) + 7) / 8
+	span := uint64(high) - uint64(low)
+	width := (bits.Len64(span) + 7) / 8
+	bitsOnDisk := byte(width)
+	// Prefer exact millisecond deltas when they shrink the page. Fall back
+	// to the existing nanosecond delta for mixed or unaligned timestamps.
+	if width > 1 && span%ordinalScale == 0 {
+		scaledWidth := (bits.Len64(span/ordinalScale) + 7) / 8
+		if scaledWidth < width && scaledWidth <= 5 && ordinalScaleAligned(values, low) {
+			width = scaledWidth
+			bitsOnDisk = ordinalScaled | byte(width)
+		}
+	}
 	if width == 8 {
 		low = 0
 	}
@@ -109,7 +123,11 @@ func (w *OrdinalWriter) flushPage(ctx context.Context) error {
 		var packed [ordinalPageRows * 8]byte
 		var delta [8]byte
 		for i, v := range values {
-			binary.BigEndian.PutUint64(delta[:], uint64(v)-uint64(low))
+			value := uint64(v) - uint64(low)
+			if bitsOnDisk&ordinalScaled != 0 {
+				value /= ordinalScale
+			}
+			binary.BigEndian.PutUint64(delta[:], value)
 			copy(packed[i*width:(i+1)*width], delta[8-width:])
 		}
 		if err := w.out.Append(ctx, packed[:w.used*width]); err != nil {
@@ -118,8 +136,17 @@ func (w *OrdinalWriter) flushPage(ctx context.Context) error {
 	}
 	w.directory = binary.BigEndian.AppendUint64(w.directory, w.bytes)
 	w.directory = binary.BigEndian.AppendUint64(w.directory, uint64(low))
-	w.directory = append(w.directory, byte(width))
+	w.directory = append(w.directory, bitsOnDisk)
 	w.bytes += uint64(w.used * width)
 	w.used = 0
 	return nil
+}
+
+func ordinalScaleAligned(values []int64, base int64) bool {
+	for _, value := range values {
+		if (uint64(value)-uint64(base))%ordinalScale != 0 {
+			return false
+		}
+	}
+	return true
 }

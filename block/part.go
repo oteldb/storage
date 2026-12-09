@@ -48,6 +48,7 @@ type partConfig struct {
 	rawFloatGroupRows  int
 	primarySeriesIndex bool
 	pagedCoverage      bool
+	scaledCoverage     bool
 	rollup             *Rollup
 
 	// given are compressors the caller hands in to share across writers; comps is what this writer
@@ -93,6 +94,9 @@ func WithPrimarySeriesIndex() PartOption {
 
 func (c *partConfig) manifestVersion(cols []ColumnDesc) uint32 {
 	if c.primarySeriesIndex {
+		if c.scaledCoverage {
+			return manifestVersionScaledCoverage
+		}
 		if c.pagedCoverage {
 			return manifestVersionPagedCoverage
 		}

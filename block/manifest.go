@@ -52,7 +52,7 @@ func (k Kind) valid() bool { return k <= KindInt128 }
 const (
 	manifestMagic uint32 = 0x4F54504D // "OTPM" (OTel Part Manifest)
 	// manifestVersion is the newest version this reader accepts.
-	manifestVersion uint32 = manifestVersionByteChunks
+	manifestVersion uint32 = manifestVersionScaledCoverage
 	// manifestVersionMin is the oldest version this reader accepts.
 	manifestVersionMin uint32 = 1
 	// manifestVersionChecked is the first version whose column objects carry checksums.
@@ -66,6 +66,8 @@ const (
 	manifestVersionPagedCoverage uint32 = 5
 	// manifestVersionByteChunks supports byte columns with independently sized chunks.
 	manifestVersionByteChunks uint32 = 6
+	// Version 7 allows millisecond-scaled coverage pages.
+	manifestVersionScaledCoverage uint32 = 7
 
 	// maxPartRows is the defensive ceiling on a decoded row count; a count above it is a corrupt
 	// manifest. It is not 1<<31: merges write metric parts past that (3.3 B rows seen), which then
@@ -282,7 +284,8 @@ type Manifest struct {
 
 // RequiresSeriesIndex reports whether a primary series index supplies the part's series row ranges.
 func (m Manifest) RequiresSeriesIndex() bool {
-	return m.Version == manifestVersionPrimarySeriesIndex || m.Version == manifestVersionPagedCoverage
+	return m.Version == manifestVersionPrimarySeriesIndex || m.Version == manifestVersionPagedCoverage ||
+		m.Version == manifestVersionScaledCoverage
 }
 
 // Rollup is the downsampling layout a part was last written under. No tiers means none was

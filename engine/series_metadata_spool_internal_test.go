@@ -103,7 +103,7 @@ func testOrdinalSeriesSidecarsSkipSpool(t *testing.T, paged bool) {
 	t.Cleanup(part.closeReaders)
 	require.Equal(t, paged, part.reader.Manifest().RequiresSeriesIndex())
 	if paged {
-		require.Equal(t, uint32(5), part.reader.Manifest().Version)
+		require.Equal(t, uint32(7), part.reader.Manifest().Version)
 	}
 	r, err := part.openPartWatermarks(t.Context())
 	require.NoError(t, err)

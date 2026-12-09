@@ -194,7 +194,7 @@ func (p *partStreamWriter) prepareSeriesMetadata(ctx context.Context) {
 		p.ordinal = &ordinalMetadata{}
 		p.metaWorkspace, p.metaCtx = bytes, ctx
 		if p.indexOnly {
-			p.w.RequirePagedCoverage()
+			p.w.RequireScaledCoverage()
 			p.metaWorkspace += watermark.PagedWriterScratch
 		}
 		return
