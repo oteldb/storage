@@ -29,6 +29,7 @@ import (
 // the part at what the process can hold. [NewStreamWriterTo] removes that ceiling: sealed
 // compression frames go to the backend as they seal, leaving only one frame per column resident.
 type StreamWriter struct {
+	packedSeriesRows bool
 	partConfig
 
 	encodedRun encodedRun
@@ -85,6 +86,9 @@ func (w *StreamWriter) RequirePagedCoverage() { w.pagedCoverage = true }
 
 // RequireScaledCoverage fences readers that predate scaled watermark pages.
 func (w *StreamWriter) RequireScaledCoverage() { w.scaledCoverage = true }
+
+// RequirePackedSeriesRows marks a primary SIDX that stores page-local row offsets.
+func (w *StreamWriter) RequirePackedSeriesRows() { w.packedSeriesRows = true }
 
 // Abort releases every object a streaming writer has under way without publishing any of them. It
 // is idempotent, and a no-op on a writer that finished or never streamed, so `defer w.Abort()` is
@@ -556,6 +560,7 @@ func (w *StreamWriter) buildInto(scratch *StreamBuildScratch) (builtPart, error)
 		return builtPart{}, errors.New("block: part has no columns")
 	}
 
+	descs[0].PackedSeriesRows = w.packedSeriesRows
 	m := Manifest{
 		Version:      w.manifestVersion(descs),
 		RowCount:     rows,

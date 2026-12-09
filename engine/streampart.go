@@ -24,6 +24,7 @@ const colSeriesIdx = 0
 //
 // Rows must arrive in the part's sort order; consecutive chunks of one series are coalesced.
 type partStreamWriter struct {
+	sidxRows      sidxRowLayout
 	seriesBuilder *seriesindex.Builder
 	postingMerge  *seriesindex.PostingMerge
 	e             *Engine
@@ -331,6 +332,7 @@ func (p *partStreamWriter) residentBytes() int64 {
 	total := p.w.ResidentBytes()
 	if p.indexOnly {
 		total += memsize.Slice(p.runs)
+		total += int64(sidxPageCount(len(p.runs))) * sidxPageDirWidth
 	}
 	if p.seriesBuilder != nil {
 		total += p.seriesBuilder.Bytes() + partIDBloomBytes(p.seriesBuilder.Count())
@@ -415,6 +417,12 @@ func (p *partStreamWriter) finishWithIdentities(ctx context.Context, identities 
 		return nil, err
 	}
 
+	if p.indexOnly && p.sidecarWriterBytes > 0 {
+		p.sidxRows = planSidxRows(p.runs, p.rows)
+		if p.sidxRows.enabled() {
+			p.w.RequirePackedSeriesRows()
+		}
+	}
 	if err := p.writeSamplePart(ctx); err != nil {
 		return nil, errors.Wrapf(err, "write part %q", prefix)
 	}

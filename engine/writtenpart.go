@@ -63,7 +63,11 @@ func (p *partStreamWriter) openWrittenSampleIndex(ctx context.Context, b backend
 	hdr := binary.AppendUvarint(counts[:0], uint64(n))
 	hdr = binary.AppendUvarint(hdr, uint64(p.rows))
 	offset := int64(5 + len(hdr))
-	verified, err := verifyWrittenSeriesIndex(ctx, b, key, offset+int64(n)*int64(width), p.indexCRC)
+	size := int64(n) * int64(width)
+	if p.sidxRows.enabled() {
+		size = int64(len(p.sidxRows.dir)) + int64(p.sidxRows.payloadLen)
+	}
+	verified, err := verifyWrittenSeriesIndex(ctx, b, key, offset+size, p.indexCRC)
 	if err != nil {
 		if errors.Is(err, errSidxCorrupt) {
 			err = errors.Wrapf(block.ErrCorrupt, "primary series index: %v", err)
@@ -77,6 +81,7 @@ func (p *partStreamWriter) openWrittenSampleIndex(ctx context.Context, b backend
 	if err != nil {
 		return partIndex{}, errors.Wrapf(block.ErrCorrupt, "primary series index: %v", err)
 	}
+	paged.packedRows = p.sidxRows
 	digest := bindOrdinalMetadata(r.ManifestDigest(), paged.crc)
 	if err := readSeriesReference(ctx, r, b, p.prefix, digest); err != nil {
 		return partIndex{}, errors.Join(errSharedSeriesReference, err)

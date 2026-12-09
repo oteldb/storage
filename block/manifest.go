@@ -123,10 +123,11 @@ const (
 	xVariable   byte = 1 << 2
 	xTimeBounds byte = 1 << 3
 
-	xCompactDir byte = 1 << 4
-	xSharedRows byte = 1 << 5
+	xCompactDir       byte = 1 << 4
+	xSharedRows       byte = 1 << 5
+	xPackedSeriesRows byte = 1 << 6
 
-	xKnown = xTrailerDict | xSizing | xVariable | xTimeBounds | xCompactDir | xSharedRows
+	xKnown = xTrailerDict | xSizing | xVariable | xTimeBounds | xCompactDir | xSharedRows | xPackedSeriesRows
 )
 
 // maxSharedDictRaw is the format ceiling on a shared dictionary's decompressed size. Writers clamp
@@ -219,6 +220,9 @@ type ColumnDesc struct {
 	TrailerDict                            bool
 	DictOff, DictLen, DictRaw, DictEntries int64
 
+	// PackedSeriesRows marks the first column of a metric part whose SIDX packs row starts.
+	PackedSeriesRows bool
+
 	// CompactDir stores a bounded compressed directory for independent numeric chunks.
 	CompactDir bool
 
@@ -288,6 +292,11 @@ func (m Manifest) RequiresSeriesIndex() bool {
 		m.Version == manifestVersionScaledCoverage
 }
 
+// RequiresPackedSeriesRows reports whether the primary series index uses packed row entries.
+func (m Manifest) RequiresPackedSeriesRows() bool {
+	return len(m.Columns) > 0 && m.Columns[0].PackedSeriesRows
+}
+
 // Rollup is the downsampling layout a part was last written under. No tiers means none was
 // applied: the rows are raw.
 type Rollup struct {
@@ -342,6 +351,9 @@ func (c *ColumnDesc) xflags() byte {
 	}
 	if c.CompactDir {
 		x |= xCompactDir
+	}
+	if c.PackedSeriesRows {
+		x |= xPackedSeriesRows
 	}
 	if c.TrailerDict {
 		x |= xTrailerDict
@@ -734,6 +746,8 @@ func decodeColumnDesc(r *bitstream.Reader, version uint32, rows uint64) (ColumnD
 			return c, errors.Wrapf(ErrUnsupportedVersion, "unknown xflags %#x", x&^xKnown)
 		}
 	}
+
+	c.PackedSeriesRows = x&xPackedSeriesRows != 0
 
 	if flags&flagLossy != 0 {
 		bits, err := r.ReadByte()

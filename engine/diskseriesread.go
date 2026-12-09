@@ -405,6 +405,11 @@ func (p *diskPartIDs) Next() bool {
 		p.base = p.pos
 		n := min(indexPageEntries, p.index.n-p.pos)
 		offset := p.index.offset + int64(p.pos*width)
+		if layout := p.index.packedRows; layout.enabled() {
+			start, _, _, _ := layout.bounds(p.pos/sparseIndexPageEntries, p.index.total)
+			n = min(sparseIndexPageEntries, p.index.n-p.pos)
+			offset = p.index.offset + int64(len(layout.dir)) + int64(start)
+		}
 		p.data, p.err = backend.ReadAtAppend(p.ctx, p.index.be, p.data[:0], p.index.key, offset, int64(n*width))
 		if p.err != nil {
 			return false

@@ -1794,12 +1794,14 @@ Fine and coarse cache keys can overlap and remain resident together; both consum
 budget, and a cached coarse page does not automatically satisfy a fine-page request.
 
 A missing or corrupt sidecar rebuilds the resident index from the series column in a legacy part.
-New shared-series merge outputs omit that column and require the sample index under manifest
-version 4. The series reference binds the manifest and the checked SIDX CRC. Older readers
-reject the manifest with `ErrUnsupportedVersion` and fence the engine. Streaming singleton outputs
-use SIDX v2, where the ordinal of each sorted 128-bit ID gives its row directly. Other layouts keep
-32-bit row offsets. Merges whose input row total exceeds that width use the legacy writer.
-Backends without native ranged reads retain the whole-object path.
+Shared-series outputs omit that column and bind the primary SIDX checksum to the part manifest.
+Singleton parts use SIDX v2 and address each row by the ordinal of its sorted 128-bit ID. A mixed
+part may use SIDX v3 when that representation is smaller than the flat 32-bit offsets. Its
+256-entry pages keep full IDs and encode row ranges as singleton runs, a constant length, up to 16
+sparse exceptions, or bit-packed starts. Native backends read one page per lookup and stream ID
+scans. The manifest's packed-offset column flag fences older readers before they open the sidecar.
+Merges whose input row total exceeds the 32-bit range use the legacy writer. Backends without
+native ranged reads retain the whole-object path.
 
 SMAX pages use exact millisecond deltas from a nanosecond base when every delta is divisible by a
 millisecond and scaling reduces the entry width. Other pages retain nanosecond deltas. Manifest

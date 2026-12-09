@@ -161,7 +161,7 @@ func (idx partIndex) forEachID(ctx context.Context, fn func(signal.SeriesID)) er
 		}
 
 		for k := range p.n {
-			fn(sidxIDAt(ents, k, p.entryWidth()))
+			fn(p.idAt(ents, k))
 		}
 
 		return nil
@@ -187,18 +187,18 @@ func (idx partIndex) idSource(ctx context.Context) (partSeriesSource, error) {
 		return nil, err
 	}
 
-	return sidxIDs{ents: ents, n: p.n, total: p.total, width: p.entryWidth()}, nil
+	return sidxIDs{ents: ents, index: p}, nil
 }
 
 // sidxIDs reads ids straight out of the on-disk sidecar's fixed-width entries, so a merge over a
 // paged part materializes no id slice.
 type sidxIDs struct {
-	ents            []byte
-	n, total, width int
+	ents  []byte
+	index *pagedIndex
 }
 
-func (s sidxIDs) Len() int                 { return s.n }
-func (s sidxIDs) At(i int) signal.SeriesID { return sidxIDAt(s.ents, i, s.width) }
+func (s sidxIDs) Len() int                 { return s.index.n }
+func (s sidxIDs) At(i int) signal.SeriesID { return s.index.idAt(s.ents, i) }
 
 type partSeriesSource interface {
 	mergestream.Source
@@ -217,14 +217,7 @@ func (s residentSeriesSource) RangeAt(i int) rowRange {
 }
 
 func (s sidxIDs) RangeAt(i int) rowRange {
-	if s.width == sidxIDBytes {
-		return rowRange{start: i, end: i + 1}
-	}
-	end := s.total
-	if i+1 < s.n {
-		end = sidxEntryStart(s.ents, i+1)
-	}
-	return rowRange{start: sidxEntryStart(s.ents, i), end: end}
+	return s.index.rangeAt(s.ents, i)
 }
 
 // forEachRange calls fn for every series in the part with its row range, ascending by id.
@@ -236,7 +229,7 @@ func (idx partIndex) forEachRange(ctx context.Context, fn func(signal.SeriesID, 
 		}
 
 		for k := range p.n {
-			fn(sidxIDAt(ents, k, p.entryWidth()), p.rangeAt(ents, k))
+			fn(p.idAt(ents, k), p.rangeAt(ents, k))
 		}
 
 		return nil
@@ -275,7 +268,7 @@ func (idx partIndex) intersectMark(ctx context.Context, ids []signal.SeriesID, a
 
 		i, j := 0, 0
 		for i < len(ids) && j < p.n {
-			switch c := ids[i].Compare(sidxIDAt(ents, j, p.entryWidth())); {
+			switch c := ids[i].Compare(p.idAt(ents, j)); {
 			case c < 0:
 				i++
 			case c > 0:
@@ -537,7 +530,7 @@ func openSamplePartIndex(
 ) (partIndex, error) {
 	_, hasSeriesColumn := r.ColumnDescByName(colSeries)
 	requiresIndex := r.Manifest().RequiresSeriesIndex()
-	if hasSeriesColumn == requiresIndex {
+	if hasSeriesColumn == requiresIndex || r.Manifest().RequiresPackedSeriesRows() && !requiresIndex {
 		return partIndex{}, errors.Wrap(block.ErrCorrupt, "manifest version and series column disagree")
 	}
 
@@ -568,6 +561,9 @@ func openPrimarySeriesIndex(ctx context.Context, b backend.Backend, prefix strin
 	}
 	if err != nil {
 		return partIndex{}, err
+	}
+	if paged.packedRows.enabled() != r.Manifest().RequiresPackedSeriesRows() {
+		return partIndex{}, errors.Wrap(block.ErrCorrupt, "manifest and packed series index disagree")
 	}
 	digest := bindOrdinalMetadata(r.ManifestDigest(), paged.crc)
 	if err := readSeriesReference(ctx, r, b, prefix, digest); err != nil {

@@ -344,6 +344,9 @@ func generationPartBytes(parts []*part) int64 {
 	for _, p := range parts {
 		n += p.reader.ResidentBytes() + p.idBloom.Load().sizeBytes() + memsize.Of[part]() + 2*memsize.Of[*part]()
 		n += memsize.Slice(p.index.ids) + memsize.Slice(p.index.starts)
+		if p.index.paged != nil {
+			n += memsize.Slice(p.index.paged.packedRows.dir)
+		}
 	}
 	return n
 }

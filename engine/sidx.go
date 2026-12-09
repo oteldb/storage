@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"hash/crc32"
@@ -129,7 +130,7 @@ func parseSeriesIndex(data []byte, checkCRC bool) (entries []byte, numSeries, to
 		return nil, 0, 0, errors.Wrap(errSidxCorrupt, "magic")
 	}
 
-	if body[4] != sidxVersion && body[4] != sidxSingletonVersion {
+	if body[4] != sidxVersion && body[4] != sidxSingletonVersion && body[4] != sidxPackedRowsVersion {
 		return nil, 0, 0, errors.Wrap(errSidxCorrupt, "version")
 	}
 
@@ -148,6 +149,16 @@ func parseSeriesIndex(data []byte, checkCRC bool) (entries []byte, numSeries, to
 	}
 
 	rest = rest[m:]
+
+	if body[4] == sidxPackedRowsVersion {
+		if n > uint64(maxInt) || total > uint64(maxInt) {
+			return nil, 0, 0, errors.Wrap(errSidxCorrupt, "packed entry count")
+		}
+		if _, err := readSidxRowLayout(rest, int(n), int(total)); err != nil {
+			return nil, 0, 0, err
+		}
+		return rest, int(n), int(total), nil
+	}
 
 	width := uint64(sidxEntryW)
 	if body[4] == sidxSingletonVersion {
@@ -209,6 +220,7 @@ type pagedIndex struct {
 	first, last signal.SeriesID
 	bounded     bool
 	singletons  bool
+	packedRows  sidxRowLayout
 
 	view atomic.Pointer[[]byte] // validated entries region; nil ⇒ load on next use
 }
@@ -235,10 +247,21 @@ func (p *pagedIndex) entries(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 
-	if n != p.n || total != p.total || (data[4] == sidxSingletonVersion) != p.singletons || [4]byte(data[len(data)-4:]) != p.crc {
+	if n != p.n || total != p.total || [4]byte(data[len(data)-4:]) != p.crc ||
+		(data[4] == sidxSingletonVersion) != p.singletons ||
+		(data[4] == sidxPackedRowsVersion) != p.packedRows.enabled() {
 		return nil, errors.Wrap(errSidxCorrupt, "reload mismatch")
 	}
 
+	if p.packedRows.enabled() {
+		dirLen := len(p.packedRows.dir)
+		if len(ents) != dirLen+p.packedRows.payloadLen || !bytes.Equal(ents[:dirLen], p.packedRows.dir) {
+			return nil, errors.Wrap(errSidxCorrupt, "packed reload directory mismatch")
+		}
+		if crc32.Checksum(data[:len(data)-4], sidxCRC) != binary.BigEndian.Uint32(p.crc[:]) {
+			return nil, errors.Wrap(errSidxCorrupt, "packed reload checksum mismatch")
+		}
+	}
 	p.view.Store(&ents)
 
 	return ents, nil
@@ -258,7 +281,7 @@ func (p *pagedIndex) search(entries []byte, id signal.SeriesID) (int, bool) {
 	width := p.entryWidth()
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
-		entry := (*[sidxIDBytes]byte)(entries[mid*width:])
+		entry := p.entryAt(entries, mid, width)
 		high := binary.BigEndian.Uint64(entry[:8])
 		switch {
 		case high < id.Hi:
@@ -280,8 +303,22 @@ func (p *pagedIndex) search(entries []byte, id signal.SeriesID) (int, bool) {
 	return 0, false
 }
 
+func (p *pagedIndex) entryAt(entries []byte, k, width int) *[sidxIDBytes]byte {
+	if p.packedRows.enabled() {
+		page, local := k/sparseIndexPageEntries, k%sparseIndexPageEntries
+		start, _, _, _ := p.packedRows.bounds(page, p.total)
+		return (*[sidxIDBytes]byte)(entries[len(p.packedRows.dir)+start+local*sidxIDBytes:])
+	}
+	return (*[sidxIDBytes]byte)(entries[k*width:])
+}
+
+func (p *pagedIndex) idAt(entries []byte, k int) signal.SeriesID {
+	entry := p.entryAt(entries, k, p.entryWidth())
+	return signal.SeriesID{Hi: binary.BigEndian.Uint64(entry[:8]), Lo: binary.BigEndian.Uint64(entry[8:])}
+}
+
 func (p *pagedIndex) entryWidth() int {
-	if p.singletons {
+	if p.singletons || p.packedRows.enabled() {
 		return sidxIDBytes
 	}
 	return sidxEntryW
@@ -290,6 +327,13 @@ func (p *pagedIndex) entryWidth() int {
 // rangeAt returns entry k's row range: [start(k), start(k+1)), with the last run ending at the
 // part's row total.
 func (p *pagedIndex) rangeAt(entries []byte, k int) rowRange {
+	if p.packedRows.enabled() {
+		page, local := k/sparseIndexPageEntries, k%sparseIndexPageEntries
+		start, end, row, endRow := p.packedRows.bounds(page, p.total)
+		dir := len(p.packedRows.dir)
+		count := min(sparseIndexPageEntries, p.n-page*sparseIndexPageEntries)
+		return sidxRowPageRange(entries[dir+start+count*sidxIDBytes:dir+end], local, count, row, endRow)
+	}
 	if p.singletons {
 		return rowRange{start: k, end: k + 1}
 	}
@@ -356,6 +400,9 @@ func openPagedIndex(
 	ctx context.Context, b backend.Backend, prefix string, manifestRows int, corrupt *obs.Corruption,
 ) (*pagedIndex, bool) {
 	index, err := loadPagedIndex(ctx, b, prefix, manifestRows)
+	if err == nil && index.packedRows.enabled() {
+		err = errors.Wrap(errSidxCorrupt, "packed index without primary manifest")
+	}
 	if errors.Is(err, errSidxCorrupt) {
 		corrupt.Detected(ctx, "series_index", obs.CorruptTolerated)
 	}
@@ -383,7 +430,19 @@ func loadPagedIndex(ctx context.Context, b backend.Backend, prefix string, manif
 	if total != manifestRows {
 		return nil, errors.Wrap(errSidxCorrupt, "row count differs from manifest")
 	}
-	maxRows, valid := sidxRunBounds(ents, n, total)
+	var layout sidxRowLayout
+	var maxRows int
+	var valid bool
+	if data[4] == sidxPackedRowsVersion {
+		layout, err = readSidxRowLayout(ents, n, total)
+		if err != nil {
+			return nil, err
+		}
+		maxRows, valid = layout.validate(ents, n, total)
+		layout.dir = bytes.Clone(layout.dir)
+	} else {
+		maxRows, valid = sidxRunBounds(ents, n, total)
+	}
 	if !valid {
 		return nil, errors.Wrap(errSidxCorrupt, "invalid series runs")
 	}
@@ -392,18 +451,18 @@ func loadPagedIndex(ctx context.Context, b backend.Backend, prefix string, manif
 
 	p := &pagedIndex{
 		be: b, key: key, n: n, maxRows: maxRows, total: total, keep: !viewer,
-		singletons: data[4] == sidxSingletonVersion,
-		crc:        [4]byte(data[len(data)-4:]), offset: int64(len(data) - 4 - len(ents)),
+		singletons: data[4] == sidxSingletonVersion, packedRows: layout,
+		crc: [4]byte(data[len(data)-4:]), offset: int64(len(data) - 4 - len(ents)),
 	}
 	if n > 0 {
-		p.first, p.last = sidxIDAt(ents, 0, p.entryWidth()), sidxIDAt(ents, n-1, p.entryWidth())
+		p.first, p.last = p.idAt(ents, 0), p.idAt(ents, n-1)
 		p.bounded = true
 	}
 	if n >= indexPageEntries*2 && backend.RangesNatively(ctx, b, p.key) {
 		p.keep = false
 		p.fences = make([]signal.SeriesID, (n+sparseIndexPageEntries-1)/sparseIndexPageEntries)
 		for i := range p.fences {
-			p.fences[i] = sidxIDAt(ents, i*sparseIndexPageEntries, p.entryWidth())
+			p.fences[i] = p.idAt(ents, i*sparseIndexPageEntries)
 		}
 	}
 	if len(p.fences) == 0 {

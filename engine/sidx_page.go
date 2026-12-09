@@ -55,6 +55,10 @@ func (p *pagedIndex) lookupPositionCursor(
 		return k, p.rangeAt(entries, k), true, nil
 	}
 
+	if p.packedRows.enabled() {
+		return p.lookupSidxRows(ctx, id, cursor)
+	}
+
 	start := p.pageStart(id, pageEntries)
 	if start < 0 {
 		return 0, rowRange{}, false, nil

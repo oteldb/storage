@@ -54,8 +54,20 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 	header = append(header, version)
 	header = binary.AppendUvarint(header, uint64(len(p.runs)))
 	header = binary.AppendUvarint(header, uint64(p.rows))
+	crc, err := p.writeSidxEntries(ctx, header, width)
+	if err != nil {
+		return err
+	}
+	p.indexCRC, p.haveIndexCRC = crc, true
+	return p.writeSampleMetadata(ctx, scratch[:0])
+}
+
+func (p *partStreamWriter) writeSidxEntries(ctx context.Context, header []byte, width int) ([4]byte, error) {
+	if p.sidxRows.enabled() {
+		return p.writeSidxRows(ctx, header)
+	}
 	start := 0
-	crc, err := sidecar.WriteWithCRC(ctx, p.e.cfg.Backend, sidxKey(p.prefix), header, len(p.runs), width, func(dst []byte, i int) []byte {
+	return sidecar.WriteWithCRC(ctx, p.e.cfg.Backend, sidxKey(p.prefix), header, len(p.runs), width, func(dst []byte, i int) []byte {
 		r := p.runs[i]
 		dst = binary.BigEndian.AppendUint64(dst, r.Value.Hi)
 		dst = binary.BigEndian.AppendUint64(dst, r.Value.Lo)
@@ -65,10 +77,9 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 		}
 		return dst
 	})
-	if err != nil {
-		return err
-	}
-	p.indexCRC, p.haveIndexCRC = crc, true
+}
+
+func (p *partStreamWriter) writeSampleMetadata(ctx context.Context, scratch []byte) error {
 	if p.ordinal != nil {
 		return p.finishOrdinalMetadata(ctx)
 	}
@@ -79,7 +90,7 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 		return err
 	}
 	if p.withStats && !p.sampled {
-		header = binary.BigEndian.AppendUint32(scratch[:0], statsMagic)
+		header := binary.BigEndian.AppendUint32(scratch[:0], statsMagic)
 		header = binary.AppendUvarint(header, uint64(len(p.runs)))
 		return sidecar.Write(ctx, p.e.cfg.Backend, statsKey(p.prefix), header, len(p.runs),
 			16+binary.MaxVarintLen64+3*8, func(dst []byte, i int) []byte {
@@ -90,6 +101,9 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 }
 
 func (p *partStreamWriter) outputSeriesIndexShape() (version byte, width int) {
+	if p.sidxRows.enabled() {
+		return sidxPackedRowsVersion, sidxIDBytes
+	}
 	if p.indexOnly && p.sidecarWriterBytes > 0 && len(p.runs) == p.rows {
 		return sidxSingletonVersion, sidxIDBytes
 	}
