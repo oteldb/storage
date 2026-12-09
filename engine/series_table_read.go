@@ -12,6 +12,7 @@ import (
 	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/internal/seriesindex"
+	"github.com/oteldb/storage/internal/seriestable"
 	"github.com/oteldb/storage/internal/watermark"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/readbudget"
@@ -333,43 +334,39 @@ func (p *part) sharedSeriesStats(ctx context.Context) (map[signal.SeriesID]Serie
 }
 
 func (p *part) validateSharedSeriesIDs(ctx context.Context) error {
-	if p.index.seriesCount() == 0 || p.sharedSeries == nil {
+	count := p.index.seriesCount()
+	if count == 0 || p.sharedSeries == nil {
 		return errors.Wrap(seriesindex.ErrCorrupt, "empty shared numeric part")
 	}
-	n := buildbudget.Add(memsize.MapBase,
-		buildbudget.Mul(int64(p.index.seriesCount()), 2*memsize.MapEntry[signal.SeriesID, struct{}]()))
+	words := 1 + (count-1)/64
+	resident, open := watermark.MemoryBound()
+	n := buildbudget.Add(int64(words)*8, max(resident, open))
+	if index := p.index.paged; index != nil {
+		n = buildbudget.Add(n, int64(min(count, indexPageEntries)*index.entryWidth()))
+	}
 	budget := readbudget.From(ctx)
 	if err := budget.Reserve(n); err != nil {
 		return err
 	}
 	defer budget.Release(n)
-	seen := make(map[signal.SeriesID]struct{})
+
+	rowsCtx := p.reader.ReaderContext(ctx)
+	coverage, err := p.sharedWatermarkReader(rowsCtx)
+	if err != nil {
+		return err
+	}
+	var cursor watermark.Cursor
+	cursor.Reset(rowsCtx, coverage)
 	snapshot := p.acquireSeriesSnapshot(ctx)
 	defer snapshot.release()
+	seen := make([]uint64, words)
+	remaining := count
 	for _, root := range snapshot.roots {
 		r, err := root.run.NewReader(ctx)
 		if err != nil {
 			return err
 		}
-		err = func() error {
-			ids := p.diskRowIDs(p.reader.ReaderContext(ctx))
-			for ids.Next() {
-				id := ids.At()
-				if _, found := seen[id]; found {
-					continue
-				}
-				if _, found, err := r.LookupRaw(id); err != nil {
-					return err
-				} else if !found {
-					continue
-				}
-				if _, _, err := p.sharedSeriesMetadata(ctx, id); err != nil {
-					return err
-				}
-				seen[id] = struct{}{}
-			}
-			return ids.Err()
-		}()
+		found, err := p.validateSharedRootIDs(rowsCtx, r, &cursor, seen)
 		closeErr := r.Close()
 		if err != nil {
 			return err
@@ -377,9 +374,40 @@ func (p *part) validateSharedSeriesIDs(ctx context.Context) error {
 		if closeErr != nil {
 			return closeErr
 		}
-		if len(seen) == p.index.seriesCount() {
+		remaining -= found
+		if remaining == 0 {
 			return nil
 		}
 	}
 	return errors.Wrap(seriesindex.ErrCorrupt, "shared descriptors do not cover numeric part")
+}
+
+func (p *part) validateSharedRootIDs(
+	ctx context.Context, r *seriestable.Reader, cursor *watermark.Cursor, seen []uint64,
+) (int, error) {
+	found := 0
+	ids := p.diskRowIDs(ctx)
+	// SIDX row IDs arrive in the same order used to write the bound watermarks.
+	for ordinal := 0; ids.Next(); ordinal++ {
+		word, bit := ordinal/64, uint64(1)<<uint(ordinal%64)
+		if seen[word]&bit != 0 {
+			continue
+		}
+		id := ids.At()
+		if _, ok, err := r.LookupRaw(id); err != nil {
+			return 0, err
+		} else if !ok {
+			continue
+		}
+		entry, err := cursor.AtSeries(ordinal, id)
+		if err != nil {
+			return 0, err
+		}
+		if entry.ID != id {
+			return 0, errors.Wrap(seriesindex.ErrCorrupt, "numeric watermark IDs disagree with SIDX")
+		}
+		seen[word] |= bit
+		found++
+	}
+	return found, ids.Err()
 }

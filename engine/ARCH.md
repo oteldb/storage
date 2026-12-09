@@ -2266,6 +2266,10 @@ The engine can omit the first sample's full descriptor only when its exact ID wa
 a confirmed published generation. Replay resolves the descriptor from published roots
 and fails if it is unavailable. New IDs retain self-contained registrations.
 
+Reopen validation walks numeric IDs in SIDX order. It reads watermarks at the current ordinal
+through a bounded cursor and marks verified entries with one bit per ordinal across descriptor
+roots.
+
 Packed WAL blocks require a confirmed v12 catalog capability before the writer emits them.
 Older readers reject v12 before replay because unknown WAL record tags otherwise get skipped.
 The capability survives later catalog publications and remains readable with packing disabled.
