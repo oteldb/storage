@@ -238,7 +238,7 @@ func mergeIndexBound(ctx context.Context, p *part) (mergeInputBound, error) {
 		transient = buildbudget.Mul(bytes, 2)
 	}
 	return mergeInputBound{
-		resident:  buildbudget.Add(bytes, memsize.Of[pagedIndex]()+memsize.Slice(index.fences)),
+		resident:  buildbudget.Add(bytes, memsize.Of[pagedIndex]()+memsize.Slice(index.fences)+memsize.Slice(index.packedRows.dir)),
 		transient: transient,
 	}, nil
 }
