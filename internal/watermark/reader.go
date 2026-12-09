@@ -19,6 +19,7 @@ var ErrUnbounded = errors.New("watermark: bounded reads unavailable")
 type Reader struct {
 	ordinal   bool
 	paged     bool
+	scaled    bool
 	directory []byte
 	be        backend.Backend
 	key       string
@@ -52,7 +53,7 @@ func openReader(ctx context.Context, b backend.Backend, key string, count int, b
 		switch binary.BigEndian.Uint32(header) {
 		case OrdinalMagic:
 			return openOrdinal(ctx, b, key, count, size, *binding, header[:4])
-		case PagedOrdinalMagic:
+		case PagedOrdinalMagic, scaledOrdinalMagic:
 			return openPagedOrdinal(ctx, b, key, count, size, *binding, header[:4])
 		}
 	}

@@ -30,7 +30,7 @@ func writeOrdinalTest(tb testing.TB, ctx context.Context, b backend.Backend, val
 
 func TestPackedOrdinalRoundTrip(t *testing.T) {
 	t.Parallel()
-	values := make([]int64, ordinalPageRows*3+3)
+	values := make([]int64, ordinalPageRows*4+3)
 	for i := range values {
 		switch i / ordinalPageRows {
 		case 0:
@@ -42,6 +42,8 @@ func TestPackedOrdinalRoundTrip(t *testing.T) {
 			if i%2 != 0 {
 				values[i] = math.MaxInt64
 			}
+		case 3:
+			values[i] = int64(i%5)*ordinalScale - 19
 		default:
 			values[i] = 7
 		}
@@ -59,11 +61,20 @@ func TestPackedOrdinalRoundTrip(t *testing.T) {
 			if tc.paged {
 				require.Less(t, len(raw), len(values)*8)
 			}
+			if tc.paged {
+				start, err := ordinalDirectoryStart(int64(len(raw)), len(values))
+				require.NoError(t, err)
+				dir := raw[4+int(start):]
+				require.False(t, readOrdinalPage(dir[ordinalPageEntry:]).scaled)
+				page := readOrdinalPage(dir[3*ordinalPageEntry:])
+				require.True(t, page.scaled)
+				require.Equal(t, 1, page.width)
+			}
 			r, err := OpenBoundReader(t.Context(), be, "smax", len(values), binding)
 			require.NoError(t, err)
 			require.True(t, r.Ordinal())
 			cursor := r.Cursor(t.Context())
-			for _, i := range []int{0, 513, 1025, len(values) - 1, 511, 512, 1024, 0} {
+			for _, i := range []int{0, 513, 1025, 1537, len(values) - 1, 511, 512, 1024, 0} {
 				got, ok, err := r.LookupSeries(t.Context(), signal.SeriesID{}, i)
 				require.NoError(t, err)
 				require.True(t, ok)
@@ -128,6 +139,7 @@ func TestPackedOrdinalDirectoryCanStayOnDisk(t *testing.T) {
 func FuzzVisitOrdinal(f *testing.F) {
 	raw := writeOrdinalTest(f, context.Background(), backend.Memory(), []int64{5, 5, 45, math.MinInt64}, true)
 	f.Add(raw, 4)
+	f.Add(writeOrdinalTest(f, context.Background(), backend.Memory(), []int64{-30, ordinalScale - 30, 2*ordinalScale - 30}, true), 3)
 	f.Fuzz(func(t *testing.T, data []byte, count int) {
 		if count < 0 || count > 4096 || len(data) > 64<<10 {
 			return
@@ -138,4 +150,26 @@ func FuzzVisitOrdinal(f *testing.F) {
 			require.Equal(t, count, seen)
 		}
 	})
+}
+
+func TestReadLegacyPagedOrdinal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	be, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	values := []int64{-1, 10, 20}
+	raw := writeOrdinalTest(t, ctx, be, values, true)
+	// These nanosecond-only pages also fit under the legacy format tag.
+	binary.BigEndian.PutUint32(raw, PagedOrdinalMagic)
+	binary.BigEndian.PutUint32(raw[len(raw)-4:], crc32.Checksum(raw[:len(raw)-4], crcTable))
+	require.NoError(t, be.Write(ctx, "smax", raw))
+	binding := [32]byte{1}
+	reader, err := OpenBoundReader(ctx, be, "smax", len(values), binding)
+	require.NoError(t, err)
+	cursor := reader.Cursor(ctx)
+	for i, want := range values {
+		entry, err := cursor.AtSeries(i, signal.SeriesID{})
+		require.NoError(t, err)
+		require.Equal(t, want, entry.Max)
+	}
 }

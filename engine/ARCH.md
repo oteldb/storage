@@ -1801,6 +1801,10 @@ use SIDX v2, where the ordinal of each sorted 128-bit ID gives its row directly.
 32-bit row offsets. Merges whose input row total exceeds that width use the legacy writer.
 Backends without native ranged reads retain the whole-object path.
 
+SMAX pages use exact millisecond deltas from a nanosecond base when every delta is divisible by a
+millisecond and scaling reduces the entry width. Other pages retain nanosecond deltas. Manifest
+version 7 fences readers without the scaled SMAX decoder. Version 5 and earlier parts remain readable.
+
 **Block slicing + decode cache** (`Config.DecodeCacheBytes`) — column blocks are sliced from a
 byte-bounded sharded LRU keyed by `(part, column, block)` and added to the merge as **views**, never
 materializing a decoded part. Entries are immutable and refcounted, released per series after copy-out;
