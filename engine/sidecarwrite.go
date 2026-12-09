@@ -33,11 +33,12 @@ func (p *partStreamWriter) sidecarWorkspace() (int64, bool) {
 
 func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 	if p.sidecarWriterBytes == 0 {
-		if err := backend.WriteDeferred(ctx, p.e.cfg.Backend, sidxKey(p.prefix), encodeSeriesIndexRuns(p.runs)); err != nil {
+		index := encodeSeriesIndexRuns(p.runs)
+		if err := backend.WriteDeferred(ctx, p.e.cfg.Backend, sidxKey(p.prefix), index); err != nil {
 			return err
 		}
-		marks := watermark.EncodeEntries(nil, len(p.runs), p.watermarkAt)
-		if err := backend.WriteDeferred(ctx, p.e.cfg.Backend, watermark.Key(p.prefix), marks); err != nil {
+		p.indexCRC, p.haveIndexCRC = [4]byte(index[len(index)-4:]), true
+		if err := p.writeBufferedCoverage(ctx); err != nil {
 			return err
 		}
 		if p.withStats && !p.sampled {
@@ -87,6 +88,24 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 			})
 	}
 	return nil
+}
+
+func (p *partStreamWriter) bufferedOrdinalCoverage() bool {
+	return p.indexOnly && p.e.cfg.SharedSeriesBackend && p.sidecarWriterBytes == 0
+}
+
+func (p *partStreamWriter) writeBufferedCoverage(ctx context.Context) error {
+	var marks []byte
+	if p.bufferedOrdinalCoverage() {
+		manifest, err := p.sampleManifestDigest(ctx)
+		if err != nil {
+			return err
+		}
+		marks = watermark.AppendPagedOrdinal(nil, p.covered, bindOrdinalMetadata(manifest, p.indexCRC))
+	} else {
+		marks = watermark.EncodeEntries(nil, len(p.runs), p.watermarkAt)
+	}
+	return backend.WriteDeferred(ctx, p.e.cfg.Backend, watermark.Key(p.prefix), marks)
 }
 
 func (p *partStreamWriter) outputSeriesIndexShape() (version byte, width int) {

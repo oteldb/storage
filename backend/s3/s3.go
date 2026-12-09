@@ -71,6 +71,11 @@ type RangeObjectStore interface {
 	GetObjectRange(ctx context.Context, key string, off, n int64) ([]byte, error)
 }
 
+// SizeObjectStore is an optional [ObjectStore] capability for metadata-only size reads.
+type SizeObjectStore interface {
+	ObjectSize(ctx context.Context, key string) (int64, error)
+}
+
 // Backend is a [backend.Backend] over an [ObjectStore]. Keys are stored under an optional
 // root prefix so several datasets can share one bucket.
 //
@@ -88,6 +93,7 @@ type Backend struct {
 var (
 	_ backend.Backend     = (*Backend)(nil)
 	_ backend.RangeHinter = (*Backend)(nil)
+	_ backend.NativeSizer = (*Backend)(nil)
 )
 
 // New returns a [Backend] over store, rooting all keys under keyPrefix (which may be empty). Pass
@@ -214,6 +220,27 @@ func (b *Backend) Delete(ctx context.Context, key string) error {
 
 	return nil
 }
+
+// NativeSize reads object metadata without downloading its contents.
+func (b *Backend) NativeSize(ctx context.Context, key string) (int64, bool, error) {
+	sizer, ok := b.store.(SizeObjectStore)
+	if !ok {
+		return 0, false, nil
+	}
+	n, err := sizer.ObjectSize(ctx, b.key(key))
+	switch {
+	case errors.Is(err, errSizeUnavailable):
+		return 0, false, nil
+	case errors.Is(err, ErrObjectNotFound):
+		return 0, true, errors.Wrapf(backend.ErrNotExist, "size %q", key)
+	case err != nil:
+		return 0, true, errors.Wrapf(err, "size %q", key)
+	default:
+		return n, true, nil
+	}
+}
+
+var errSizeUnavailable = errors.New("backend/s3: object size unavailable")
 
 // key maps a backend key to a store key by prepending the root prefix.
 func (b *Backend) key(k string) string { return b.prefix + k }

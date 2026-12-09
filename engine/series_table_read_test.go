@@ -248,3 +248,38 @@ func TestSharedAggregateWithoutStatsSkipsWatermarks(t *testing.T) {
 		require.NotContains(t, counter.Report(), watermark.Key(p.prefix))
 	}
 }
+
+func TestSharedSeriesValidationUsesOrdinalsAcrossRoots(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p, be, identities := sharedReadFixture(t, false)
+	series := identities[:2]
+	slices.SortFunc(series, func(a, b signal.Series) int { return a.Hash().Compare(b.Hash()) })
+	roots := make([]*seriesRootHandle, 0, 2)
+	// Find the later ordinal in the first root, so a second pass must skip
+	// an already verified ID without changing the order of its watermarks.
+	for i, prefix := range []string{"split/late", "split/early"} {
+		s := series[1-i]
+		var builder seriestable.Builder
+		require.NoError(t, builder.Add(s.Hash(), s))
+		run, err := seriestable.Write(ctx, be, prefix, &builder)
+		require.NoError(t, err)
+		roots = append(roots, &seriesRootHandle{
+			binding: bucketindex.SeriesRoot{Prefix: prefix, ManifestDigest: run.Digest()}, run: run,
+		})
+	}
+	snapshot := newSeriesSnapshot(roots)
+	p.sharedSeries.replace(snapshot)
+	snapshot.release()
+	require.NoError(t, p.validateSharedSeriesIDs(ctx))
+}
+
+func TestSharedSeriesValidationRejectsDifferentLegacyWatermarkIDs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p, be, identities := sharedReadFixture(t, false)
+	entries := []watermark.Entry{{ID: identities[0].Hash(), Max: 1000}, {ID: identities[2].Hash(), Max: 1001}}
+	slices.SortFunc(entries, func(a, b watermark.Entry) int { return a.ID.Compare(b.ID) })
+	require.NoError(t, be.Write(ctx, watermark.Key(p.prefix), watermark.Encode(nil, entries)))
+	require.ErrorIs(t, p.validateSharedSeriesIDs(ctx), seriesindex.ErrCorrupt)
+}

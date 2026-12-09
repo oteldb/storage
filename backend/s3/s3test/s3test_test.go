@@ -50,3 +50,19 @@ func TestSharedSeesOneBucket(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("v"), got)
 }
+
+func TestNativeSize(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	be := s3test.Shared(t, "native-size", s3.WithRetry(reliability.Default()))()
+	for _, value := range [][]byte{nil, []byte("abc")} {
+		require.NoError(t, be.Write(ctx, "exists", value))
+		got, known, err := backend.NativeSizeOf(ctx, be, "exists")
+		require.NoError(t, err)
+		require.True(t, known)
+		require.EqualValues(t, len(value), got)
+	}
+	_, known, err := backend.NativeSizeOf(ctx, be, "missing")
+	require.ErrorIs(t, err, backend.ErrNotExist)
+	require.True(t, known)
+}

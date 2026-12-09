@@ -202,8 +202,9 @@ type Config struct {
 	// Nil keeps flat local tuples. Publication and canonical identities are unchanged.
 	SeriesTemplates *series.AttributeTemplates
 	// SeparateSeries stores immutable identity/postings deltas separately from numeric parts.
-	// Opt-in standalone disk-series mode; metadata reclamation and clustered use are unsupported.
 	SeparateSeries bool
+	// SharedSeriesBackend permits separate series with fenced ownership on a shared durable backend.
+	SharedSeriesBackend bool
 	// PackedWAL packs references to durable series into local WAL blocks.
 	PackedWAL bool
 	// Repair pulls a part this engine holds in its index but cannot read back from a peer that

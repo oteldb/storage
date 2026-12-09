@@ -287,6 +287,20 @@ func (s *awsStore) HeadObject(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
+func (s *awsStore) ObjectSize(ctx context.Context, key string) (int64, error) {
+	out, err := s.api.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: &s.bucket, Key: &key})
+	if err != nil {
+		if isNotFound(err) {
+			return 0, ErrObjectNotFound
+		}
+		return 0, err
+	}
+	if out.ContentLength == nil || *out.ContentLength < 0 {
+		return 0, errSizeUnavailable
+	}
+	return *out.ContentLength, nil
+}
+
 func (s *awsStore) DeleteObject(ctx context.Context, key string) error {
 	if _, err := s.api.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: &s.bucket, Key: &key}); err != nil {
 		return errors.Wrapf(err, "delete %q", key)

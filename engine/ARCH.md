@@ -2223,7 +2223,7 @@ which fences the load without opening a repair hole.
 
 ## Separate series table
 
-`SeparateSeries` is an opt-in standalone, fresh-catalog mode requiring `DiskSeries` and
+`SeparateSeries` is a fresh-catalog layout requiring `DiskSeries` and
 `MetricSeriesChunks`. Immutable `s-<partid>` runs hold canonical descriptors and typed postings;
 numeric parts carry SIDX, coverage watermarks and aggregate statistics, with a manifest-bound
 `series-ref` marker instead of identities/postings. Numeric compaction never rebuilds descriptors.
@@ -2266,6 +2266,10 @@ The engine can omit the first sample's full descriptor only when its exact ID wa
 a confirmed published generation. Replay resolves the descriptor from published roots
 and fails if it is unavailable. New IDs retain self-contained registrations.
 
+Reopen validation walks numeric IDs in SIDX order. It reads watermarks at the current ordinal
+through a bounded cursor and marks verified entries with one bit per ordinal across descriptor
+roots.
+
 Packed WAL blocks require a confirmed v12 catalog capability before the writer emits them.
 Older readers reject v12 before replay because unknown WAL record tags otherwise get skipped.
 The capability survives later catalog publications and remains readable with packing disabled.
@@ -2289,9 +2293,14 @@ Buffered backends retain the rebuilding fallback. Catalog v10 carries exact reti
 resurrecting compacted roots; uncompacted stores retain v9 encoding. Retirement records are retained
 and charged as identity metadata; compaction stops at 4096 records. Source objects are not deleted,
 so descriptor garbage collection remains unavailable.
-Clustered engines, replica refresh, unclaimed loading and Reset reject this mode. Existing sample
-catalogs require migration and are rejected; readers without the option reject v9 roots before
-mutating the catalog or sweeping objects. Canonical IDs and replicated frames are unchanged.
+On a shared cluster backend, the first tenure CAS records the separate-series feature bit even
+before it publishes any roots. A replica refresh or an unclaimed recovery opens the catalog without
+sweeping objects that another owner may still publish. Refresh trims only samples proved present in
+parts. Descriptor compaction checks the tenure that selected its inputs before replacing roots.
+Clustered sample parts write paged coverage in SIDX order. The shared S3 writer can
+encode it from the coverage timestamps already buffered for the part.
+Replicated frames and clustered WAL records remain self-contained. Private part mirroring, EC and
+engine Reset reject shared-series dependencies. Existing inline sample catalogs require migration.
 
 Descriptor compaction stops before finalizing the last permitted output when a further
 unique identity would require as many roots as the input set. The exact input digests and

@@ -29,7 +29,7 @@ func (p *partStreamWriter) writeSeriesReference(ctx context.Context) error {
 	}
 	if p.indexOnly {
 		crc := p.indexCRC
-		if p.ordinal == nil {
+		if !p.haveIndexCRC {
 			crc, err = p.writtenSeriesIndexCRC(ctx)
 			if err != nil {
 				return err
@@ -140,7 +140,7 @@ func (e *Engine) writeSeriesDelta(ctx context.Context, entries identitySnapshot,
 		return err
 	}
 
-	if backend.StreamsWrites(e.cfg.Backend) {
+	if _, priced := backend.WriterMemory(e.cfg.Backend, e.cfg.Prefix+"/series-index"); priced && backend.StreamsWrites(e.cfg.Backend) {
 		return e.writeNativeSeriesDelta(ctx, entries, known, snapshot, base, workspace)
 	}
 	builder := seriestable.NewBorrowedBuilder(entries.view)

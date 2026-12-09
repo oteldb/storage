@@ -30,7 +30,14 @@ func (p *partStreamWriter) sampleManifestDigest(ctx context.Context) ([32]byte, 
 	if p.writtenReader != nil {
 		return p.writtenReader.ManifestDigest(), nil
 	}
-	return block.BindManifest(ctx, p.e.cfg.Backend, p.prefix)
+	if p.manifestDigest == ([32]byte{}) {
+		digest, err := block.BindManifest(ctx, p.e.cfg.Backend, p.prefix)
+		if err != nil {
+			return [32]byte{}, err
+		}
+		p.manifestDigest = digest
+	}
+	return p.manifestDigest, nil
 }
 
 func (p *partStreamWriter) openSamplePart(ctx context.Context) (*part, error) {

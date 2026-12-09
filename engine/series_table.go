@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-faster/errors"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/seriestable"
@@ -237,8 +238,14 @@ func (e *Engine) validateSeparateSeries() error {
 	if !e.cfg.SeparateSeries {
 		return nil
 	}
-	if e.cfg.Backend == nil || !e.cfg.DiskSeries || !e.cfg.MetricSeriesChunks || e.cfg.Term != nil || e.cfg.WriterID != "" {
-		return errors.New("engine: separate series requires standalone disk-series chunks")
+	if e.cfg.Backend == nil || !e.cfg.DiskSeries || !e.cfg.MetricSeriesChunks {
+		return errors.New("engine: separate series requires disk-series chunks")
+	}
+	if e.cfg.Term != nil || e.cfg.WriterID != "" {
+		if !e.cfg.SharedSeriesBackend || e.cfg.Term == nil || e.cfg.WriterID == "" ||
+			backend.IsNodeLocal(e.cfg.Backend) || e.cfg.Backend.IsEphemeral() || e.cfg.PackedWAL {
+			return errors.New("engine: clustered separate series requires a shared durable backend and self-contained WAL records")
+		}
 	}
 	return nil
 }

@@ -342,6 +342,9 @@ func (e *Engine) nextIndexLocked(ctx context.Context, parts []*part, epoch uint6
 		RetiredSeriesRoots:    slices.Clone(e.seriesRetired),
 		MetricFeatures:        e.metricFeatures,
 	}
+	if e.cfg.SeparateSeries && e.cfg.SharedSeriesBackend && e.cfg.Term != nil {
+		ix.MetricFeatures |= bucketindex.MetricFeatureSharedSeries
+	}
 	if e.cfg.PackedWAL && e.cfg.WAL != nil && e.cfg.SeparateSeries && e.fixedHeadRotation() {
 		ix.MetricFeatures |= bucketindex.MetricFeaturePackedWAL
 	}
@@ -528,7 +531,11 @@ func (e *Engine) LoadParts(ctx context.Context) error {
 // rather than now. Reads over it disclaim meanwhile ([Engine.WantOverlaps]).
 func (e *Engine) LoadPartsUnclaimed(ctx context.Context) error {
 	if e.cfg.SeparateSeries {
-		return errors.New("engine: separate series does not support unclaimed loads")
+		if !e.cfg.SharedSeriesBackend {
+			return errors.New("engine: separate series does not support unclaimed loads")
+		}
+		// The active owner may still publish roots and sample parts absent from our snapshot.
+		return e.LoadPartsReadOnly(ctx)
 	}
 	e.identityMu.RLock()
 	defer e.identityMu.RUnlock()
@@ -661,8 +668,13 @@ func (e *Engine) validateSeriesCatalog(ix *bucketindex.Index) error {
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
 	}
-	if (ix.CompactMetricMetadata || len(ix.SeriesRoots) > 0 || len(ix.RetiredSeriesRoots) > 0) && !e.cfg.SeparateSeries {
-		return errors.New("engine: separate series catalog requires SeparateSeries")
+	if ix.HasSeparateSeries() {
+		if !e.cfg.SeparateSeries {
+			return errors.New("engine: separate series catalog requires SeparateSeries")
+		}
+		if e.cfg.Term != nil && ix.MetricFeatures&bucketindex.MetricFeatureSharedSeries == 0 {
+			return errors.New("engine: clustered storage cannot adopt standalone series roots")
+		}
 	}
 	if e.cfg.SeparateSeries && len(ix.SeriesRoots) == 0 && len(ix.Entries) > 0 {
 		return errors.New("engine: SeparateSeries requires a fresh sample catalog")
@@ -1003,7 +1015,7 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 // lacks is not an error: it leaves the part set and is counted as a pending want ([Stats.WantedParts],
 // [Engine.WantOverlaps]) until a refresh finds it again or this node commits as an owner.
 func (e *Engine) RefreshReplica(ctx context.Context) error {
-	if e.cfg.SeparateSeries {
+	if e.cfg.SeparateSeries && !e.cfg.SharedSeriesBackend {
 		return errors.New("engine: separate series does not support replica refresh")
 	}
 	e.identityMu.RLock()
