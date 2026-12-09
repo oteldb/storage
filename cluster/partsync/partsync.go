@@ -391,14 +391,6 @@ func WithRandSeed(seed uint64) Option {
 	return func(s *Syncer) { s.rnd = rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)) }
 }
 
-// Totals returns a snapshot of the Syncer's cumulative activity.
-func (s *Syncer) Totals() Totals {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.totals
-}
-
 // prefixState is the per-engine-prefix sync state: a pass-serialization lock (a notify-driven
 // sync may race the maintenance-loop sync on the same prefix; racing installs could put an
 // older index over a newer one), the peer's key set from the last pass, and — per local key —
@@ -427,6 +419,14 @@ func New(local backend.Backend, client *Client, opts ...Option) *Syncer {
 	}
 
 	return s
+}
+
+// Totals returns a snapshot of the Syncer's cumulative activity.
+func (s *Syncer) Totals() Totals {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.totals
 }
 
 // Sync mirrors one engine prefix (e.g. "default/metrics") from the newest of peers into the
