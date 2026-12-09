@@ -58,8 +58,7 @@ func TestMergeJobsShareWorkspaceAndKeepRowOrder(t *testing.T) {
 				FlushAdmission: buildPool.Acquire,
 			})
 			e.mergeCap = 32 << 20
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
+			ctx := t.Context()
 			t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
 			id := signal.Series{}
 			for day := 1; day <= 3; day++ {
@@ -92,10 +91,14 @@ func TestMergeJobsShareWorkspaceAndKeepRowOrder(t *testing.T) {
 					_, err := e.MergeStep(ctx, opts)
 					done <- err
 				}()
+				// Time only the synchronization assertion. Slow filesystem setup and
+				// merges finishing after the barrier do not share its deadline.
+				barrier, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
 				for range 2 {
 					select {
 					case <-arrive:
-					case <-ctx.Done():
+					case <-barrier.Done():
 						close(resume)
 						<-done
 						t.Fatal("both writers did not reach the publication barrier")
