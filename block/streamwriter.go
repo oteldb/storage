@@ -29,8 +29,8 @@ import (
 // the part at what the process can hold. [NewStreamWriterTo] removes that ceiling: sealed
 // compression frames go to the backend as they seal, leaving only one frame per column resident.
 type StreamWriter struct {
-	packedSeriesRows bool
 	partConfig
+	packedSeriesRows bool
 
 	encodedRun encodedRun
 	cols       []*streamColumn
