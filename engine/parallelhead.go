@@ -44,7 +44,7 @@ func (e *Engine) appendKnownPrepared(
 	ids []signal.SeriesID, ts []int64, values, sf []float64, materialize func(int) signal.Series,
 	limits AppendLimits, p *preparedBatch,
 ) (AppendResult, preparedOutcome, error) {
-	lookupErr := e.captureParallelDiskSeries(ids, p)
+	lookupErr := e.captureParallelDiskSeries(p.ownedIDs, p)
 	if hooks := e.parallel.hooks; hooks != nil && hooks.captured != nil {
 		hooks.captured()
 	}
