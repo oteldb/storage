@@ -57,12 +57,21 @@ func appendString(dst []byte, s string) []byte {
 }
 
 func takeString(data []byte) (string, []byte, error) {
-	n, m := binary.Uvarint(data)
-	if m <= 0 || n > uint64(len(data)-m) {
-		return "", nil, errors.New("cluster: malformed length-prefixed string")
+	value, rest, err := takeLengthPrefixedBytes(data)
+	if err != nil {
+		return "", nil, err
 	}
 
-	return string(data[m : m+int(n)]), data[m+int(n):], nil
+	return string(value), rest, nil
+}
+
+func takeLengthPrefixedBytes(data []byte) ([]byte, []byte, error) {
+	n, m := binary.Uvarint(data)
+	if m <= 0 || n > uint64(len(data)-m) {
+		return nil, nil, errors.New("cluster: malformed length-prefixed string")
+	}
+
+	return data[m : m+int(n)], data[m+int(n):], nil
 }
 
 // EncodeBatches serializes fetch batches: each series' identity (reversible hash pre-image)
@@ -311,12 +320,12 @@ func decodeColumn(data []byte) (fetch.NamedColumn, []byte, error) {
 		col.Bytes = make([][]byte, 0, n)
 
 		for range n {
-			var v string
-			if v, data, err = takeString(data); err != nil {
+			var v []byte
+			if v, data, err = takeLengthPrefixedBytes(data); err != nil {
 				return fetch.NamedColumn{}, nil, errors.Wrap(err, "column bytes")
 			}
 
-			col.Bytes = append(col.Bytes, []byte(v))
+			col.Bytes = append(col.Bytes, bytes.Clone(v))
 		}
 	case colKindFloat:
 		col.Kind = fetch.KindFloat64
