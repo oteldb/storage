@@ -11,6 +11,7 @@ import (
 
 	"github.com/oteldb/storage/encoding/chunk"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/internal/obs"
 )
 
 // errCursorEOF is returned by a blocked cursor's Next when every block has been consumed. The
@@ -264,7 +265,13 @@ func (d blockDir) decompress(comp *compress.Compressor, dst []byte, f int, raw [
 		decode = decompressKept
 	}
 
+	var timing *obs.FetchTrace
+	if d.src != nil && d.src.timing != nil && comp != nil && comp.Algorithm() != compress.AlgorithmNone {
+		timing = d.src.timing
+	}
+	started := timing.Start()
 	out, err := decode(comp, dst, raw, limit, exact)
+	timing.FrameDecompressed(started)
 	if err != nil {
 		return nil, errors.Wrapf(err, "decompress frame %d", f)
 	}

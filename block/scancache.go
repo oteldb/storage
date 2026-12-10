@@ -79,6 +79,7 @@ func (r *PartReader) cachedDecoder(ctx context.Context, name string, column int)
 			}
 			if src := d.streams.dir.src; src != nil {
 				src.ctx = context.Background()
+				src.timing = nil
 			}
 			return scanCacheEntry{prototype: d}, nil
 		}))

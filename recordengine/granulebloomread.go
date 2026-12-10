@@ -8,6 +8,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/index/bloom"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
 )
 
@@ -69,6 +70,9 @@ func granuleBloomSize(ctx context.Context, b backend.Backend, key string) int64 
 }
 
 func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnWorkspace int64) ([]rowRange, int64) {
+	if started := p.timing.Start(); !started.IsZero() {
+		defer p.timing.End(obs.FetchGranuleBloom, started)
+	}
 	var rejects []rowRange
 	var held int64
 	for k, tests := range p.granuleBloomPredicates(part.schema) {

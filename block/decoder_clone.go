@@ -4,6 +4,7 @@ import (
 	"context"
 	"unsafe"
 
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/readerpool"
 )
 
@@ -13,7 +14,7 @@ func (d *Decoder) Clone(ctx context.Context) *Decoder {
 	if src := dir.src; src != nil {
 		dir.src = &frameSource{
 			ctx: readerpool.Rebind(ctx, src.ctx), b: src.b, key: src.key, base: src.base,
-			window: src.window, frameOff: src.frameOff,
+			window: src.window, frameOff: src.frameOff, timing: obs.FetchTraceFrom(ctx),
 		}
 	}
 	return &Decoder{

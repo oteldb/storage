@@ -3,8 +3,10 @@ package recordengine
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/oteldb/storage/block"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
 )
@@ -62,6 +64,12 @@ func (p *fetchPlan) readRangedFilteredPart(
 	if !ok {
 		return false, nil
 	}
+	return p.scanRangedFilteredPart(ctx, part, bounds, reserve, onlyIfPruned)
+}
+
+func (p *fetchPlan) scanRangedFilteredPart(
+	ctx context.Context, part *part, bounds rangedFilterBounds, reserve func(int64) error, onlyIfPruned bool,
+) (bool, error) {
 	rejects, held := p.granuleBloomRejects(ctx, part, fetchAdd(bounds.timestamps, fetchAdd(bounds.filter, bounds.payload)))
 	defer p.memory.release(held)
 	if onlyIfPruned && len(rejects) == 0 {
@@ -109,6 +117,8 @@ type rangedFilterScan struct {
 	conds          []rangedCondition
 	rejects        []rowRange
 	lazyTimestamps bool
+	projected      time.Duration
+	projectionRan  bool
 }
 
 func (s *rangedFilterScan) clipRejects(lo, end int) (int, bool) {
@@ -145,6 +155,10 @@ func (p *fetchPlan) readRangedFilteredStream(
 ) error {
 	var acc *recordCols
 	emit := func(lo, hi int) error {
+		if started := p.timing.Start(); !started.IsZero() {
+			scan.projectionRan = true
+			defer func() { scan.projected += time.Since(started) }()
+		}
 		if acc == nil {
 			var err error
 			acc, err = p.rangedAccumulator(ctx, &scan.rangedPartScan, sr, scan.bounds.remaining, reserve)
@@ -219,7 +233,17 @@ func (p *fetchPlan) matchRangedSpan(
 			scan.conds[i].bindMemo()
 		}
 		p.rangedFilterRows += int64(hi - lo)
-		if err := walkRangedMatches(scan.conds, lo, hi, emit); err != nil {
+		started, prev := p.timing.Start(), scan.projected
+		scan.projectionRan = false
+		err = walkRangedMatches(scan.conds, lo, hi, emit)
+		if !started.IsZero() {
+			projection := scan.projected - prev
+			p.timing.Add(obs.FetchFilter, time.Since(started)-projection)
+			if scan.projectionRan {
+				p.timing.Add(obs.FetchProjection, projection)
+			}
+		}
+		if err != nil {
 			return err
 		}
 		lo = hi

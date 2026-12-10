@@ -613,6 +613,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 	ctx, span := e.cfg.Obs.Tracer.Start(ctx, "recordengine.fetch",
 		trace.WithAttributes(attribute.String("storage.prefix", e.cfg.Prefix)))
 	defer span.End()
+	ctx, timing := obs.WithFetchTrace(ctx, span)
 
 	ctx, pf := profile.Begin(ctx, "recordengine.fetch")
 	defer pf.End()
@@ -625,6 +626,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 
 	// The label index sorts lazily on first read after a write; do that one-time sort under the
 	// exclusive lock so concurrent fetches never race on it.
+	planStart := timing.Start()
 	e.mu.RLock()
 	for !e.head.indexSorted() {
 		e.mu.RUnlock()
@@ -645,16 +647,13 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 	// its per-prune-reason counts when available so the EXPLAIN ANALYZE / pprof-visible counters
 	// (parts_pruned_time, parts_pruned_bloom, parts_live) reflect this fetch even on the empty path.
 	var plan *fetchPlan
+	var rows int
+	defer func() { recordFetchTrace(ctx, span, timing, plan, len(ids), partsScanned, rows) }()
 
 	record := func(rows int) {
 		pf.Add("series_matched", int64(len(ids)))
 		pf.Add("parts_scanned", int64(partsScanned))
 		pf.Add("rows", int64(rows))
-		span.SetAttributes(
-			attribute.Int("storage.series_matched", len(ids)),
-			attribute.Int("storage.parts_scanned", partsScanned),
-			attribute.Int("storage.rows", rows),
-		)
 
 		if plan != nil {
 			pf.Add("parts_pruned_time", int64(plan.partsPrunedTime))
@@ -662,27 +661,17 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 			pf.Add("parts_pruned_range", int64(plan.partsPrunedRange))
 			pf.Add("parts_live", int64(len(plan.liveParts)))
 			pf.Add("parts_read_ahead", int64(plan.partsReadAhead))
+			pf.Add("parts_read_parallel", int64(plan.partsReadParallel))
+			pf.Add("read_parallel_workers", int64(plan.parallelWorkers))
+			pf.Add("read_parallel_fallbacks", int64(plan.parallelFallbacks))
 			pf.Add("parts_filtered_ranged", int64(plan.partsFilteredRanged))
 			pf.Add("ranged_filter_rows", plan.rangedFilterRows)
 			pf.Add("granule_bloom_rows_skipped", plan.granuleBloomRowsSkipped)
 			pf.Add("parts_skipped_limit", int64(plan.partsSkippedLimit))
 			pf.Add("rows_total", plan.rowsTotal)
 			pf.Add("rows_live", plan.rowsLive)
-			span.SetAttributes(
-				attribute.Int("storage.parts_pruned_time", plan.partsPrunedTime),
-				attribute.Int("storage.parts_pruned_bloom", plan.partsPrunedBloom),
-				attribute.Int("storage.parts_pruned_range", plan.partsPrunedRange),
-				attribute.Int("storage.parts_live", len(plan.liveParts)),
-				attribute.Int("storage.parts_filtered_ranged", plan.partsFilteredRanged),
-				attribute.Int64("storage.ranged_filter_rows", plan.rangedFilterRows),
-				attribute.Int64("storage.granule_bloom_rows_skipped", plan.granuleBloomRowsSkipped),
-				attribute.Int("storage.parts_skipped_limit", plan.partsSkippedLimit),
-				attribute.Int64("storage.rows_total", plan.rowsTotal),
-				attribute.Int64("storage.rows_live", plan.rowsLive),
-			)
 		}
 
-		span.SetAttributes(attribute.Int64("storage.read_budget_peak_bytes", readbudget.From(ctx).Peak()))
 		e.cfg.Obs.Fetch.Record(ctx, e.cfg.Signal, time.Since(startNs), int64(len(ids)), int64(partsScanned), int64(rows))
 		log.Debug("fetch done",
 			zap.String("signal", e.cfg.Signal), zap.String("prefix", e.cfg.Prefix),
@@ -692,6 +681,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 
 	if len(ids) == 0 {
 		e.mu.RUnlock()
+		timing.End(obs.FetchPlan, planStart)
 		record(0)
 
 		return fetch.NewSliceIterator(nil), nil
@@ -703,6 +693,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 	// we release them, so the lock-free reads never race a delete.
 	plan, planErr := e.planFetch(ctx, ids, r)
 	e.mu.RUnlock()
+	timing.End(obs.FetchPlan, planStart)
 
 	defer plan.releaseParts()
 
@@ -716,7 +707,10 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 		return nil, planErr
 	}
 
-	if err := plan.readParts(ctx); err != nil {
+	scanStart := timing.Start()
+	err := plan.readParts(ctx)
+	timing.End(obs.FetchScan, scanStart)
+	if err != nil {
 		span.RecordError(err)
 
 		return nil, err
@@ -724,6 +718,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 
 	// Pass 1: filter and ts-sort each matched stream's accumulator, collecting the non-empty
 	// survivors and the running total row count (for the limit pushdown).
+	resultsStart := timing.Start()
 	survivors := make([]matchedStream, 0, len(plan.accs))
 	total := 0
 
@@ -755,10 +750,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 	}
 
 	// Pass 2: materialize the (trimmed) survivors into batches.
-	var (
-		batches []*fetch.Batch
-		rows    int
-	)
+	var batches []*fetch.Batch
 
 	for _, sv := range survivors {
 		if sv.acc.len() == 0 {
@@ -784,6 +776,7 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 		rows += len(b.Timestamps)
 	}
 
+	timing.End(obs.FetchResults, resultsStart)
 	record(rows)
 
 	admitted = true
@@ -1191,6 +1184,7 @@ func (e *Engine) streamInRangeLookupsLocked(id signal.SeriesID, start, end int64
 // captured stream identities. Its [fetchPlan.readParts] does the backend I/O off the lock.
 type fetchPlan struct {
 	memory *fetchMemory
+	timing *obs.FetchTrace
 	// releaseBudget returns the plan's memory reservation. Always non-nil after planFetch, including
 	// on an unbudgeted read, so no caller needs a nil check on an error path.
 	releaseBudget func()
@@ -1213,6 +1207,7 @@ type fetchPlan struct {
 	// matter relative to per-part fixed costs (decompression, bloom decode, stream setup).
 	partsTotal, partsPrunedTime, partsPrunedBloom, partsPrunedRange int
 	partsReadAhead                                                  int
+	partsReadParallel, parallelWorkers, parallelFallbacks           int
 	partsFilteredRanged                                             int
 	rangedFilterRows                                                int64
 	granuleBloomRowsSkipped                                         int64
@@ -1227,9 +1222,10 @@ type fetchPlan struct {
 
 	// Filtered path (AllConditions with conditions): conds are applied during the part scan so only
 	// matching rows materialize; condSel is the columns those conditions read (see fetchlazy.go).
-	conds      []fetch.Condition
-	bloomHints []fetch.BloomHint
-	condSel    colSel
+	conds                []fetch.Condition
+	concurrentConditions bool
+	bloomHints           []fetch.BloomHint
+	condSel              colSel
 
 	// headRows is each stream's head/flushing-seeded prefix length, captured before the part scan
 	// appends to the accumulator. The post-scan filter applies the conditions to that prefix only —
@@ -1288,7 +1284,7 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		return p, err
 	}
 	*p = fetchPlan{
-		memory: memory, releaseBudget: memory.done,
+		memory: memory, releaseBudget: memory.done, timing: obs.FetchTraceFrom(ctx),
 
 		e:            e,
 		sel:          selectColumns(e.cfg.Schema, r),
@@ -1313,6 +1309,7 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		// the sets: an embedder that hands over an unsorted set then pays a sort, not wrong rows.
 		r.Conditions = fetch.NormalizeConditions(r.Conditions)
 		p.conds = r.Conditions
+		p.concurrentConditions = r.ConcurrentConditions
 		p.memoScratch = make([][]uint8, len(r.Conditions))
 	}
 
@@ -1331,7 +1328,9 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	// Sorting once lets each part's planning join establish liveness.
 	p.sortedIDs = slices.Clone(ids)
 	slices.SortFunc(p.sortedIDs, signal.SeriesID.Compare)
+	partStart := p.timing.Start()
 	partRows := p.selectParts(e.readablePartsLocked(), r)
+	p.timing.End(obs.FetchPartSelection, partStart)
 
 	if p.limit > 0 {
 		err := p.seedLimitedHead()

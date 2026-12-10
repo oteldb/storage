@@ -112,7 +112,9 @@ func (s *frameSource) fillReader(off, n int64) error {
 		s.ahead = getRangeBuffer(n, limit)
 	}
 	s.ahead = s.ahead[:int(n)]
+	started := s.timing.Start()
 	read, err := s.reader.ReadAt(s.ahead, s.base+off)
+	s.timing.FrameRead(started, read)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return errors.Wrapf(err, "read frames at [%d,+%d)", s.base+off, n)
 	}

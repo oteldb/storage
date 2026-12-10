@@ -388,6 +388,7 @@ func (r FetchRequest) Request() fetch.Request {
 			out.Conditions = append(out.Conditions, fetch.Condition{Column: c.Column, Match: match})
 		}
 		out.AllConditions = len(out.Conditions) > 0
+		out.ConcurrentConditions = out.AllConditions
 	}
 
 	return out

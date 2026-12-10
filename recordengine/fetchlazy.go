@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/oteldb/storage/encoding/chunk"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/simd"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
@@ -465,6 +466,7 @@ type hitRun struct {
 // scanMatches records the current part's matching, in-window rows from p.matched in p.hits and
 // p.hitRuns. The hit list lets phase 2 gather without re-evaluating conditions.
 func (p *fetchPlan) scanMatches(lz *lazyCols) bool {
+	started := p.timing.Start()
 	evals := p.compileConds(lz)
 	p.hits, p.hitRuns = p.hits[:0], p.hitRuns[:0]
 
@@ -484,6 +486,7 @@ func (p *fetchPlan) scanMatches(lz *lazyCols) bool {
 		}
 	}
 
+	p.timing.End(obs.FetchFilter, started)
 	return len(p.hits) > 0
 }
 

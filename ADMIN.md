@@ -409,6 +409,23 @@ Tracing emits coarse spans (`engine.flush`, `engine.merge`, `engine.fetch`, back
 RPCs) with W3C trace-context propagation across the cluster transport. Logs are context-plumbed via
 `go-faster/sdk/zctx` (trace-correlated); admission shed events log at Warn only when rejections occur.
 
+**Fetch timing.** Recording `recordengine.fetch` and `engine.fetch` spans report aggregate
+`storage.fetch.*_ns` attributes. Both include planning and active scan time. Record fetches also
+report part selection, granule Bloom pruning, predicate evaluation, ranged projection, and final
+sorting and batch construction. Raw metric fetches separate on-disk series selection, decode
+estimation and admission, prefetch, active iterator work, and sample merging. Active iterator time
+excludes time between calls to `Next`. A timed phase can report zero at the clock's resolution.
+Phases without a measurement omit their timing attribute.
+
+Column-open, whole-column read, frame-read and frame-decompression times describe work within these
+phases. Frame counts and bytes cover ranged column data, including read-ahead, and describe calls
+to the storage backend, which may serve them from cache. Timings can overlap or exceed elapsed time
+when workers run concurrently. The engines report one set of attributes per fetch.
+
+Record fetches report `storage.parts_read_parallel` for parts assembled from parallel scans,
+`storage.read_parallel_workers` for the widest group including the caller, and
+`storage.read_parallel_fallbacks` for retries after memory admission fails.
+
 **Long memory waits.** Pools are `build`, `merge` and `decode`; operations are `flush`, `merge`
 and `query`. These labels contain no tenant, series, object key or request ID. A wait older than
 one second emits `memory admission wait is slow` while still blocked. The warning includes raw

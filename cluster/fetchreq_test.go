@@ -197,6 +197,7 @@ func TestTextConditionsWire(t *testing.T) {
 	require.Equal(t, r.TextConditions, got.TextConditions)
 	req := got.Request()
 	require.True(t, req.AllConditions)
+	require.True(t, req.ConcurrentConditions)
 	require.Len(t, req.Conditions, 2)
 	assert.True(t, req.Conditions[0].Match(signal.StringValue([]byte("xneedley"))))
 	assert.False(t, req.Conditions[0].Match(signal.StringValue([]byte("else"))))

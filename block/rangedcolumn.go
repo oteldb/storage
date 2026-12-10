@@ -8,6 +8,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/internal/obs"
 )
 
 // A block-framed column is read one compression frame at a time rather than whole: the directory
@@ -81,10 +82,14 @@ func (r *PartReader) loadDecoder(ctx context.Context, name string, i int, window
 
 	cr := r.columnReader(desc, nil, r.compressorFor(desc.Compress))
 
+	timing := obs.FetchTraceFrom(ctx)
+	started := timing.Start()
 	dir, sd, err := readBlockDir(ctx, r.b, key, desc, cr.comp, size, window, cr.limits)
+	timing.End(obs.FetchColumnOpen, started)
 	if err != nil {
 		return nil, errors.Wrapf(err, "column %q", name)
 	}
+	dir.src.timing = timing
 
 	return &Decoder{
 		rows:     r.manifest.RowCount,
@@ -453,6 +458,7 @@ type frameSource struct {
 	base     int64 // absolute offset of the frame data region within the object
 	cache    *ScanCache
 	cacheKey scanCacheKey
+	timing   *obs.FetchTrace
 
 	// Read-ahead, off when window is 0. frameOff is the directory's frame table, so a window is
 	// snapped to a frame boundary and a frame is never held in halves.
@@ -485,11 +491,13 @@ func (s *frameSource) frame(f int, off, n int64) ([]byte, error) {
 func (s *frameSource) read(off, n int64) ([]byte, error) {
 	var buf []byte
 	var err error
+	started := s.timing.Start()
 	if s.window == 0 {
 		buf, err = backend.ReadPageView(s.ctx, s.b, s.key, s.base+off, n)
 	} else {
 		buf, err = backend.ReadViewAt(s.ctx, s.b, s.key, s.base+off, n)
 	}
+	s.timing.FrameRead(started, len(buf))
 	if err != nil {
 		return nil, errors.Wrapf(err, "read frames at [%d,+%d)", s.base+off, n)
 	}
