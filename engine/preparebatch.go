@@ -182,7 +182,9 @@ func (e *Engine) appendPrepared(
 			return res, err
 		}
 		reason = why
-		materialize = p.reuseMaterialization(ids, materialize)
+		if outcome == preparedWorkLimit {
+			materialize = p.reuseMaterialization(ids, materialize)
+		}
 		p.resetPrepared(ids)
 	}
 	if e.parallel != nil && e.parallel.hooks != nil && e.parallel.hooks.ordered != nil {
@@ -260,6 +262,15 @@ func (e *Engine) stagePreparedRows(
 	limits AppendLimits, p *preparedBatch,
 ) AppendResult {
 	p.descriptorLineage = e.seriesTable.membershipLineage()
+	return p.stageRows(e.head, ids, ts, values, sf, e.cfg.OOOWindow, limits, materialize)
+}
+
+// stageRows reads warm series snapshots instead of the head. It needs a head for shared admission
+// totals only when a capacity limit is active.
+func (p *preparedBatch) stageRows(
+	h *head, ids []signal.SeriesID, ts []int64, values, sf []float64, oooWindow int64,
+	limits AppendLimits, materialize func(int) signal.Series,
+) AppendResult {
 	var bi int
 	mat := func() signal.Series { return materialize(bi) }
 	var res AppendResult
@@ -270,7 +281,7 @@ func (e *Engine) stagePreparedRows(
 			w = sf[i]
 		}
 		p.current = p.positions[i]
-		res = res.with(p.admit(e.head, id, ts[i], values[i], w, e.cfg.OOOWindow, limits, mat))
+		res = res.with(p.admit(h, id, ts[i], values[i], w, oooWindow, limits, mat))
 	}
 	return res
 }
