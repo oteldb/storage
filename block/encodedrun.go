@@ -29,7 +29,7 @@ func (w *StreamWriter) AppendEncodedRun(tsCol, valueCol int, ts, value EncodedGr
 	if err := w.checkEncodedGranule(valueCol, value); err != nil {
 		return err
 	}
-	if math.IsNaN(stats.MinFloat64) != math.IsNaN(stats.MaxFloat64) || stats.MinFloat64 > stats.MaxFloat64 {
+	if !validGranuleStats(stats) {
 		return errors.New("block: invalid encoded float bounds")
 	}
 	p := &w.encodedRun
@@ -38,10 +38,10 @@ func (w *StreamWriter) AppendEncodedRun(tsCol, valueCol int, ts, value EncodedGr
 		if err := w.flushEncodedRun(); err != nil {
 			return err
 		}
-		if err := w.appendEncodedGranule(tsCol, ts, GranuleStats{}, true); err != nil {
+		if err := w.appendCheckedGranule(tsCol, ts, GranuleStats{}, true); err != nil {
 			return err
 		}
-		return w.appendEncodedGranule(valueCol, value, stats, true)
+		return w.appendCheckedGranule(valueCol, value, stats, true)
 	}
 	joinStep, join := p.canJoin(tsCol, valueCol, ts, first, step, w.cols[tsCol].granuleSize)
 	if p.rows != 0 && !join {
@@ -127,13 +127,10 @@ func (w *StreamWriter) flushEncodedRun() error {
 	ts, value := p.ts, p.value
 	ts.Data, ts.Rows, ts.MinTime, ts.MaxTime = p.timestamps, p.rows, p.first, p.last
 	value.Data, value.Rows = p.payload, p.rows
-	value.floatStats, value.haveFloatStats = p.stats, true
-	ts.fingerprint, value.fingerprint = ts.checksum(), value.checksum()
-	ts.verified, value.verified = ts.shape(), value.shape()
-	if err := w.appendEncodedGranule(p.tsCol, ts, GranuleStats{}, false); err != nil {
+	if err := w.appendCheckedGranule(p.tsCol, ts, GranuleStats{}, false); err != nil {
 		return err
 	}
-	if err := w.appendEncodedGranule(p.valueCol, value, p.stats, false); err != nil {
+	if err := w.appendCheckedGranule(p.valueCol, value, p.stats, false); err != nil {
 		return err
 	}
 	p.rows, p.groups = 0, 0

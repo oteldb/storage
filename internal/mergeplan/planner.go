@@ -1,4 +1,4 @@
-// Package mergeplan orders compaction tiers without owning workers or resources.
+// Package mergeplan coordinates bounded searches and batches of immutable-part compactions.
 package mergeplan
 
 import "iter"

@@ -27,6 +27,7 @@ func TestEncodedMergeConcatenatesOrderedRuns(t *testing.T) {
 		{name: "hourly", timestamps: [][]int64{{1, 2, 3, 4}, {5, 6, 7, 8}}, copyable: true},
 		{name: "interleaved blocks", timestamps: [][]int64{{1, 2, 7, 8}, {3, 4, 5, 6}}, copyable: true},
 		{name: "strictly adjacent", timestamps: [][]int64{{1, 2}, {3, 4}}, copyable: true},
+		{name: "single and multiple granules", timestamps: [][]int64{{3, 4}, {1, 2, 5, 6}, {7, 8}}, copyable: true},
 		{name: "overlapping boundary", timestamps: [][]int64{{1, 2, 3, 4}, {4, 5, 6, 7}}},
 		{name: "duplicate within granule", timestamps: [][]int64{{1, 1, 3, 4}, {5, 6, 7, 8}}},
 		{name: "retention between blocks", timestamps: [][]int64{{1, 2, 3, 4}, {5, 6, 7, 8}}, retain: 3, copyable: true},

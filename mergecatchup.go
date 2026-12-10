@@ -67,7 +67,7 @@ type mergeTaskKey struct {
 }
 
 type mergeTurn struct {
-	more, deferred, progress bool
+	more, deferred, progress, retry bool
 }
 
 func refreshMergeTasks(pending, fresh []mergeTask) []mergeTask {
@@ -127,7 +127,7 @@ func runMergeTasks(tasks []mergeTask, limit int) []mergeTask {
 	}
 	remaining := tasks[n:]
 	for i, r := range results {
-		if r.more && (r.progress || (r.deferred && progress)) {
+		if r.more && (r.progress || r.retry || (r.deferred && progress)) {
 			task := tasks[i]
 			task.deferred = r.deferred
 			remaining = append(remaining, task)
@@ -146,9 +146,10 @@ func (s *Storage) mergeCatchupTasks(ctx context.Context) []mergeTask {
 			continue
 		}
 		tasks = append(tasks, mergeTask{
-			key:      mergeTaskKey{tenant: tid, signal: signal.Metric},
-			deferred: eng.MergeDeferred(),
-			run:      func() mergeTurn { return s.catchupMetrics(ctx, tid, eng) },
+			key:         mergeTaskKey{tenant: tid, signal: signal.Metric},
+			deferred:    eng.MergeDeferred(),
+			run:         func() mergeTurn { return s.catchupMetrics(ctx, tid, eng, 1) },
+			runParallel: func(limit int) mergeTurn { return s.catchupMetrics(ctx, tid, eng, limit) },
 		})
 	}
 	add := func(engines map[signal.TenantID]*recordengine.Engine, sig signal.Signal, prefix string) {
@@ -196,21 +197,19 @@ func (s *Storage) descriptorMergeTasks(ctx context.Context) []mergeTask {
 	return tasks
 }
 
-func (s *Storage) catchupMetrics(ctx context.Context, tid signal.TenantID, eng *engine.Engine) mergeTurn {
+func (s *Storage) catchupMetrics(ctx context.Context, tid signal.TenantID, eng *engine.Engine, limit int) mergeTurn {
 	if !s.claimsShard(tid) {
 		return mergeTurn{}
 	}
 	opts := s.metricMergeOptions(tid, s.sizeCutoffFor(ctx, tenantOfShard(tid)).at(signal.Metric))
 	opts.Background = true
-	if eng.MergeShapeWith(opts).Candidates == 0 {
-		return mergeTurn{}
-	}
-	changed, err := eng.MergeSamplesStep(ctx, opts)
+	opts.Parallelism = limit
+	changed, retry, err := eng.MergeSampleBatch(ctx, opts)
 	if err != nil {
 		return mergeTurn{}
 	}
-	if eng.MergeDeferred() {
-		return mergeTurn{more: true, deferred: true, progress: changed}
+	if retry || eng.MergeDeferred() {
+		return mergeTurn{more: true, deferred: eng.MergeDeferred(), progress: changed, retry: retry}
 	}
 	if !changed {
 		return mergeTurn{}

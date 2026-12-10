@@ -2397,3 +2397,20 @@ postings. When a cheap bound cannot prove net root reduction, an ID-only pass
 checks the same split points used by the writer. Failed probes leave the catalog
 unchanged and park speculative groups until enough new descriptors arrive or the
 merge grant grows. Candidates whose output bound proves a reduction remain eligible.
+
+Under two-generation pressure, the raw background planner can regroup inputs within the
+existing time bucket by disjoint time or series-ID ranges. It compares eligible runs by
+input bytes per retired part and checks precedence against the complete readable catalog.
+The number of region probes is bounded. An order veto counts toward the size-tier idle waiver only when pricing
+and checking a relaxed plan proves that size preference is its remaining obstacle.
+
+Bounded background searches keep a cursor for each candidate group in a top-level time
+bucket. Changes to overlapping sources or frozen heads invalidate the affected bucket.
+A paused search or a newly earned size-waiver round keeps catch-up runnable. When the
+scan ends, catch-up waits for a new wakeup.
+
+Ordinary numeric compaction can build multiple disjoint groups from one pinned snapshot
+under the merge coordinator. Each job has its own memory grant. The common batch runner
+publishes in plan order, and the engine revalidates liveness, precedence and tenure at
+publication. Disjoint output time or series ranges make concurrently minted output
+names independent of worker completion order.

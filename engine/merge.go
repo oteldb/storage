@@ -52,9 +52,15 @@ func (e *Engine) MergeStep(ctx context.Context, opts MergeOptions) (bool, error)
 }
 
 // MergeSamplesStep compacts numeric parts without scheduling descriptor compaction.
-func (e *Engine) MergeSamplesStep(ctx context.Context, opts MergeOptions) (changed bool, err error) {
+func (e *Engine) MergeSamplesStep(ctx context.Context, opts MergeOptions) (bool, error) {
+	changed, _, err := e.MergeSampleBatch(ctx, opts)
+	return changed, err
+}
+
+// MergeSampleBatch compacts numeric parts and reports when bounded planning can resume immediately.
+func (e *Engine) MergeSampleBatch(ctx context.Context, opts MergeOptions) (changed, retry bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	ctx = obs.WithWritePhase(e.cfg.Obs.Base(obs.WithTenant(ctx, e.cfg.Tenant)), "sample_merge")
 	e.recordRetentionRequest(opts.RetainFrom, opts.RetentionBoundBy)
@@ -79,14 +85,14 @@ func (e *Engine) MergeSamplesStep(ctx context.Context, opts MergeOptions) (chang
 	// A fenced engine would do the whole merge, and repair's peer fetches, only for the commit to
 	// refuse them.
 	if err := e.fence(); err != nil {
-		return false, err
+		return false, false, err
 	}
 
 	// Repair first: a part pulled back from a peer joins this cycle's compaction, and a merge that
 	// cannot repair still compacts.
 	// Repair commits under the tenure too, so it has to be established before repair runs.
 	if err := e.establishTenure(ctx); err != nil {
-		return false, err
+		return false, false, err
 	}
 
 	e.repairWants(ctx)
@@ -96,13 +102,15 @@ func (e *Engine) MergeSamplesStep(ctx context.Context, opts MergeOptions) (chang
 		span.RecordError(err)
 		log.Error("merge failed", zap.String("prefix", e.cfg.Prefix), zap.Error(err), zap.Duration("elapsed", time.Since(startNs)))
 
-		return false, err
+		return false, false, err
 	}
 
 	if res.parts > 0 {
 		span.SetAttributes(attribute.Int("storage.merge.parts_in", res.parts),
 			attribute.Int64("storage.merge.bytes_out", res.bytesOut))
-		e.cfg.Obs.Merge.Record(ctx, metricSignal, time.Since(startNs), int64(res.parts), res.bytesIn, res.bytesOut)
+		if !res.recorded {
+			e.cfg.Obs.Merge.Record(ctx, metricSignal, time.Since(startNs), int64(res.parts), res.bytesIn, res.bytesOut)
+		}
 		// deferred says those parts were dropped by retention, not compacted: the merge that was
 		// going to compact the rest could not claim the budget. Without it a retention-only cycle
 		// reads as a completed merge with bytes_out=0.
@@ -113,11 +121,11 @@ func (e *Engine) MergeSamplesStep(ctx context.Context, opts MergeOptions) (chang
 			zap.Bool("downsample", len(opts.Downsample) > 0),
 			zap.Bool("recompress", opts.Recompress != nil),
 			zap.Duration("took", time.Since(startNs)))
-	} else if !res.deferred {
+	} else if !res.deferred && !res.retry {
 		log.Debug("merge no-op (nothing to compact)", zap.String("prefix", e.cfg.Prefix))
 	}
 
-	return res.parts > 0, nil
+	return res.parts > 0, res.retry, nil
 }
 
 // merge compacts a bounded, size-tiered group of the engine's parts per opts and returns the number
@@ -169,40 +177,36 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 
 	allowance := e.mergeMemoryBudgetBytes()
 	turn := e.cohortTurn.Add(1) - 1
-	selection, err := e.selectBoundedMergeWithAllowance(ctx, cohorts, readable, opts, capBytes, e.mergeIdle(opts), turn, allowance)
+	idle := e.mergeIdle(opts)
+	pass := e.pressureSearchPass(&e.pressureSearch, src, readable, opts, capBytes, stamp, idle >= mergeIdleRounds)
+	selection, err := e.selectMergeInputs(ctx, cohorts, readable, opts, capBytes, idle, turn, allowance, nil, nil, pass)
 	if err != nil {
 		e.mergeDeferred.Store(false)
 		return mergeResult{parts: dropped}, err
+	}
+	if selection.retrySearch {
+		e.recordMergePlan(ctx, selection.plan, "search_paused")
+		e.mergeDeferred.Store(false)
+		return mergeResult{parts: dropped, retry: true}, nil
 	}
 	selected := selection.parts
 	e.recordMergePlan(ctx, selection.plan, "selected")
 
 	if len(selected) == 0 {
-		if dropped == 0 {
-			idle := int(e.idleMerges.Add(1))
-
-			// A no-op is indistinguishable from a healthy engine without the shape of what it looked
-			// at: 59 parts sat uncompacted for hours logging only "nothing to compact". These are the
-			// exact inputs to that decision.
-			sealedN, eligible, bestM := mergeShape(src, capBytes)
-			zctx.From(ctx).Debug("merge selected nothing",
-				zap.String("prefix", e.cfg.Prefix), zap.Int("parts", len(src)),
-				zap.Int("sealed", sealedN), zap.Int64("cap_bytes", capBytes),
-				zap.Int("eligible", eligible), zap.Float64("best_multiplier", bestM),
-				zap.Float64("min_multiplier", minMergeMultiplier),
-				zap.Int("idle_rounds", idle), zap.Int("waive_after", mergeIdleRounds))
-		}
-
-		e.mergeDeferred.Store(false)
-		e.reclaimRetired(ctx)
-
+		e.recordEmptyMerge(ctx, src, capBytes, dropped)
 		return mergeResult{parts: dropped}, nil
 	}
 
 	if deferred, err := e.admitPressureMerge(ctx, selected, opts.Background); deferred {
-		return mergeResult{deferred: true, parts: dropped}, err
+		retry := e.noteSizeLimitedPressureMerge(ctx, cohorts, src, readable, opts, capBytes, turn, allowance, stamp)
+		if retry {
+			e.recordMergePlan(ctx, selection.plan, "waiver_retry")
+		}
+		return mergeResult{deferred: true, parts: dropped, retry: retry}, err
 	}
 
+	limit, allowance := e.mergeParallelShare(ctx, opts, selection, allowance)
+	selection.allowance, selection.plan.AllowanceBytes = allowance, allowance
 	// Past here the merge decodes and buffers, so this is where its memory allowance must be one it
 	// actually holds rather than one it assumed.
 	release, admitted, err := e.admitMergeBytes(ctx, opts.Background, allowance)
@@ -222,7 +226,8 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 			return mergeResult{deferred: deferred, parts: dropped}, err
 		}
 		if release != nil {
-			selection, allowance, admitted = smaller, smaller.allowance, true
+			selection, admitted = smaller, true
+			limit = 1
 		}
 	}
 	if !admitted {
@@ -242,7 +247,11 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 
 	e.mergeDeferred.Store(false)
 
-	defer release()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 
 	selection, err = e.prepareMergeWatermarks(ctx, cohorts, readable, opts, capBytes, e.mergeIdle(opts), turn, selection)
 	if err != nil {
@@ -268,49 +277,34 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 	// every cycle — the engine could never escape.
 	e.idleMerges.Store(0)
 
-	bytesIn := partsBytes(selected)
-
 	start := minInt64
 	if opts.RetainFrom > 0 {
 		start = opts.RetainFrom
 	}
+	first := numericMergeJob{selection: selection, release: release, opts: opts}
+	jobs := e.numericMergeJobs(ctx, first, src, readable, capBytes, turn, limit)
+	release = nil // The coordinator owns all grants once the batch is planned.
+	return e.runNumericMergeJobs(ctx, jobs, readable, stamp, start, dropped)
+}
 
-	// Build (lock-free): compact the selected parts into new output part(s), reading them back. The
-	// source parts stay live (not retired) until publish, so they can't be reclaimed here.
-	var newParts []*part
-	published := false
-	defer func() {
-		if !published {
-			closePartReaders(newParts)
-		}
-	}()
+func (e *Engine) recordEmptyMerge(ctx context.Context, src []*part, capBytes int64, dropped int) {
+	if dropped == 0 {
+		idle := int(e.idleMerges.Add(1))
 
-	plan, err := e.planRollup(ctx, selected, start, opts.Downsample)
-	if err != nil {
-		return mergeResult{parts: dropped}, err
+		// A no-op is indistinguishable from a healthy engine without the shape of what it looked
+		// at: 59 parts sat uncompacted for hours logging only "nothing to compact". These are the
+		// exact inputs to that decision.
+		sealedN, eligible, bestM := mergeShape(src, capBytes)
+		zctx.From(ctx).Debug("merge selected nothing",
+			zap.String("prefix", e.cfg.Prefix), zap.Int("parts", len(src)),
+			zap.Int("sealed", sealedN), zap.Int64("cap_bytes", capBytes),
+			zap.Int("eligible", eligible), zap.Float64("best_multiplier", bestM),
+			zap.Float64("min_multiplier", minMergeMultiplier),
+			zap.Int("idle_rounds", idle), zap.Int("waive_after", mergeIdleRounds))
 	}
 
-	newParts, err = e.buildMergeOutputs(ctx, selected, start, capBytes, plan, opts, selection.inputBytes, allowance)
-	if err != nil {
-		return mergeResult{parts: dropped}, err
-	}
-
-	e.stampRetention(selected, newParts, opts.RetainFrom)
-	planMergeBlocks(selected, newParts)
-
-	committed, err := e.publishMerge(ctx, selected, newParts, readable, stamp, plan, opts.RetainFrom)
-	if err != nil {
-		return e.pressureMergeFailure(ctx, err, opts.Background, dropped, len(selected), bytesIn, partsBytes(newParts))
-	}
-	if !committed {
-		return mergeResult{parts: dropped}, nil
-	}
-	published = true
-	e.smallMergeTiming = smallMergeTiming{}
-	selection.plan.OutputParts = len(newParts)
-	e.recordMergePlan(ctx, selection.plan, "completed")
-	e.cfg.Obs.Merge.Outputs(ctx, metricSignal, int64(len(newParts)))
-	return mergeResult{parts: dropped + len(selected), bytesIn: bytesIn, bytesOut: partsBytes(newParts)}, nil
+	e.mergeDeferred.Store(false)
+	e.reclaimRetired(ctx)
 }
 
 func (e *Engine) buildMergeOutputs(
@@ -409,6 +403,8 @@ type mergeResult struct {
 	// deferred reports that a run was selected but the process merge budget had nothing to give it,
 	// so nothing was compacted. It is not an error: the next cycle retries.
 	deferred bool
+	recorded bool
+	retry    bool
 }
 
 // partsBytes sums the on-disk (encoded) size of ps. The record engine's namesake sums decoded bytes.

@@ -2,7 +2,6 @@ package recordengine
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -11,6 +10,7 @@ import (
 	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/diskguard"
 	"github.com/oteldb/storage/internal/memlimit"
+	"github.com/oteldb/storage/internal/mergeplan"
 	"github.com/oteldb/storage/internal/timebucket"
 )
 
@@ -106,21 +106,19 @@ func (e *Engine) mergeJobs(
 		return jobs
 	}
 
-	remaining := slices.Clone(src)
-	remove := func(group []*part) {
-		remaining = slices.DeleteFunc(remaining, func(p *part) bool { return slices.Contains(group, p) })
-	}
-	remove(first.parts)
-
 	space := diskguard.New(diskguard.Reserve{Bytes: e.cfg.MinFreeBytes, Inodes: e.cfg.MinFreeInodes})
 	const tapeObjects = 1
 	objects := e.flushObjectsPerPart() + tapeObjects
 	if e.cfg.LogMerge.Small.BodyBloom == BodyBloomPaged || e.cfg.LogMerge.Large.BodyBloom == BodyBloomPaged {
 		objects += 2 // the body Bloom pages and their directory.
 	}
-	bytes, inodes := parallelMergeDiskBytes(first.parts), int64(len(first.parts))*objects
+	reserve := func(parts []*part) diskguard.Reserve {
+		return diskguard.Reserve{Bytes: parallelMergeDiskBytes(parts), Inodes: int64(len(parts)) * objects}
+	}
+	batch := mergeplan.NewBatch(src, first.parts, reserve(first.parts))
 	tryPromotion := mergeTier(first.parts) == 0
 	for range limit - 1 {
+		remaining := batch.Remaining()
 		selectRun := func(width int) []*part {
 			return e.selectMergePartsProfile(remaining, opts, capBytes, profile, width)
 		}
@@ -140,16 +138,12 @@ func (e *Engine) mergeJobs(
 		if err != nil || job.grant == nil {
 			break
 		}
-		nextBytes, nextInodes := parallelMergeDiskBytes(job.parts), int64(len(job.parts))*objects
-		if err := space.Admit(ctx, e.cfg.Backend, buildbudget.Add(bytes, nextBytes), inodes+nextInodes); err != nil {
+		if err := batch.Claim(ctx, e.cfg.Backend, space, job.parts, reserve(job.parts)); err != nil {
 			e.cfg.Obs.Merge.RecordDecision(ctx, e.cfg.Signal, job.grant.mode(), "parallel_disk_refused")
 			job.schedule.observe(ctx, e, "disk_refused")
 			job.grant.done()
 			break
 		}
-		remove(job.parts)
-		bytes += nextBytes
-		inodes += nextInodes
 		jobs = append(jobs, job)
 		tryPromotion = tryPromotion && mergeTier(job.parts) == 0
 	}
@@ -188,35 +182,19 @@ func (e *Engine) runMergeJobs(
 	for i := range jobs {
 		e.recordPromotionStart(ctx, jobs[i].schedule)
 	}
-	var done []chan struct{}
-	if len(jobs) == 1 {
-		e.buildMergeJob(ctx, &jobs[0], start, capBytes, false)
-	} else {
-		done = make([]chan struct{}, len(jobs))
-		for i := range jobs {
-			done[i] = make(chan struct{})
-			go func() {
-				defer close(done[i])
-				e.buildMergeJob(ctx, &jobs[i], start, capBytes, true)
-			}()
-		}
-	}
-
 	// Publish in plan order, so workers finishing in a different order cannot
 	// change the order of equal-timestamp records in future reads and merges.
 	var err error
 	res := mergeResult{parts: dropped}
 	retired := dropped
-	for i := range jobs {
-		if done != nil {
-			<-done[i]
-		}
-		job := &jobs[i]
+	mergeplan.Run(jobs, func(job *recordMergeJob) {
+		e.buildMergeJob(ctx, job, start, capBytes, len(jobs) > 1)
+	}, func(job *recordMergeJob) {
 		*abandoned = append(*abandoned, job.discard...)
 		if err != nil {
 			*abandoned = append(*abandoned, job.out...)
 			job.grant.done()
-			continue
+			return
 		}
 		var result mergeResult
 		result, err = e.publishMergeJob(ctx, src, job, profile, stamp, capBytes, opts.RetainFrom, abandoned)
@@ -238,7 +216,7 @@ func (e *Engine) runMergeJobs(
 			}
 		}
 		job.grant.done()
-	}
+	})
 	if err == nil && retired > 0 {
 		e.cfg.Obs.Merge.Record(ctx, e.cfg.Signal, time.Since(started), int64(retired), 0, 0)
 	}
