@@ -30,7 +30,10 @@ func peerOptionsStore(tb testing.TB, rows int) (*Storage, *cluster.RemoteFetcher
 			r := sl.AddRecord()
 			r.Timestamp, r.SeverityNumber = int64(i+1), 9
 			r.Body = []byte("message")
-			r.Attributes = signal.NewAttributes(signal.KeyValue{Key: []byte("extra"), Value: signal.StringValue([]byte(strings.Repeat("x", 1024)))})
+			r.Attributes = signal.NewAttributes(
+				signal.KeyValue{Key: []byte("extra"), Value: signal.StringValue([]byte(strings.Repeat("x", 1024)))},
+				signal.KeyValue{Key: []byte("repo.name"), Value: signal.StringValue([]byte("owner/stored"))},
+			)
 		}
 	}
 	_, err = s.WriteLogs(context.Background(), ld)
@@ -41,6 +44,43 @@ func peerOptionsStore(tb testing.TB, rows int) (*Storage, *cluster.RemoteFetcher
 	srv := httptest.NewServer(cluster.NewIteratorReadHandler(s.serveFetchIterator))
 	tb.Cleanup(srv.Close)
 	return s, cluster.NewRemoteFetcher(signal.Log, strings.TrimPrefix(srv.URL, "http://"), srv.Client())
+}
+
+func TestPeerGuardedLogBodyProjection(t *testing.T) {
+	t.Parallel()
+
+	store, remote := peerOptionsStore(t, 12)
+	check := func(label string, wantAttrs bool) {
+		t.Helper()
+		it, err := remote.FetchStream(t.Context(), fetch.Request{
+			Tenant: "default", Start: 1, End: 12, LogBodyProjectionLabels: []string{label},
+		})
+		require.NoError(t, err)
+		got, err := fetch.Drain(t.Context(), it)
+		require.NoError(t, err)
+		require.NotEmpty(t, got)
+		for _, batch := range got {
+			_, ok := batch.Column(log.ColAttrs)
+			require.Equal(t, wantAttrs, ok)
+			if !wantAttrs {
+				require.Len(t, batch.Columns, 1)
+				require.Equal(t, log.ColBody, batch.Columns[0].Name)
+			}
+		}
+	}
+
+	check("absent", false)
+	check("repo_name", true)
+	check("trace_id", true)
+
+	var data log.Logs
+	record := data.AddResource().AddScope().AddRecord()
+	record.Timestamp = 12
+	record.Body = []byte("late record")
+	record.Attributes = signal.NewAttributes(signal.KeyValue{Key: []byte("absent"), Value: signal.StringValue([]byte("late"))})
+	_, err := store.WriteLogs(t.Context(), data)
+	require.NoError(t, err)
+	check("absent", true)
 }
 
 func TestPeerFetchStreamsFlushedLogs(t *testing.T) {

@@ -404,6 +404,13 @@ are fuzzed against it.
 
 ### Response compression
 
+Logs can carry a conditional body projection in the `X-Oteldb-Log-Body-Projection` HTTP headers,
+using one path-escaped label per header value.
+The owner checks its acquired parts for the listed normalized record labels and uses the full
+columns if a label may be needed or a matching head is in range. This check belongs to fetch
+planning so a concurrent write cannot stale a separate label-directory lookup. Older owners
+ignore the header and return full records.
+
 Router reads can offer `X-Oteldb-Fetch-Stream: 1` for raw metrics and unlimited logs.
 An owner echoes the header only for a framed response. Old peers, small reads, ordered log limits,
 and EXPLAIN ANALYZE keep the ordinary response. The replica hedge opens through the first batch,

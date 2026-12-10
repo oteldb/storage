@@ -44,6 +44,9 @@ type FetchRequest struct {
 	Projection []string
 	Limit      int
 	Reverse    bool
+
+	// logBodyProjectionLabels travels in the HTTP request header so older owners return full records.
+	logBodyProjectionLabels []string
 }
 
 // ConditionHint is the serializable part of a [fetch.Condition]: the column (or record-attribute

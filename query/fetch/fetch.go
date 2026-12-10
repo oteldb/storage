@@ -94,6 +94,10 @@ type Request struct {
 	// Projection names the columns to materialize for surviving rows (the second pass). Empty ⇒
 	// the fetcher's default column set. Filter columns are decoded regardless of Projection.
 	Projection []string
+	// LogBodyProjectionLabels allows storage to return timestamps, stream identity and body
+	// when the selected log records have none of these normalized record-attribute keys.
+	// Leave Projection empty and include every label that needs its original record value.
+	LogBodyProjectionLabels []string
 	// SecondPass, when set, is an engine-side row filter applied after the column Conditions —
 	// for predicates not expressible as a single-column Match (e.g. a per-record attribute
 	// decoded from the serialized attrs column). It sees the candidate row's materialized Batch.

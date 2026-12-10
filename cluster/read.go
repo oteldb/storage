@@ -23,6 +23,8 @@ import (
 const (
 	ReadPath   = "/internal/fetch"
 	httpScheme = "http"
+
+	logBodyProjectionHeader = "X-Oteldb-Log-Body-Projection"
 )
 
 // The cluster read RPC carries a tenant, a time window, and the serializable *hints* of the
@@ -436,6 +438,9 @@ func newReadHandler(fetchFn RequestFetchFunc, open IteratorFetchFunc, opts ...Op
 
 		sig := decoded.Signal
 		fetchReq := decoded.Request()
+		if sig == signal.Log {
+			fetchReq.LogBodyProjectionLabels = logBodyProjectionLabels(req.Header)
+		}
 
 		encode := func(dst []byte, b []*fetch.Batch) ([]byte, error) { return appendMetricBatches(dst, b), nil }
 		if sig != signal.Metric { // log, trace and profile share the column codec
@@ -599,6 +604,9 @@ func (f *RemoteFetcher) openResponse(ctx context.Context, wire FetchRequest, str
 
 	obs.InjectHTTP(ctx, req.Header) // carry the trace into the read fan-out
 	sendBudget(ctx, req.Header)     // and what the caller still has room to accept
+	for _, label := range wire.logBodyProjectionLabels {
+		req.Header.Add(logBodyProjectionHeader, url.PathEscape(label))
+	}
 	// Setting this also suppresses the transport's own transparent gzip, which would otherwise
 	// inflate the body before readBudgetedBody could charge it.
 	req.Header.Set(acceptEncodingHeader, encodingZSTD)
