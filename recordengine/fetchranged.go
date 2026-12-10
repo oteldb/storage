@@ -101,13 +101,21 @@ func (p *fetchPlan) walkRangedWindows(
 }
 
 func (s *rangedPartScan) timestamps(ctx context.Context, lo, hi int) ([]int64, error) {
-	if !s.tsOpened {
-		if err := s.cursors.ts.open(ctx, s.part.reader, colTs, 0); err != nil {
-			return nil, err
-		}
-		s.tsOpened = true
+	if err := s.openTimestamps(ctx); err != nil {
+		return nil, err
 	}
 	return s.cursors.ts.from(lo, hi)
+}
+
+func (s *rangedPartScan) openTimestamps(ctx context.Context) error {
+	if s.tsOpened {
+		return nil
+	}
+	if err := s.cursors.ts.open(ctx, s.part.reader, colTs, 0); err != nil {
+		return err
+	}
+	s.tsOpened = true
+	return nil
 }
 
 func (p *fetchPlan) rangedAccumulator(
