@@ -118,6 +118,7 @@ type rangedFilterScan struct {
 	rejects        []rowRange
 	lazyTimestamps bool
 	projected      time.Duration
+	projectionRan  bool
 }
 
 func (s *rangedFilterScan) clipRejects(lo, end int) (int, bool) {
@@ -155,6 +156,7 @@ func (p *fetchPlan) readRangedFilteredStream(
 	var acc *recordCols
 	emit := func(lo, hi int) error {
 		if started := p.timing.Start(); !started.IsZero() {
+			scan.projectionRan = true
 			defer func() { scan.projected += time.Since(started) }()
 		}
 		if acc == nil {
@@ -232,11 +234,14 @@ func (p *fetchPlan) matchRangedSpan(
 		}
 		p.rangedFilterRows += int64(hi - lo)
 		started, prev := p.timing.Start(), scan.projected
+		scan.projectionRan = false
 		err = walkRangedMatches(scan.conds, lo, hi, emit)
 		if !started.IsZero() {
 			projection := scan.projected - prev
 			p.timing.Add(obs.FetchFilter, time.Since(started)-projection)
-			p.timing.Add(obs.FetchProjection, projection)
+			if scan.projectionRan {
+				p.timing.Add(obs.FetchProjection, projection)
+			}
 		}
 		if err != nil {
 			return err

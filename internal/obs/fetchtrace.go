@@ -53,6 +53,7 @@ var fetchPhaseKeys = [fetchPhaseCount]attribute.Key{
 // FetchTrace accumulates timings across one fetch, including its prefetch workers.
 type FetchTrace struct {
 	durations  [fetchPhaseCount]atomic.Int64
+	zeroPhases atomic.Uint32
 	frameReads atomic.Int64
 	frameBytes atomic.Int64
 	frames     atomic.Int64
@@ -86,15 +87,20 @@ func (t *FetchTrace) Start() time.Time {
 // End adds the elapsed time since Start.
 func (t *FetchTrace) End(phase FetchPhase, started time.Time) {
 	if !started.IsZero() {
-		t.durations[phase].Add(int64(time.Since(started)))
+		t.Add(phase, time.Since(started))
 	}
 }
 
-// Add adds a duration calculated by the caller.
+// Add records a duration calculated by the caller, including zero.
 func (t *FetchTrace) Add(phase FetchPhase, d time.Duration) {
-	if t != nil && d > 0 {
-		t.durations[phase].Add(int64(d))
+	if t == nil || d < 0 {
+		return
 	}
+	if d == 0 {
+		t.zeroPhases.Or(1 << phase)
+		return
+	}
+	t.durations[phase].Add(int64(d))
 }
 
 // FrameRead records a backend call for a frame or a read-ahead window.
@@ -121,8 +127,9 @@ func (t *FetchTrace) SetAttributes(span trace.Span) {
 	}
 	var buf [fetchPhaseCount + 3]attribute.KeyValue
 	attrs := buf[:0]
+	zeroPhases := t.zeroPhases.Load()
 	for phase, key := range fetchPhaseKeys {
-		if ns := t.durations[phase].Load(); ns > 0 {
+		if ns := t.durations[phase].Load(); ns > 0 || zeroPhases&(1<<phase) != 0 {
 			attrs = append(attrs, key.Int64(ns))
 		}
 	}

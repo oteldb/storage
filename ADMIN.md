@@ -414,7 +414,8 @@ RPCs) with W3C trace-context propagation across the cluster transport. Logs are 
 report part selection, granule Bloom pruning, predicate evaluation, ranged projection, and final
 sorting and batch construction. Raw metric fetches separate on-disk series selection, decode
 estimation and admission, prefetch, active iterator work, and sample merging. Active iterator time
-excludes time between calls to `Next`.
+excludes time between calls to `Next`. A timed phase can report zero at the clock's resolution.
+Phases without a measurement omit their timing attribute.
 
 Column-open, whole-column read, frame-read and frame-decompression times describe work within these
 phases. Frame counts and bytes cover ranged column data, including read-ahead, and describe calls
