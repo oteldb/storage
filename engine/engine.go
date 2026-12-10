@@ -839,9 +839,20 @@ func (p *enginePlan) matchingRanges(ctx context.Context, part *part, positions b
 		// Only memoized sparse plans use fine pages; collection reuses positive and negative results.
 		pageEntries = sparseIndexPageEntries
 	}
+	var cursor sidxPositionCursor
 	for i := first; i < end; i++ {
 		id := p.ids[i]
-		rng, ok, err := part.index.lookupPage(ctx, id, pageEntries)
+		var (
+			rng rowRange
+			ok  bool
+			err error
+		)
+		if idx := part.index.paged; idx != nil {
+			// IDs are sorted, so a page can serve several consecutive probes.
+			_, rng, ok, err = idx.lookupPositionCursor(ctx, id, pageEntries, &cursor)
+		} else {
+			rng, ok, err = part.index.lookupPage(ctx, id, pageEntries)
+		}
 		if err != nil {
 			return nil, nil, err
 		}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/backendtest"
+	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/encoding/chunk"
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/signal"
@@ -73,4 +74,40 @@ func TestSIDXPositionCursorDenseFallback(t *testing.T) {
 		require.Equal(t, want, got)
 	}
 	require.Nil(t, c.data)
+}
+
+func TestMatchingRangesReusesIndexPage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const n = indexPageEntries*4 + 3
+	column := make([]chunk.U128, 2*n)
+	for i := range n {
+		id := chunk.U128{Lo: uint64((i + 1) * 2)}
+		column[2*i], column[2*i+1] = id, id
+	}
+	files, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	counter := backendtest.NewSizedByteCounter(files)
+	require.NoError(t, counter.Write(ctx, sidxKey("p"), encodeSeriesIndex(column)))
+	index, ok := openPagedIndex(ctx, counter, "p", len(column), obs.NewNop().Corruption)
+	require.True(t, ok)
+	require.NotEmpty(t, index.fences)
+
+	var plan enginePlan
+	var ranges []rowRange
+	var positions []uint32
+	for _, pageStart := range []int{0, indexPageEntries} {
+		for i := pageStart; i < pageStart+32; i++ {
+			plan.ids = append(plan.ids, signal.SeriesID{Lo: uint64((i + 1) * 2)})
+			ranges = append(ranges, rowRange{start: 2 * i, end: 2*i + 2})
+			positions = append(positions, uint32(len(plan.ids)-1))
+			plan.ids = append(plan.ids, signal.SeriesID{Lo: uint64((i+1)*2 + 1)})
+		}
+	}
+	counter.Reset()
+	got, matched, err := plan.matchingRanges(ctx, &part{index: partIndex{paged: index}}, true)
+	require.NoError(t, err)
+	require.Equal(t, ranges, got)
+	require.Equal(t, positions, matched)
+	require.Equal(t, int64(2), counter.Reads(), "adjacent probes should read each page once")
 }
