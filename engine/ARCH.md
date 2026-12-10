@@ -1793,6 +1793,7 @@ Large paged indexes then retain only fences: the first lookup reads its selected
 Opening a write-only part pins neither the full validation view nor a whole-object cache entry.
 
 Fine-page plans memoize both matching and missing IDs, so collection needs no second index read.
+Decode planning walks selected IDs in order and reuses the current index page with a per-part cursor.
 Fine and coarse cache keys can overlap and remain resident together; both consume the same byte
 budget, and a cached coarse page does not automatically satisfy a fine-page request.
 
