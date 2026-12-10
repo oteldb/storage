@@ -859,6 +859,8 @@ type blockStreams struct {
 	buf   []byte // the decompressed frame
 	// pooled marks a buffer from [walkBufs] that returns there, so it may keep decode slack.
 	pooled bool
+	// Scans budget space for Zstd output slack in their private frame buffer.
+	keepFrameSlack bool
 }
 
 func newBlockStreams(dir blockDir, comp *compress.Compressor) blockStreams {
@@ -928,7 +930,7 @@ func (s *blockStreams) loadFrame(f int) ([]byte, error) {
 	if err != nil {
 		return nil, errors.Wrapf(err, "frame %d", f)
 	}
-	return s.dir.decompress(s.comp, s.buf, f, raw, !s.pooled)
+	return s.dir.decompress(s.comp, s.buf, f, raw, !s.pooled && !s.keepFrameSlack)
 }
 
 // decodeBlockedBytes decodes a block-framed bytes column into one merged [chunk.DictColumn]. blocks
