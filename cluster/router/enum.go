@@ -80,3 +80,11 @@ func (r *Router) Values(
 			return cluster.FetchValues(ctx, r.httpc, addr, req, r.clusterOpts...)
 		}, attribute.String("storage.signal", req.Signal.String()))
 }
+
+// HasLogSeverity checks for a severity in an unfiltered window on one log shard.
+func (r *Router) HasLogSeverity(ctx context.Context, shardKey signal.TenantID, start, end int64) (bool, error) {
+	return hedgeOwners(ctx, r, "cluster.log_severity.hedge", shardKey,
+		func(ctx context.Context, addr string) (bool, error) {
+			return cluster.FetchLogSeverity(ctx, r.httpc, addr, string(shardKey), start, end, r.clusterOpts...)
+		}, attribute.String("storage.signal", signal.Log.String()))
+}

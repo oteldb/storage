@@ -211,6 +211,11 @@ restarts catches up from the shard's parts.
 
 ## Read path — owner-aware fan-out
 
+`/internal/logs/severity-present` returns one boolean for an unfiltered log shard and inclusive time
+window. The caller checks shard owners and stops at the first true result. An older owner's missing
+route signals that the caller should fall back to the projected read.
+
+
 An owner serves locally with full matcher pushdown. A non-owner fans out to owners, **hedged**
 (first owner immediately, a second raced once it is slow or errors — a single owner's copy is
 complete).
