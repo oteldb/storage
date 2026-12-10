@@ -413,6 +413,9 @@ them. At S3 latencies that is the difference between a merge finishing and not.
   worst case, with its header written before the payload, so building it costs the serialized
   dictionary and that buffer and nothing grows or is copied (`StreamWriter.FinishBytes` bounds a
   writer's finish from it).
+- Private ranged scans keep Zstd's output headroom when the largest frame is at least four times
+  that headroom. The cursor reuses the destination while its frame views are live. Smaller frames
+  pass through pooled scratch, and the shared scan cache stores exact-size frame buffers.
 - `WithFrameCompressors` hands a `StreamWriter` compressors for its frames alone, while dictionary
   regions and unframed columns keep the writer's own: a frame is bounded by the compress block plus
   one granule, so its encoder can be sized for it (`NewFrameCompressor`, a 1 MiB window).

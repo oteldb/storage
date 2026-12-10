@@ -176,3 +176,51 @@ func TestRangeBufferCapacity(t *testing.T) {
 		putRangeBuffer(buf)
 	}
 }
+
+func TestOpenColumnScanReusesDecompressionDestination(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	values := make([]int64, 256<<10)
+	for i := range values {
+		values[i] = int64(i%3)<<60 | int64(i%5)
+	}
+	w := NewPartWriter(WithGranuleSize(256), WithCompressBlockBytes(512<<10),
+		WithCompression(compress.AlgorithmZSTD), WithSizingStats())
+	require.NoError(t, w.AddColumn(Column{Name: "values", Kind: KindInt64, Codec: chunk.CodecT64, Int64: values, Block: true}))
+	require.NoError(t, WritePart(ctx, f, "part", w))
+	r, err := OpenPart(ctx, f, "part")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	d, err := r.OpenColumnScan(ctx, "values", 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, d.Close()) })
+
+	dir := d.streams.dir
+	firstFrame := dir.frameOf(0)
+	firstRaw, err := dir.frame(firstFrame)
+	require.NoError(t, err)
+	require.Equal(t, compress.FlagCompressed, firstRaw[0])
+	got, err := d.DecodeInt64(0)
+	require.NoError(t, err)
+	require.Equal(t, values[:len(got)], got)
+	require.GreaterOrEqual(t, cap(d.streams.buf), len(d.streams.buf)+compress.OutputSlack(compress.AlgorithmZSTD))
+	first := &d.streams.buf[0]
+
+	for i := 1; i < d.NumBlocks(); i++ {
+		if dir.frameOf(i) == firstFrame {
+			continue
+		}
+		secondRaw, err := dir.frame(dir.frameOf(i))
+		require.NoError(t, err)
+		require.Equal(t, compress.FlagCompressed, secondRaw[0])
+		lo, hi := d.BlockSpan(i)
+		got, err := d.DecodeInt64(i)
+		require.NoError(t, err)
+		require.Equal(t, values[lo:hi], got)
+		require.Same(t, first, &d.streams.buf[0], "the second frame should decode into the first frame's buffer")
+		return
+	}
+	t.Fatal("fixture needs a second compressed frame")
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/go-faster/errors"
 
 	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/encoding/compress"
 )
 
 // OpenColumnScan reuses a file handle and pooled read-ahead buffer. The caller must Close the decoder.
@@ -19,7 +20,16 @@ func (r *PartReader) OpenColumnScan(ctx context.Context, name string, window int
 		return nil, err
 	}
 	src := d.streams.dir.src
-	if src == nil || src.window <= 0 {
+	if src == nil {
+		return d, nil
+	}
+	desc, _ := r.ColumnDescByName(name)
+	slack := int64(compress.OutputSlack(desc.Compress))
+	// Keeping Zstd's headroom is a poor trade for small frames. ScanBound
+	// already accounts for it when a large frame reuses its destination.
+	d.streams.keepFrameSlack = src.cache == nil && desc.HasSizing &&
+		slack > 0 && desc.Sizing.MaxFrameRaw >= 4*slack
+	if src.window <= 0 {
 		return d, nil
 	}
 	bytes, known := backend.ReaderMemory(src.b, src.key)
@@ -36,7 +46,7 @@ func (r *PartReader) OpenColumnScan(ctx context.Context, name string, window int
 	if reader == nil {
 		return nil, errors.New("block: backend returned a nil object reader")
 	}
-	if desc, ok := r.ColumnDescByName(name); ok && desc.Bytes > 0 && desc.Bytes != reader.Size() {
+	if desc.Bytes > 0 && desc.Bytes != reader.Size() {
 		_ = reader.Close()
 		return nil, errors.Wrap(ErrCorrupt, "opened column size changed")
 	}
