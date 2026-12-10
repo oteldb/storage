@@ -151,7 +151,8 @@ func TestPlannedRangesAvoidRepeatedIndexReads(t *testing.T) {
 	counter.Reset()
 	_, err := plan.decodeEstimate(t.Context(), colNeed{values: true})
 	require.NoError(t, err)
-	require.EqualValues(t, len(plan.ids)*(sparseIndexPageEntries+1)*sidxEntryW, counter.Bytes())
+	require.Equal(t, int64((sparseIndexPageEntries+1)*sidxEntryW), counter.Bytes(),
+		"all three probes share one sparse index page")
 	require.Equal(t, []uint32{0, 2}, plan.partPositions[pt])
 	counter.Reset()
 	for _, id := range plan.ids {
