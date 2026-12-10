@@ -109,6 +109,8 @@ func statusError(addr, what string, code int, body []byte) error {
 	// A peer too old to know the label endpoint answers 404 from its mux. That is the same
 	// situation as an explicit "no label index here", and must fall back rather than fail the
 	// user's query, so it decodes to the same sentinel.
+	case code == http.StatusNotFound && what == LogSeverityPath:
+		return errors.Wrapf(ErrLogSeverityUnsupported, "%q %s", addr, what)
 	case code == unsupportedStatus && what == LogByteVolumePath:
 		return errors.Wrapf(fetch.ErrLogByteVolumeUnsupported, "%q %s", addr, what)
 	case code == unsupportedStatus, code == http.StatusNotFound && what == LabelsPath:

@@ -92,6 +92,7 @@ complete cluster inventory; `Owned` separately names held compaction claims.
   convenience/enumeration primitives: `Trace`, `LogsForTrace`, `LogSeries`, `LogKeys`, `TraceSeries`, `TraceKeys`,
   `ColumnValues` (a record column's — or one attribute key's — distinct values, answered from the
   part dictionaries, so tag/label autocomplete never scans rows),
+  `HasLogSeverity` (an exact, short-circuiting check for log label names),
   `MetricSeries`, `ProfileSeries`, `ProfileResolver`,
   `AggregateMetrics{,Named,StepNamed,WindowNamed}` — the last
   two are series-major (every step bucket, or every evaluation window, for every series in one

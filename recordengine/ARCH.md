@@ -953,6 +953,11 @@ numeric columns are not enumerable — a signal's numeric enums are a static set
 Backend reads happen off the engine lock: the head is drained and the in-window parts acquired under
 it, then released after their dictionaries are read.
 
+Log label names use a severity existence check. A constant unset number and empty text exclude a
+part from its manifest. A constant set severity proves a match when an observed time bound falls
+inside the window. Ambiguous parts use time marks and budgeted column cursors, stopping at the first
+match without retaining a result row set.
+
 The side store is a content-addressed auxiliary store a signal attaches per batch (`Batch.Side`),
 riding the part lifecycle: absorbed into a live accumulator, written as sidecars on flush, **unioned**
 on merge (content addressing makes the union a plain dedup with no id remap) and **retained** to what

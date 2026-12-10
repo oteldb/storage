@@ -444,6 +444,7 @@ func (s *Storage) startCluster(ctx context.Context, cfg *cluster.Config) error {
 	mux.Handle(cluster.KeysPath, cluster.KeysHandler(s.localKeys, s.clusterOpts...))
 	// record-signal distinct column-value enumeration
 	mux.Handle(cluster.ValuesPath, cluster.ValuesHandler(s.localValues, s.clusterOpts...))
+	mux.Handle(cluster.LogSeverityPath, cluster.LogSeverityHandler(s.localLogSeverity, s.clusterOpts...))
 	// metric label-metadata enumeration (index-only label names/values)
 	mux.Handle(cluster.LabelsPath, cluster.LabelsHandler(s.localLabels, s.clusterOpts...))
 	// profile symbol store
