@@ -222,3 +222,40 @@ func TestMaintenanceCatchesUpBetweenTicks(t *testing.T) {
 		assert.Len(t, logBodies(t, s.LogFetcher("default"), fetch.Request{Start: 0, End: int64(72 * time.Hour)}), 6)
 	})
 }
+
+func TestMergeCatchupUsesSpareSlotForNumericParts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	be, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	s, err := Open(ctx, Options{
+		Backend: be, FlushInterval: -1, MergeMemoryBytes: 1 << 30,
+		MergeConcurrency: 2, MaintenanceConcurrency: 2, MinFreeBytes: -1, MinFreeInodes: -1,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close(context.WithoutCancel(ctx))) })
+
+	const day = int64(24 * time.Hour)
+	for d := int64(1); d <= 2; d++ {
+		for value := range 5 {
+			ts := d * day
+			_, err := s.WriteMetrics(ctx, gaugeBatch("api", "m", []int64{ts}, []float64{float64(value)}))
+			require.NoError(t, err)
+			require.NoError(t, s.Admin().Flush(ctx, "default", signal.Metric))
+		}
+	}
+	eng := s.engineSnapshotByTenant()["default"]
+	require.NotNil(t, eng)
+	require.Equal(t, 10, eng.PartCount())
+	tasks := s.mergeCatchupTasks(ctx)
+	require.Len(t, tasks, 1)
+	runMergeTasks(tasks, s.mergeFanoutLimit())
+	require.Equal(t, 2, eng.PartCount(), "one turn should publish both disjoint numeric merges")
+	require.NoError(t, eng.LoadParts(ctx))
+	it, err := eng.Fetch(ctx, fetch.Request{Start: day, End: 3 * day})
+	require.NoError(t, err)
+	batches, err := fetch.Drain(ctx, it)
+	require.NoError(t, err)
+	require.Len(t, batches, 1)
+	require.Equal(t, []float64{4, 4}, batches[0].Values)
+}

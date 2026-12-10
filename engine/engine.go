@@ -134,6 +134,9 @@ type Config struct {
 	FlushMemoryBytes int64
 	// AsyncPressureFlush rotates standalone disk heads in the background within one resident budget.
 	AsyncPressureFlush bool
+	// RelaxRawMergeDuplicateOrder allows either raw duplicate to survive ordinary background
+	// compaction on standalone file stores with two pressure generations.
+	RelaxRawMergeDuplicateOrder bool
 	// PressureGenerations opts in to two independently built frozen generations; zero keeps one.
 	PressureGenerations int
 
@@ -233,16 +236,18 @@ type Engine struct {
 	mu             engineguard.Mutex
 	// The build barrier excludes reset, prune and repair; admitted flush/merge builds take read slots.
 	// Identity lifecycle precedes catalog -> writer -> reader-visible state (see ARCH.md).
-	flushMu       sync.RWMutex
-	identityMu    sync.RWMutex
-	identityOrder identityOrder
-	activeBuilds  atomic.Int32
-	flushRun      sync.Mutex
-	mergeRun      sync.Mutex
-	mergeNames    *mergePartNames // Owned by mergeRun; flush builders use their own namespaces.
-	head          *head
-	parts         []*part
-	seriesTable   *seriesSnapshot
+	flushMu        sync.RWMutex
+	identityMu     sync.RWMutex
+	identityOrder  identityOrder
+	activeBuilds   atomic.Int32
+	flushRun       sync.Mutex
+	mergeRun       sync.Mutex
+	pressureSearch pressureSearchState // Owned by mergeRun.
+	pressureWaiver pressureSearchState
+	mergeNames     *mergePartNames // Owned by mergeRun; flush builders use their own namespaces.
+	head           *head
+	parts          []*part
+	seriesTable    *seriesSnapshot
 	// Confirmed only by a landed CAS or a loaded catalog, under state ownership.
 	compactMetricMetadata bool
 	metricFeatures        bucketindex.MetricFeature

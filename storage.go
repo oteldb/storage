@@ -1321,6 +1321,8 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 
 	limits := s.tenant.Resolve(s.normalizeTenant(tenantOfShard(tid))).Limits
 
+	_, fileBacked := backend.DirOf(be)
+
 	cfg := engine.Config{
 		Tenant:           string(tenantOfShard(tid)),
 		OOOWindow:        s.opts.OOOWindow,
@@ -1364,6 +1366,8 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		OrphanGrace:       s.opts.OrphanGrace,
 		Repair:            s.metricRepairerFor(tid, prefix),
 	}
+	cfg.RelaxRawMergeDuplicateOrder = fileBacked && s.opts.Cluster == nil &&
+		s.opts.MetricCompactionDuplicatePolicy != MetricCompactionDuplicateLastWriteWins
 	s.opts.applyMetricIngestionDefaults(&cfg)
 	e := engine.New(cfg)
 	s.tenants[tid] = e

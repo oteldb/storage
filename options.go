@@ -18,6 +18,16 @@ import (
 	"github.com/oteldb/storage/tenant"
 )
 
+// MetricCompactionDuplicatePolicy controls which raw duplicate may survive a background metric merge.
+type MetricCompactionDuplicatePolicy string
+
+const (
+	// MetricCompactionDuplicateAny allows either value of a conflicting raw duplicate to survive.
+	MetricCompactionDuplicateAny MetricCompactionDuplicatePolicy = "any"
+	// MetricCompactionDuplicateLastWriteWins preserves the newest raw duplicate across merges.
+	MetricCompactionDuplicateLastWriteWins MetricCompactionDuplicatePolicy = "last_write_wins"
+)
+
 // Options configures a [Storage]. Use [WithX] functional options to override
 // defaults; [Open] applies them. The zero value is not valid — call [Open] (or
 // [InMemory]) to construct a [Storage].
@@ -229,6 +239,9 @@ type Options struct {
 	MetricFloatGroups bool
 	// MetricSeriesChunks writes bounded numeric chunks and packs adjacent one-point series at flush.
 	MetricSeriesChunks bool
+	// MetricCompactionDuplicatePolicy defaults to any for ordinary background compaction of
+	// known-raw metrics on standalone file stores. Use last_write_wins for stable corrections.
+	MetricCompactionDuplicatePolicy MetricCompactionDuplicatePolicy
 	// MetricAsyncPressureFlush pipelines standalone WAL-backed disk heads within the resident target.
 	MetricAsyncPressureFlush bool
 	// MetricPressureGenerations permits two frozen generations; zero and one retain the default.
@@ -643,6 +656,11 @@ func (o *Options) validate() error {
 }
 
 func (o *Options) validateMetricLayout() error {
+	switch o.MetricCompactionDuplicatePolicy {
+	case "", MetricCompactionDuplicateAny, MetricCompactionDuplicateLastWriteWins:
+	default:
+		return errOptionInvalid("MetricCompactionDuplicatePolicy must be any or last_write_wins")
+	}
 	if o.MetricPressureGenerations < 0 || o.MetricPressureGenerations > 2 {
 		return errOptionInvalid("MetricPressureGenerations must be zero, one or two")
 	}

@@ -148,7 +148,13 @@ func (w *StreamWriter) AppendEncodedGranule(col int, g EncodedGranule, stats Gra
 	if err := w.flushEncodedRun(); err != nil {
 		return err
 	}
-	return w.appendEncodedGranule(col, g, stats, true)
+	if err := w.checkEncodedGranule(col, g); err != nil {
+		return err
+	}
+	if g.Kind == KindFloat64 && !validGranuleStats(stats) {
+		return errors.New("block: invalid encoded float bounds")
+	}
+	return w.appendCheckedGranule(col, g, stats, true)
 }
 
 func (w *StreamWriter) checkEncodedGranule(col int, g EncodedGranule) error {
@@ -167,16 +173,15 @@ func (w *StreamWriter) checkEncodedGranule(col int, g EncodedGranule) error {
 	return nil
 }
 
-func (w *StreamWriter) appendEncodedGranule(col int, g EncodedGranule, stats GranuleStats, accountRows bool) error {
-	if err := w.checkEncodedGranule(col, g); err != nil {
-		return err
-	}
+func validGranuleStats(stats GranuleStats) bool {
+	return math.IsNaN(stats.MinFloat64) == math.IsNaN(stats.MaxFloat64) && !(stats.MinFloat64 > stats.MaxFloat64)
+}
+
+// appendCheckedGranule writes an accepted borrow or a run assembled in the writer's own buffers.
+func (w *StreamWriter) appendCheckedGranule(col int, g EncodedGranule, stats GranuleStats, accountRows bool) error {
 	c := w.cols[col]
 	switch c.kind {
 	case KindInt64:
-		if g.Codec != chunk.CodecAdaptiveTimestamps {
-			return errors.New("block: unsupported encoded timestamps")
-		}
 		if !c.haveStats {
 			c.minI64, c.maxI64 = g.MinTime, g.MaxTime
 		} else {
@@ -187,12 +192,6 @@ func (w *StreamWriter) appendEncodedGranule(col int, g EncodedGranule, stats Gra
 			c.blk.maxKeys = append(c.blk.maxKeys, g.MaxTime)
 		}
 	case KindFloat64:
-		if g.Codec != chunk.CodecFloatGroups {
-			return errors.New("block: unsupported encoded floats")
-		}
-		if math.IsNaN(stats.MinFloat64) != math.IsNaN(stats.MaxFloat64) || stats.MinFloat64 > stats.MaxFloat64 {
-			return errors.New("block: invalid encoded float bounds")
-		}
 		c.trackEncodedFloatStats(stats)
 	default:
 		return errors.New("block: unsupported encoded kind")

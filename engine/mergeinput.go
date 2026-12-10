@@ -37,6 +37,7 @@ type boundedMergeSelection struct {
 	allowance          int64
 	capBytes           int64
 	plan               MergePlan
+	retrySearch        bool
 }
 
 func (e *Engine) selectBoundedMerge(ctx context.Context, cohorts []mergeCohort, readable []*part,
@@ -60,6 +61,13 @@ func (e *Engine) selectMergeInputsWithWatermarks(ctx context.Context, cohorts []
 func (e *Engine) selectMergeInputsWithAnchor(ctx context.Context, cohorts []mergeCohort, readable []*part,
 	opts MergeOptions, capBytes int64, idle int, turn uint64, limit int64, fallback map[*part]bool, anchor *part,
 ) (boundedMergeSelection, error) {
+	return e.selectMergeInputs(ctx, cohorts, readable, opts, capBytes, idle, turn, limit, fallback, anchor, nil)
+}
+
+func (e *Engine) selectMergeInputs(ctx context.Context, cohorts []mergeCohort, readable []*part,
+	opts MergeOptions, capBytes int64, idle int, turn uint64, limit int64, fallback map[*part]bool, anchor *part,
+	pass *pressureSearchPass,
+) (boundedMergeSelection, error) {
 	maxInputs := maxMergeParts
 	prices := make(map[mergeInputKey]mergeInputBound)
 	var candidates, attempts int
@@ -68,7 +76,11 @@ func (e *Engine) selectMergeInputsWithAnchor(ctx context.Context, cohorts []merg
 		start = opts.RetainFrom
 	}
 	for {
-		selection := e.pressureMergePlan(cohorts, readable, opts, capBytes, idle, turn, maxInputs, anchor)
+		selection := e.pressureMergePlan(cohorts, readable, opts, capBytes, idle, turn, maxInputs, anchor, pass)
+		pass = nil // Repricing searches the chosen anchor independently.
+		if selection.retrySearch {
+			return selection, nil
+		}
 		anchor = selection.orderAnchor
 		selection.allowance = limit
 		parts, tiers := selection.parts, selection.tiers

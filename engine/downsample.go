@@ -41,6 +41,8 @@ type MergeOptions struct {
 	// on one goroutine that also services flush pressure and must not park on a busy budget.
 	// Partial-retention rewrites are coalesced for one hour; Force bypasses that interval.
 	Background bool
+	// Parallelism caps independent ordinary background jobs in one engine.
+	Parallelism int
 	// Force takes the best run of unsealed parts even when it does not earn its rewrite, instead of
 	// selecting nothing — the operator escape from a fixed point where every run scores below
 	// [minMergeMultiplier] and the engine would sit on its part count until the idle waiver fires.

@@ -30,24 +30,62 @@ func partIDsDisjoint(a, b *part) bool {
 
 // pressureMergeOrderLocked requires the newest overlapping sources, without holding a lease across encoding.
 func (e *Engine) pressureMergeOrderLocked(selected, outputs []*part) error {
-	if !e.twoPressureGenerations() || len(selected) == 0 {
-		return nil
+	if e.pressureMergeBlockerLocked(selected, outputs).reason != "" {
+		return errPressureMergeOrder
 	}
+	return nil
+}
+
+type pressureMergeBlocker struct {
+	reason, prefix string
+	lo, hi         int64
+	first, last    signal.SeriesID
+	bounded        bool
+}
+
+func mergeOrderBlocker(reason string, p *part) pressureMergeBlocker {
+	first, last, bounded := partIDBounds(p)
+	return pressureMergeBlocker{reason: reason, prefix: p.prefix, lo: p.minTime, hi: p.maxTime,
+		first: first, last: last, bounded: bounded}
+}
+
+func unknownOrRolledMetricPart(p *part) bool {
+	return !p.rollupKnown || activeTiers(p.rollup)
+}
+
+func (e *Engine) canReorderRawMergeDuplicates(selected, outputs []*part) bool {
+	return e.mergeNames != nil && e.mergeNames.allowRawOverlap &&
+		len(e.foreign) == 0 && len(e.foreignParts) == 0 &&
+		!slices.ContainsFunc(selected, unknownOrRolledMetricPart) &&
+		!slices.ContainsFunc(outputs, unknownOrRolledMetricPart)
+}
+
+func (e *Engine) pressureMergeBlockerLocked(selected, outputs []*part) pressureMergeBlocker {
+	if !e.twoPressureGenerations() || len(selected) == 0 {
+		return pressureMergeBlocker{}
+	}
+	anyWinner := e.canReorderRawMergeDuplicates(selected, outputs)
 	var err error
 	outputs, err = e.pressureMergeOutputs(selected, outputs)
 	if err != nil {
-		return err
+		for _, p := range selected {
+			if p.prefix >= e.mergeNames.floor {
+				return mergeOrderBlocker("output_namespace", p)
+			}
+		}
+		return pressureMergeBlocker{reason: "output_namespace"}
 	}
 	oldest := selected[0].prefix
 	for _, p := range selected {
 		oldest = min(oldest, p.prefix)
 	}
 	for _, p := range e.readablePartsLocked() {
-		if p.prefix <= oldest || slices.Contains(selected, p) {
+		if p.prefix <= oldest || slices.Contains(selected, p) ||
+			anyWinner && p.pending == nil && !unknownOrRolledMetricPart(p) {
 			continue
 		}
 		if mergeExcludedOverlap(selected, outputs, p) {
-			return errPressureMergeOrder
+			return mergeOrderBlocker("newer_readable", p)
 		}
 	}
 	for i := range e.foreign {
@@ -58,8 +96,9 @@ func (e *Engine) pressureMergeOrderLocked(selected, outputs []*part) error {
 		if _, ok := e.foreignParts[entry.Prefix]; ok {
 			continue
 		}
-		if mergeExcludedOverlap(selected, outputs, &part{prefix: entry.Prefix, minTime: entry.MinTime, maxTime: entry.MaxTime}) {
-			return errPressureMergeOrder
+		p := &part{prefix: entry.Prefix, minTime: entry.MinTime, maxTime: entry.MaxTime}
+		if mergeExcludedOverlap(selected, outputs, p) {
+			return mergeOrderBlocker("unopened_peer", p)
 		}
 	}
 	for _, g := range e.pressureGenerations {
@@ -70,13 +109,13 @@ func (e *Engine) pressureMergeOrderLocked(selected, outputs []*part) error {
 		pending := &part{prefix: g.prefixFloor, minTime: lo, maxTime: g.head.newest}
 		// Representatives combine with raw rows, so prefix order cannot replace rollup closure.
 		if slices.ContainsFunc(outputs, func(p *part) bool { return rollupOverlaps(selected, pending, p.rollup) }) {
-			return errPressureMergeOrder
+			return mergeOrderBlocker("pending_rollup", pending)
 		}
 		if mergeExcludedOverlap(selected, outputs, pending) {
-			return errPressureMergeOrder
+			return mergeOrderBlocker("pending_generation", pending)
 		}
 	}
-	return nil
+	return pressureMergeBlocker{}
 }
 
 func mergeExcludedOverlap(selected, outputs []*part, other *part) bool {

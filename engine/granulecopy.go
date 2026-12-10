@@ -21,9 +21,10 @@ type encodedMergeRun struct {
 }
 
 type encodedMergePlan struct {
-	runs    []encodedMergeRun
-	enabled bool
-	maxRows int
+	runs       []encodedMergeRun
+	timestamps []block.EncodedGranule
+	enabled    bool
+	maxRows    int
 }
 
 func (e *Engine) newEncodedMergePlan(precision uint8, withSF bool, tiers []DownsampleTier) encodedMergePlan {
@@ -38,7 +39,7 @@ func (e *Engine) newEncodedMergePlan(precision uint8, withSF bool, tiers []Downs
 }
 
 func granulePlanBytes(inputs int) int64 {
-	return buildbudget.Mul(int64(inputs), memsize.Of[encodedMergeRun]())
+	return buildbudget.Mul(int64(inputs), memsize.Of[encodedMergeRun]()+memsize.Of[block.EncodedGranule]())
 }
 
 func (s *partStream) canCopyGranules(p *part) bool {
@@ -103,6 +104,7 @@ func (p *encodedMergePlan) copySeries(item *mergeIdentityItem, streams []*partSt
 	lo, hi := item.sourceRange()
 	streams = streams[lo:hi]
 	ok, err := p.prepare(streams, item.ranges[lo:hi], start, p.maxRows)
+	defer clear(p.timestamps)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -126,6 +128,7 @@ func (p *encodedMergePlan) prepare(streams []*partStream, ranges []rowRange, sta
 		run.source = source
 		p.runs = append(p.runs, run)
 	}
+	p.timestamps = resize(p.timestamps, len(p.runs))
 	p.reset(streams)
 	var previous int64
 	havePrevious := false
@@ -142,6 +145,11 @@ func (p *encodedMergePlan) prepare(streams []*partStream, ranges []rowRange, sta
 		previous, havePrevious = g.MaxTime, true
 		if g.MaxTime >= start {
 			retainedRows = min(2, retainedRows+g.Rows)
+			// A single-granule run keeps its decoder's checked borrow until the copy.
+			// Walking further granules in the same decoder could replace its frame buffer.
+			if r.end-r.first == 1 {
+				p.timestamps[i] = g
+			}
 		}
 		p.advance(i, streams)
 	}
@@ -258,9 +266,13 @@ func (p *encodedMergePlan) write(item *mergeIdentityItem, streams []*partStream,
 			}
 			continue
 		}
-		g, err := s.decoders[0].EncodedGranule(r.at)
-		if err != nil {
-			return err
+		g := p.timestamps[i]
+		if g.Rows == 0 {
+			var err error
+			g, err = s.decoders[0].EncodedGranule(r.at)
+			if err != nil {
+				return err
+			}
 		}
 		covered := g.MaxTime
 		if p.next() < 0 {
@@ -297,17 +309,15 @@ func (p *partStreamWriter) appendEncodedGranule(item *mergeIdentityItem, ts bloc
 	if sameSeries && p.withStats {
 		agg = p.stats[len(p.stats)-1]
 	}
-	seen := 0
-	v, err := values.VisitEncodedGranule(valueBlock, func(value float64) {
-		seen++
-		if p.withStats {
-			agg.addSample(value, 1)
-		}
-	})
+	visit := func(float64) {}
+	if p.withStats {
+		visit = func(value float64) { agg.addSample(value, 1) }
+	}
+	v, err := values.VisitEncodedGranule(valueBlock, visit)
 	if err != nil {
 		return err
 	}
-	if v.Rows != ts.Rows || seen != ts.Rows {
+	if v.Rows != ts.Rows {
 		return errors.Wrap(block.ErrCorrupt, "copied granule row mismatch")
 	}
 	if err := p.appendIDRun(idToU128(item.id), ts.Rows); err != nil {

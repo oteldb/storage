@@ -53,7 +53,7 @@ engines over the fetch seam (`query/fetch`).
 | [`internal/mergestream/ARCH.md`](internal/mergestream/ARCH.md) | the seam both merge engines share: the k-way key union, the two seal units, the forward-cursor contract, the conformance suite |
 | [`internal/engineguard/ARCH.md`](internal/engineguard/ARCH.md) | catalog, writer and reader ownership; bounded identity capture and confirmed publication use `identitysnapshot`/`indexcommit`; `buildbudget` estimates flush work |
 | `internal/timebucket` | the merge bucket ladder both engines confine merges to, and the straddler batch over it; rationale in `engine/ARCH.md` |
-| `internal/mergeplan` | record compaction tier priority and promotion turns |
+| `internal/mergeplan` | compaction tier priority, input claims, bounded search cursors and ordered batch execution |
 | [`ADMIN.md`](ADMIN.md) | operator surface: `Inspect`, `Admin`, drill-downs, metrics catalog |
 
 ---

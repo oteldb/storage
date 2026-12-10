@@ -117,3 +117,25 @@ func TestDescriptorAndSampleWorkHaveSeparateTurns(t *testing.T) {
 	require.Empty(t, runMergeTasks(tasks, 8))
 	require.Equal(t, []string{"samples", "descriptors"}, done)
 }
+
+func TestCatchupResumesPlanningWithoutWakeup(t *testing.T) {
+	t.Parallel()
+	var attempts int
+	pending := []mergeTask{{run: func() mergeTurn {
+		attempts++
+		switch attempts {
+		case 1, 2, 3:
+			return mergeTurn{more: true, retry: true, deferred: true}
+		case 4:
+			return mergeTurn{more: true, progress: true}
+		default:
+			return mergeTurn{more: true, deferred: true}
+		}
+	}}}
+	for range 4 {
+		pending = runMergeTasks(pending, 1)
+		require.Len(t, pending, 1)
+	}
+	require.Empty(t, runMergeTasks(pending, 1))
+	require.Equal(t, 5, attempts)
+}

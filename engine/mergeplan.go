@@ -14,7 +14,7 @@ type MergePlan struct {
 	InputResidentBytes, OpenBytes    int64
 	ScratchBytes, MetadataBytes      int64
 	OutputFloorBytes, AllowanceBytes int64
-	// Outcome is selected, admitted, input_memory, pool_busy, timing_hold, completed, or failed.
+	// Outcome reports the current selection, admission, retry, or publication decision.
 	Outcome     string
 	OutputParts int
 }

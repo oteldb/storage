@@ -727,6 +727,20 @@ time windows or validated canonical-ID ranges retain merge/flush overlap; a sust
 rising parts requires checking compaction convergence, rather than assuming a larger pool helps.
 Manual merges surface the ordering refusal as an error; background maintenance retries.
 
+`Options.MetricCompactionDuplicatePolicy` defaults to `any` for ordinary background
+compaction of known-raw metrics on standalone file stores. A conflicting duplicate
+can return a different value after compaction. Set `last_write_wins` to preserve
+the newest value across future compactions. A later policy change cannot restore
+discarded values.
+
+Numeric `storage.merge.plans` reports `search_paused` when a bounded candidate search has
+more work and `waiver_retry` while checking or advancing the size waiver. Both leave
+catch-up runnable without requiring another flush. Ordinary numeric jobs with independent
+time or series ranges can consume spare worker slots if their separate grants fit the
+existing pool. The `parallel_*` outcomes identify which check stopped another numeric job.
+An ordering rejection records the omitted part or pending generation in a debug log, with
+its time and series bounds. Active builders appear in `storage.merge.builds_active`.
+
 A record merge reserves **its share, or what it needs if that is more**: its sources as their
 manifests bound them (read-ahead windows, frame buffers, dictionaries), its encoders and room
 for its writers. A merge over parts the manifest cannot size (written before sizing stats) reserves
