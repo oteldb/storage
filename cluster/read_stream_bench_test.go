@@ -3,8 +3,10 @@ package cluster_test
 import (
 	"context"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-faster/errors"
@@ -39,8 +41,12 @@ func BenchmarkFetchRPC(b *testing.B) {
 					bytes += int64(logicalBytes)
 				}
 			}
-			srv := httptest.NewServer(cluster.NewIteratorReadHandler(func(context.Context, fetch.Request) (fetch.Iterator, error) {
+			handler := cluster.NewIteratorReadHandler(func(context.Context, fetch.Request) (fetch.Iterator, error) {
 				return fetch.NewSliceIterator(workload.batches), nil
+			})
+			var wireBytes atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler.ServeHTTP(&fetchWireCounter{ResponseWriter: w, bytes: &wireBytes}, r)
 			}))
 			defer srv.Close()
 			remote := cluster.NewRemoteFetcher(workload.signal, strings.TrimPrefix(srv.URL, "http://"), srv.Client())
@@ -59,6 +65,7 @@ func BenchmarkFetchRPC(b *testing.B) {
 					if !variant.first {
 						b.SetBytes(bytes)
 					}
+					start := wireBytes.Load()
 					for b.Loop() {
 						it, err := variant.open(b.Context(), fetch.Request{})
 						if err != nil {
@@ -81,8 +88,25 @@ func BenchmarkFetchRPC(b *testing.B) {
 							b.Fatal(err)
 						}
 					}
+					if !variant.first {
+						b.ReportMetric(float64(wireBytes.Load()-start)/float64(b.N), "wire-B/op")
+					}
 				})
 			}
 		})
 	}
 }
+
+type fetchWireCounter struct {
+	http.ResponseWriter
+
+	bytes *atomic.Int64
+}
+
+func (w *fetchWireCounter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes.Add(int64(n))
+	return n, err
+}
+
+func (w *fetchWireCounter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
