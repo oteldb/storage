@@ -137,14 +137,11 @@ func (e *Engine) numericMergeJobs(ctx context.Context, first numericMergeJob, sr
 			e.recordNumericParallelDecline(ctx, "parallel_no_independent", MergePlan{}, len(eligible), nil)
 			break
 		}
-		cohorts := mergeCohorts(eligible, readable)
-		opts := first.opts
-		selection, err := e.selectBoundedMergeWithAllowance(ctx, cohorts, readable, opts, capBytes,
-			e.mergeIdle(opts), turn, first.selection.allowance)
-		if reason := numericParallelRejection(selection, conflicts, err); reason != "" {
-			e.recordNumericParallelDecline(ctx, "parallel_"+reason, selection.plan, len(eligible), err)
+		selection, cohorts := e.selectParallelMergeInputs(ctx, first, eligible, readable, capBytes, turn, conflicts)
+		if len(cohorts) == 0 {
 			break
 		}
+		opts := first.opts
 		e.recordMergePlan(ctx, selection.plan, "selected")
 		release, admitted, err := e.admitMergeBytes(ctx, true, selection.allowance)
 		if err != nil || !admitted {
@@ -167,10 +164,7 @@ func (e *Engine) numericMergeJobs(ctx context.Context, first numericMergeJob, sr
 			e.recordNumericParallelDecline(ctx, "parallel_repriced_"+reason, selection.plan, len(eligible), nil)
 			break
 		}
-		e.mu.RLock()
-		blocker := e.pressureMergeBlockerLocked(selection.parts, nil)
-		e.mu.RUnlock()
-		if blocker.reason != "" {
+		if blocker := e.parallelOrderBlocker(selection.parts); blocker.reason != "" {
 			release()
 			e.recordNumericParallelDecline(ctx, "parallel_order_"+blocker.reason, selection.plan, len(eligible), nil)
 			e.logParallelOrderBlocker(ctx, first.selection, selection, blocker)

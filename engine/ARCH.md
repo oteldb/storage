@@ -2413,4 +2413,7 @@ Ordinary numeric compaction can build multiple disjoint groups from one pinned s
 under the merge coordinator. Each job has its own memory grant. The common batch runner
 publishes in plan order, and the engine revalidates liveness, precedence and tenure at
 publication. Disjoint output time or series ranges make concurrently minted output
-names independent of worker completion order.
+names independent of worker completion order. A secondary candidate can include omitted
+newer parts from the same unclaimed inventory before admission. At full fan-in it replaces
+the oldest input, then rechecks precedence, independence and size. Memory pricing and
+watermark preparation use the repaired group.
