@@ -14,6 +14,7 @@ import (
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/encoding/chunk"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/readerpool"
 )
 
@@ -622,7 +623,10 @@ func (r *PartReader) Column(ctx context.Context, name string) (*ColumnReader, er
 		return r.columnReader(desc, nil, comp), nil
 	}
 
+	timing := obs.FetchTraceFrom(ctx)
+	started := timing.Start()
 	obj, err := backend.ReadView(ctx, r.b, columnKey(r.prefix, i))
+	timing.End(obs.FetchWholeColumnRead, started)
 	if err != nil {
 		return nil, errors.Wrapf(err, "read column %q", name)
 	}

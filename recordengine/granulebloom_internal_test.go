@@ -5,11 +5,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/encoding/chunk"
 	"github.com/oteldb/storage/encoding/compress"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/query/profile"
 	"github.com/oteldb/storage/readbudget"
@@ -68,8 +72,14 @@ func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 			ctx := t.Context()
 			be, err := file.New(t.TempDir())
 			require.NoError(t, err)
+			spans := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+			t.Cleanup(func() { require.NoError(t, provider.Shutdown(context.Background())) })
+			observation, err := obs.New(obs.Config{TracerProvider: provider})
+			require.NoError(t, err)
 			e := New(Config{
 				Backend: be, Prefix: "granule-bloom", Signal: signal.Log.String(), MergeCompression: compress.AlgorithmZSTD,
+				Obs:           observation,
 				VerticalMerge: mode == "vertical",
 				Schema: NewSchema(
 					Column{Name: "body", Kind: KindBytes, Codec: chunk.CodecDict, Bloom: BloomFullText},
@@ -176,6 +186,23 @@ func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 				require.Len(t, batches, 1)
 				defer batches[0].Release()
 				require.Equal(t, []int64{streamedDay + rows/2, streamedDay + rows + rows/2}, batches[0].Timestamps)
+				if mode == "horizontal" && cond.Column == "body" {
+					ended := spans.Ended()
+					span := ended[len(ended)-1]
+					require.Equal(t, "recordengine.fetch", span.Name())
+					attrs := attribute.NewSet(span.Attributes()...)
+					for _, key := range []attribute.Key{
+						"storage.fetch.part_selection_ns", "storage.fetch.granule_bloom_ns",
+						"storage.fetch.frame_reads", "storage.fetch.frame_read_bytes",
+						"storage.fetch.frames_decompressed", "storage.fetch.frame_decompress_ns",
+						"storage.fetch.filter_ns", "storage.fetch.projection_ns", "storage.fetch.results_ns",
+					} {
+						value, ok := attrs.Value(key)
+						require.True(t, ok, "missing %s", key)
+						require.Positive(t, value.AsInt64(), key)
+					}
+					require.Empty(t, span.Events())
+				}
 				for _, node := range trace.Root().Children {
 					if node.Name == "recordengine.fetch" {
 						return node.Counters["granule_bloom_rows_skipped"]

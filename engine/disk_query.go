@@ -10,6 +10,7 @@ import (
 
 	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/memsize"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/seriesindex"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/readbudget"
@@ -51,6 +52,10 @@ func (e *Engine) snapshotDiskQuery(
 	p, err := e.captureDiskHead(ctx, r, withIdentity, countOnly, budget, snapshot)
 	if err != nil {
 		return nil, err
+	}
+	timing := obs.FetchTraceFrom(ctx)
+	if started := timing.Start(); !started.IsZero() {
+		defer timing.End(obs.FetchDiskIndex, started)
 	}
 	selected := make(map[signal.SeriesID]diskSelection, len(p.ids))
 	for i, id := range p.ids {

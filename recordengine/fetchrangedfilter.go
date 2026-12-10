@@ -3,8 +3,10 @@ package recordengine
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/oteldb/storage/block"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
 )
@@ -109,6 +111,7 @@ type rangedFilterScan struct {
 	conds          []rangedCondition
 	rejects        []rowRange
 	lazyTimestamps bool
+	projected      time.Duration
 }
 
 func (s *rangedFilterScan) clipRejects(lo, end int) (int, bool) {
@@ -145,6 +148,9 @@ func (p *fetchPlan) readRangedFilteredStream(
 ) error {
 	var acc *recordCols
 	emit := func(lo, hi int) error {
+		if started := p.timing.Start(); !started.IsZero() {
+			defer func() { scan.projected += time.Since(started) }()
+		}
 		if acc == nil {
 			var err error
 			acc, err = p.rangedAccumulator(ctx, &scan.rangedPartScan, sr, scan.bounds.remaining, reserve)
@@ -219,7 +225,14 @@ func (p *fetchPlan) matchRangedSpan(
 			scan.conds[i].bindMemo()
 		}
 		p.rangedFilterRows += int64(hi - lo)
-		if err := walkRangedMatches(scan.conds, lo, hi, emit); err != nil {
+		started, prev := p.timing.Start(), scan.projected
+		err = walkRangedMatches(scan.conds, lo, hi, emit)
+		if !started.IsZero() {
+			projection := scan.projected - prev
+			p.timing.Add(obs.FetchFilter, time.Since(started)-projection)
+			p.timing.Add(obs.FetchProjection, projection)
+		}
+		if err != nil {
 			return err
 		}
 		lo = hi

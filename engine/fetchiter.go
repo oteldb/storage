@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/query/profile"
 )
@@ -35,6 +36,7 @@ type fetchIter struct {
 	// cancellation only). It has the lifetime of the iterator, which the caller ends with Close.
 	ctx     context.Context //nolint:containedctx // the fetch's span/profile scope spans the iteration
 	span    trace.Span
+	timing  *obs.FetchTrace
 	pf, spf *profile.Handle
 	log     *zap.Logger
 	startNs time.Time
@@ -49,6 +51,9 @@ type fetchIter struct {
 func (it *fetchIter) Next(ctx context.Context) (*fetch.Batch, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if started := it.timing.Start(); !started.IsZero() {
+		defer it.timing.End(obs.FetchScan, started)
 	}
 
 	p := it.plan
@@ -77,7 +82,9 @@ func (it *fetchIter) Next(ctx context.Context) (*fetch.Batch, error) {
 			tsBuf, valBuf = it.e.getI64(), it.e.getF64()
 		}
 
+		mergeStart := it.timing.Start()
 		ts, values, sf := m.collect(tsBuf, valBuf)
+		it.timing.End(obs.FetchSampleMerge, mergeStart)
 
 		// The series' samples are copied out; drop this round's block pins so evicted blocks'
 		// buffers recirculate to later decodes of this same fetch (and concurrent ones).
@@ -133,6 +140,7 @@ func (it *fetchIter) Close() error {
 		attribute.Int("storage.parts_scanned", it.partsScanned),
 		attribute.Int("storage.rows", it.rows),
 	)
+	it.timing.SetAttributes(it.span)
 
 	// Record while the span is still live, so a metric exemplar can carry it, then end it.
 	it.e.cfg.Obs.Fetch.Record(it.ctx, metricSignal, time.Since(it.startNs),
