@@ -67,8 +67,12 @@ func (p *fetchPlan) readRangedFilteredPart(
 	if onlyIfPruned && len(rejects) == 0 {
 		return false, nil
 	}
-	if err := reserve(bounds.timestamps); err != nil {
-		return true, err
+	lazyTimestamps := p.start <= part.minTime && part.maxTime <= p.end &&
+		!slices.ContainsFunc(p.conds, func(c fetch.Condition) bool { return c.Column == colTs })
+	if !lazyTimestamps {
+		if err := reserve(bounds.timestamps); err != nil {
+			return true, err
+		}
 	}
 
 	scan := rangedFilterScan{
@@ -76,8 +80,9 @@ func (p *fetchPlan) readRangedFilteredPart(
 			part: part, marks: part.granuleTimes(ctx), rows: part.reader.Manifest().GranuleSize,
 			cells: p.seedCells, payloadBytes: bounds.payload,
 		},
-		bounds:  bounds,
-		rejects: rejects,
+		bounds:         bounds,
+		rejects:        rejects,
+		lazyTimestamps: lazyTimestamps,
 	}
 	defer scan.cursors.close()
 	if scan.rows <= 0 {
@@ -100,9 +105,10 @@ func (p *fetchPlan) readRangedFilteredPart(
 type rangedFilterScan struct {
 	rangedPartScan
 
-	bounds  rangedFilterBounds
-	conds   []rangedCondition
-	rejects []rowRange
+	bounds         rangedFilterBounds
+	conds          []rangedCondition
+	rejects        []rowRange
+	lazyTimestamps bool
 }
 
 func (s *rangedFilterScan) clipRejects(lo, end int) (int, bool) {
@@ -146,34 +152,79 @@ func (p *fetchPlan) readRangedFilteredStream(
 				return err
 			}
 		}
+		if scan.lazyTimestamps {
+			return p.appendRangedHits(ctx, scan, acc, lo, hi, reserve)
+		}
 		return p.appendRangedRows(&scan.cursors, acc, scan.cells, lo, hi)
 	}
-	return p.walkRangedWindows(ctx, &scan.rangedPartScan, sr, func(lo, end int) error {
-		for lo < end {
-			spanEnd, skipped := scan.clipRejects(lo, end)
-			if skipped {
-				p.granuleBloomRowsSkipped += int64(spanEnd - lo)
-				lo = spanEnd
-				continue
-			}
-			if err := p.openRangedConditions(ctx, scan, reserve); err != nil {
-				return err
-			}
-			hi, err := loadRangedSpan(&scan.cursors, p.condSel, lo, spanEnd)
-			if err != nil {
-				return err
-			}
-			for i := range scan.conds {
-				scan.conds[i].bindMemo()
-			}
-			p.rangedFilterRows += int64(hi - lo)
-			if err := walkRangedMatches(scan.conds, lo, hi, emit); err != nil {
-				return err
-			}
-			lo = hi
+	visit := func(lo, end int) error {
+		return p.matchRangedSpan(ctx, scan, lo, end, reserve, emit)
+	}
+	if scan.lazyTimestamps {
+		return visit(sr.start, sr.end)
+	}
+	return p.walkRangedWindows(ctx, &scan.rangedPartScan, sr, visit)
+}
+
+// appendRangedHits opens timestamps on the first hit and clips output to one
+// timestamp block at a time, independently of the filter column's block size.
+func (p *fetchPlan) appendRangedHits(
+	ctx context.Context, scan *rangedFilterScan, acc *recordCols, lo, hi int, reserve func(int64) error,
+) error {
+	if !scan.tsOpened {
+		if err := reserve(scan.bounds.timestamps); err != nil {
+			return err
 		}
-		return nil
-	})
+		if err := scan.openTimestamps(ctx); err != nil {
+			return err
+		}
+	}
+	ts := &scan.cursors.ts
+	for lo < hi {
+		if err := ts.ensure(lo); err != nil {
+			return err
+		}
+		end := min(hi, ts.hi)
+		if err := p.appendRangedRows(&scan.cursors, acc, scan.cells, lo, end); err != nil {
+			return err
+		}
+		lo = end
+	}
+	return nil
+}
+
+func (p *fetchPlan) matchRangedSpan(
+	ctx context.Context, scan *rangedFilterScan, lo, end int, reserve func(int64) error, emit func(lo, hi int) error,
+) error {
+	for lo < end {
+		if scan.lazyTimestamps {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		spanEnd, skipped := scan.clipRejects(lo, end)
+		if skipped {
+			p.granuleBloomRowsSkipped += int64(spanEnd - lo)
+			lo = spanEnd
+			continue
+		}
+		if err := p.openRangedConditions(ctx, scan, reserve); err != nil {
+			return err
+		}
+		hi, err := loadRangedSpan(&scan.cursors, p.condSel, lo, spanEnd)
+		if err != nil {
+			return err
+		}
+		for i := range scan.conds {
+			scan.conds[i].bindMemo()
+		}
+		p.rangedFilterRows += int64(hi - lo)
+		if err := walkRangedMatches(scan.conds, lo, hi, emit); err != nil {
+			return err
+		}
+		lo = hi
+	}
+	return nil
 }
 
 // walkRangedMatches emits contiguous spans without keeping a part-wide list of hits.

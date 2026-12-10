@@ -271,9 +271,11 @@ dictionary IDs and entry tables, whole encoded objects, directories and decoder 
 pruning reduces work but does not pretend the row-aligned decode arrays are packed selections.
 
 For sized filter and projection columns, budgeted predicate scans keep one granule per column
-and skip time ranges using the timestamp marks. The filter opens its own columns first and
-memoizes predicate results while the same dictionary is bound. Other projected columns open on
-the first matching span and decode only its granules. Legacy layouts use the whole-column
+and skip time ranges using the timestamp marks. A part covered by the query window can run its
+record predicates before reading timestamps when none of those predicates references the timestamp.
+This defers opening and charging the timestamp decoder until the first hit. The filter memoizes
+predicate results while the same dictionary is bound. Other projected columns open on the first
+matching span and decode only its granules. Legacy layouts use the whole-column
 predicate path, whose match indices are sized to the candidate rows within the window. Output grows only for actual
 surviving projected/condition cells, charged before append: three copies of vector/blob data bound
 append replacement and stable-sort permutation; byte views and filter/top-N indices are separate
