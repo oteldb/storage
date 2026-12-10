@@ -134,6 +134,9 @@ type Config struct {
 	FlushMemoryBytes int64
 	// AsyncPressureFlush rotates standalone disk heads in the background within one resident budget.
 	AsyncPressureFlush bool
+	// RelaxRawMergeDuplicateOrder allows either raw duplicate to survive ordinary background
+	// compaction on standalone file stores with two pressure generations.
+	RelaxRawMergeDuplicateOrder bool
 	// PressureGenerations opts in to two independently built frozen generations; zero keeps one.
 	PressureGenerations int
 

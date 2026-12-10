@@ -151,6 +151,9 @@ func (e *Engine) merge(ctx context.Context, opts MergeOptions) (mergeResult, err
 		return mergeResult{}, err
 	}
 
+	if e.mergeNames != nil {
+		e.mergeNames.allowRawOverlap = e.cfg.RelaxRawMergeDuplicateOrder && rawBackgroundMerge(opts)
+	}
 	src, releaseSources, err := e.pinMergeSourcesLocked(ctx)
 	if err != nil {
 		e.mu.Unlock()

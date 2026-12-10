@@ -49,10 +49,22 @@ func mergeOrderBlocker(reason string, p *part) pressureMergeBlocker {
 		first: first, last: last, bounded: bounded}
 }
 
+func unknownOrRolledMetricPart(p *part) bool {
+	return !p.rollupKnown || activeTiers(p.rollup)
+}
+
+func (e *Engine) canReorderRawMergeDuplicates(selected, outputs []*part) bool {
+	return e.mergeNames != nil && e.mergeNames.allowRawOverlap &&
+		len(e.foreign) == 0 && len(e.foreignParts) == 0 &&
+		!slices.ContainsFunc(selected, unknownOrRolledMetricPart) &&
+		!slices.ContainsFunc(outputs, unknownOrRolledMetricPart)
+}
+
 func (e *Engine) pressureMergeBlockerLocked(selected, outputs []*part) pressureMergeBlocker {
 	if !e.twoPressureGenerations() || len(selected) == 0 {
 		return pressureMergeBlocker{}
 	}
+	anyWinner := e.canReorderRawMergeDuplicates(selected, outputs)
 	var err error
 	outputs, err = e.pressureMergeOutputs(selected, outputs)
 	if err != nil {
@@ -68,7 +80,8 @@ func (e *Engine) pressureMergeBlockerLocked(selected, outputs []*part) pressureM
 		oldest = min(oldest, p.prefix)
 	}
 	for _, p := range e.readablePartsLocked() {
-		if p.prefix <= oldest || slices.Contains(selected, p) {
+		if p.prefix <= oldest || slices.Contains(selected, p) ||
+			anyWinner && p.pending == nil && !unknownOrRolledMetricPart(p) {
 			continue
 		}
 		if mergeExcludedOverlap(selected, outputs, p) {

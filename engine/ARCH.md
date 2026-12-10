@@ -2417,3 +2417,9 @@ names independent of worker completion order. A secondary candidate can include 
 newer parts from the same unclaimed inventory before admission. At full fan-in it replaces
 the oldest input, then rechecks precedence, independence and size. Memory pricing and
 watermark preparation use the repaired group.
+
+
+Standalone file stores can relax duplicate precedence for ordinary background
+compaction of parts with explicit raw markers. The choice lives on the merge's
+namespace ticket so planning and publication apply the same rule. Unknown layouts,
+rollup representatives and pending generations still pass the original checks.

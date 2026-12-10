@@ -13,8 +13,9 @@ var errMergeNamesExhausted = errors.New("engine: merge part namespace exhausted"
 
 // mergePartNames retains no generation memory after its owner publishes.
 type mergePartNames struct {
-	names          *partid.Sequence
-	floor, ceiling string
+	names           *partid.Sequence
+	floor, ceiling  string
+	allowRawOverlap bool
 }
 
 func (e *Engine) prepareMergeSnapshotLocked(ctx context.Context) error {
