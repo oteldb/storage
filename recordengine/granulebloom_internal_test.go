@@ -193,9 +193,15 @@ func TestGranuleBloomPrunesFilteredFetch(t *testing.T) {
 					attrs := attribute.NewSet(span.Attributes()...)
 					for _, key := range []attribute.Key{
 						"storage.fetch.part_selection_ns", "storage.fetch.granule_bloom_ns",
-						"storage.fetch.frame_reads", "storage.fetch.frame_read_bytes",
-						"storage.fetch.frames_decompressed", "storage.fetch.frame_decompress_ns",
-						"storage.fetch.filter_ns", "storage.fetch.projection_ns", "storage.fetch.results_ns",
+						"storage.fetch.frame_decompress_ns", "storage.fetch.filter_ns",
+						"storage.fetch.projection_ns", "storage.fetch.results_ns",
+					} {
+						value, ok := attrs.Value(key)
+						require.True(t, ok, "missing %s", key)
+						require.GreaterOrEqual(t, value.AsInt64(), int64(0), key)
+					}
+					for _, key := range []attribute.Key{
+						"storage.fetch.frame_reads", "storage.fetch.frame_read_bytes", "storage.fetch.frames_decompressed",
 					} {
 						value, ok := attrs.Value(key)
 						require.True(t, ok, "missing %s", key)

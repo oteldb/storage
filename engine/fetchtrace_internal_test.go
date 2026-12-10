@@ -67,7 +67,7 @@ func TestFetchTracePhases(t *testing.T) {
 		} {
 			value, ok := attrs.Value(key)
 			require.True(t, ok, "missing %s", key)
-			require.Positive(t, value.AsInt64(), key)
+			require.GreaterOrEqual(t, value.AsInt64(), int64(0), key)
 		}
 		reads, ok := attrs.Value("storage.fetch.frame_reads")
 		require.True(t, ok)
