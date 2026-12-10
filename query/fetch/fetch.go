@@ -81,6 +81,9 @@ type Request struct {
 	// approximate index like a bloom is re-checked by the requester). False ⇒ the fetcher need
 	// not apply them at all (pure fetch-all; the caller filters).
 	AllConditions bool
+	// ConcurrentConditions permits concurrent calls to Condition.Match within one fetch.
+	// Leave false for callbacks with private mutable scratch.
+	ConcurrentConditions bool
 	// BloomHints are additional required tokens used to prune whole parts. The caller
 	// verifies the row predicate on any returned candidates.
 	BloomHints []BloomHint

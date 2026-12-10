@@ -64,6 +64,12 @@ func (p *fetchPlan) readRangedFilteredPart(
 	if !ok {
 		return false, nil
 	}
+	return p.scanRangedFilteredPart(ctx, part, bounds, reserve, onlyIfPruned)
+}
+
+func (p *fetchPlan) scanRangedFilteredPart(
+	ctx context.Context, part *part, bounds rangedFilterBounds, reserve func(int64) error, onlyIfPruned bool,
+) (bool, error) {
 	rejects, held := p.granuleBloomRejects(ctx, part, fetchAdd(bounds.timestamps, fetchAdd(bounds.filter, bounds.payload)))
 	defer p.memory.release(held)
 	if onlyIfPruned && len(rejects) == 0 {

@@ -27,25 +27,32 @@ func (p *fetchPlan) readBudgetedParts(ctx context.Context) error {
 	defer discard()
 
 	parallel := len(p.liveParts) > 1 && runtime.GOMAXPROCS(0) > 1
-	for i, part := range p.liveParts {
+	readers := 1
+	if p.concurrentConditions && len(p.conds) > 0 {
+		readers = min(maxPartReaders, runtime.GOMAXPROCS(0))
+	}
+	for i := 0; i < len(p.liveParts); {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var ready preparedPart
-		if next != nil {
-			ready = <-next
-			next = nil
-			if err := ctx.Err(); err != nil {
-				p.memory.release(ready.held)
+		if next == nil && readers > 1 {
+			consumed, retrySerial, err := p.tryParallelFilteredParts(ctx, p.liveParts[i:], readers)
+			if err != nil {
 				return err
 			}
-			if ready.bulkOutput > 0 && !p.memory.hasRoom(ready.bulkOutput) {
-				p.memory.release(ready.held)
-				ready = preparedPart{}
+			if retrySerial {
+				readers = 1
+			}
+			if consumed > 0 {
+				i += consumed
+				continue
 			}
 		}
-		if ready.held > 0 && ready.err == nil {
-			p.partsReadAhead++
+		part := p.liveParts[i]
+		ready, err := p.takePrefetchedPart(ctx, next)
+		next = nil
+		if err != nil {
+			return err
 		}
 		if parallel && i+1 < len(p.liveParts) && ready.err == nil {
 			next = p.prefetchPart(ctx, p.liveParts[i+1])
@@ -54,13 +61,33 @@ func (p *fetchPlan) readBudgetedParts(ctx context.Context) error {
 		if next != nil {
 			p.memory.dropReadAhead = discard
 		}
-		err := p.readBudgetedPart(ctx, part, ready)
+		err = p.readBudgetedPart(ctx, part, ready)
 		p.memory.dropReadAhead = nil
 		if err != nil {
 			return err
 		}
+		i++
 	}
 	return nil
+}
+
+func (p *fetchPlan) takePrefetchedPart(ctx context.Context, next <-chan preparedPart) (preparedPart, error) {
+	if next == nil {
+		return preparedPart{}, nil
+	}
+	ready := <-next
+	if err := ctx.Err(); err != nil {
+		p.memory.release(ready.held)
+		return preparedPart{}, err
+	}
+	if ready.bulkOutput > 0 && !p.memory.hasRoom(ready.bulkOutput) {
+		p.memory.release(ready.held)
+		return preparedPart{}, nil
+	}
+	if ready.held > 0 && ready.err == nil {
+		p.partsReadAhead++
+	}
+	return ready, nil
 }
 
 func (p *fetchPlan) prefetchPart(ctx context.Context, part *part) <-chan preparedPart {

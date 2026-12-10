@@ -421,6 +421,10 @@ phases. Frame counts and bytes cover ranged column data, including read-ahead, a
 to the storage backend, which may serve them from cache. Timings can overlap or exceed elapsed time
 when workers run concurrently. The engines report one set of attributes per fetch.
 
+Record fetches report `storage.parts_read_parallel` for parts assembled from parallel scans,
+`storage.read_parallel_workers` for the widest group including the caller, and
+`storage.read_parallel_fallbacks` for retries after memory admission fails.
+
 **Long memory waits.** Pools are `build`, `merge` and `decode`; operations are `flush`, `merge`
 and `query`. These labels contain no tenant, series, object key or request ID. A wait older than
 one second emits `memory admission wait is slow` while still blocked. The warning includes raw

@@ -849,6 +849,17 @@ The read-ahead allowance is at most 16 MiB and one eighth of each remaining read
 allocations can reclaim the allowance. Ranged scans, fixed-width ID lookups, and top-N use their
 selective reads.
 
+Budgeted ranged filter scans can also read a consecutive group of large surviving parts together.
+The estimated rows and stored predicate bytes in the time window determine eligibility. The fetch
+starts extra readers only when the query and shared budgets have room for the decode workspaces.
+The caller reads one part, with at most three additional readers under a process-wide slot limit.
+Each reader owns its cursors, predicate memos and partial results, and prunes granules inside its
+part. Assembly follows part order to preserve rows tied at the same timestamp. Uncommitted results
+are released on an admission failure and the rest of the fetch continues serially.
+
+The split read RPC reconstructs concurrency-safe predicate callbacks. Direct callers can declare
+that property with `fetch.Request.ConcurrentConditions`.
+
 A body search projecting body touches just `ts`+`body`. Distribution bulk-appends in-window ranges,
 filters in place, and skips the sort when already ts-ordered. Bloom pruning re-checks per row after the
 skip ([`../index/ARCH.md`](../index/ARCH.md)).

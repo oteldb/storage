@@ -661,6 +661,9 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 			pf.Add("parts_pruned_range", int64(plan.partsPrunedRange))
 			pf.Add("parts_live", int64(len(plan.liveParts)))
 			pf.Add("parts_read_ahead", int64(plan.partsReadAhead))
+			pf.Add("parts_read_parallel", int64(plan.partsReadParallel))
+			pf.Add("read_parallel_workers", int64(plan.parallelWorkers))
+			pf.Add("read_parallel_fallbacks", int64(plan.parallelFallbacks))
 			pf.Add("parts_filtered_ranged", int64(plan.partsFilteredRanged))
 			pf.Add("ranged_filter_rows", plan.rangedFilterRows)
 			pf.Add("granule_bloom_rows_skipped", plan.granuleBloomRowsSkipped)
@@ -1204,6 +1207,7 @@ type fetchPlan struct {
 	// matter relative to per-part fixed costs (decompression, bloom decode, stream setup).
 	partsTotal, partsPrunedTime, partsPrunedBloom, partsPrunedRange int
 	partsReadAhead                                                  int
+	partsReadParallel, parallelWorkers, parallelFallbacks           int
 	partsFilteredRanged                                             int
 	rangedFilterRows                                                int64
 	granuleBloomRowsSkipped                                         int64
@@ -1218,9 +1222,10 @@ type fetchPlan struct {
 
 	// Filtered path (AllConditions with conditions): conds are applied during the part scan so only
 	// matching rows materialize; condSel is the columns those conditions read (see fetchlazy.go).
-	conds      []fetch.Condition
-	bloomHints []fetch.BloomHint
-	condSel    colSel
+	conds                []fetch.Condition
+	concurrentConditions bool
+	bloomHints           []fetch.BloomHint
+	condSel              colSel
 
 	// headRows is each stream's head/flushing-seeded prefix length, captured before the part scan
 	// appends to the accumulator. The post-scan filter applies the conditions to that prefix only —
@@ -1304,6 +1309,7 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		// the sets: an embedder that hands over an unsorted set then pays a sort, not wrong rows.
 		r.Conditions = fetch.NormalizeConditions(r.Conditions)
 		p.conds = r.Conditions
+		p.concurrentConditions = r.ConcurrentConditions
 		p.memoScratch = make([][]uint8, len(r.Conditions))
 	}
 
