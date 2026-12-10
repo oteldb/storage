@@ -404,7 +404,22 @@ are fuzzed against it.
 
 ### Response compression
 
-A fetch response body is compressed **whole** with zstd (`cluster/wire.go`), negotiated as ordinary
+Router reads can offer `X-Oteldb-Fetch-Stream: 1` for raw metrics and unlimited logs.
+An owner echoes the header only for a framed response. Old peers, small reads, ordered log limits,
+and EXPLAIN ANALYZE keep the ordinary response. The replica hedge opens through the first batch,
+cancels losing streams, and keeps the selected stream under the query lifetime.
+
+The framed response packs existing batch payloads into roughly 256 KiB groups, also limiting a
+group to 256 batches. An individual metric series stays intact because the shard merge expects one
+batch per series. Large log batches are sliced at row boundaries, with at most 1,024 rows per
+slice. These are targets for the transport; the record engine can still accumulate the scan before
+serialization. A one-byte frame kind and a big-endian uint32 payload length delimit each group.
+Data frames can be raw or independently zstd-compressed. Only the explicit end frame means
+success. A wire failure or a typed budget refusal after data fails the query, since replaying a
+prefix from a replica would duplicate records or samples. The reader charges inflated frame bytes
+to the query budget and closes the response when the consumer stops.
+
+A buffered fetch response body is compressed **whole** with zstd (`cluster/wire.go`), negotiated as ordinary
 HTTP content coding: the requester advertises `Accept-Encoding: zstd`, the peer answers
 `Content-Encoding: zstd` or plaintext. Nothing about *what* is on the wire changes — the batch
 encoding above is untouched — so the two sides need agree on nothing but the coding, and a

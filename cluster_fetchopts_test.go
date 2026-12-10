@@ -16,7 +16,7 @@ import (
 	"github.com/oteldb/storage/signal/log"
 )
 
-func peerOptionsStore(tb testing.TB, rows int) (*Storage, fetch.Fetcher) {
+func peerOptionsStore(tb testing.TB, rows int) (*Storage, *cluster.RemoteFetcher) {
 	tb.Helper()
 	s, err := InMemory()
 	require.NoError(tb, err)
@@ -38,9 +38,42 @@ func peerOptionsStore(tb testing.TB, rows int) (*Storage, fetch.Fetcher) {
 	eng, err := s.logEngineFor("default")
 	require.NoError(tb, err)
 	require.NoError(tb, eng.Flush(context.Background()))
-	srv := httptest.NewServer(cluster.NewReadHandler(s.serveFetch))
+	srv := httptest.NewServer(cluster.NewIteratorReadHandler(s.serveFetchIterator))
 	tb.Cleanup(srv.Close)
 	return s, cluster.NewRemoteFetcher(signal.Log, strings.TrimPrefix(srv.URL, "http://"), srv.Client())
+}
+
+func TestPeerFetchStreamsFlushedLogs(t *testing.T) {
+	t.Parallel()
+
+	const rows = 1024
+	_, remote := peerOptionsStore(t, rows)
+	r := fetch.Request{Tenant: "default", Start: 1, End: rows}
+	wantIt, err := remote.Fetch(t.Context(), r)
+	require.NoError(t, err)
+	want, err := fetch.Drain(t.Context(), wantIt)
+	require.NoError(t, err)
+	require.Len(t, want, 2)
+
+	streamIt, err := remote.FetchStream(t.Context(), r)
+	require.NoError(t, err)
+	got, err := fetch.Drain(t.Context(), streamIt)
+	require.NoError(t, err)
+	require.Greater(t, len(got), len(want))
+
+	for _, w := range want {
+		var ts []int64
+		for _, b := range got {
+			if b.ID != w.ID {
+				continue
+			}
+			attrs, ok := b.Column("attrs")
+			require.True(t, ok)
+			require.Len(t, attrs.Bytes, len(b.Timestamps))
+			ts = append(ts, b.Timestamps...)
+		}
+		require.Equal(t, w.Timestamps, ts)
+	}
 }
 
 func TestPeerFetchOptions(t *testing.T) {

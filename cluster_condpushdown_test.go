@@ -39,7 +39,7 @@ func servePeerFetch(t *testing.T, s *Storage, sig signal.Signal) fetch.Fetcher {
 	t.Helper()
 
 	mux := http.NewServeMux()
-	mux.Handle(cluster.ReadPath, cluster.NewReadHandler(s.serveFetch))
+	mux.Handle(cluster.ReadPath, cluster.NewIteratorReadHandler(s.serveFetchIterator))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 

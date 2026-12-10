@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -14,6 +15,26 @@ import (
 )
 
 var errTransient = errors.New("transient")
+
+func TestHedgeDiscardsLosingSuccess(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		discarded := make(chan int, 2)
+		got, err := retry.HedgeWithDiscard(t.Context(), retry.Policy{HedgeDelay: time.Nanosecond}, []func(context.Context) (int, error){
+			func(ctx context.Context) (int, error) {
+				<-ctx.Done()
+				return 1, nil
+			},
+			func(context.Context) (int, error) { return 2, nil },
+		}, func(n int) { discarded <- n })
+		require.NoError(t, err)
+		require.Equal(t, 2, got)
+		synctest.Wait()
+		require.Len(t, discarded, 1)
+		require.Equal(t, 1, <-discarded)
+	})
+}
 
 func TestDoSucceedsFirstTry(t *testing.T) {
 	t.Parallel()

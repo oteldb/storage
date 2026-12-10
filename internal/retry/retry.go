@@ -164,6 +164,26 @@ func Do[T any](ctx context.Context, p Policy, fn func(context.Context) (T, error
 // — several may run at once. With one thunk it degrades to a single [Policy.PerTryTimeout]-bounded
 // call.
 func Hedge[T any](ctx context.Context, p Policy, thunks []func(context.Context) (T, error)) (T, error) {
+	return hedge(ctx, p, thunks, nil)
+}
+
+// HedgeWithDiscard disposes of successful losing results when a result owns a resource.
+// The winner is transferred to the caller.
+func HedgeWithDiscard[T any](
+	ctx context.Context,
+	p Policy,
+	thunks []func(context.Context) (T, error),
+	discard func(T),
+) (T, error) {
+	return hedge(ctx, p, thunks, discard)
+}
+
+type hedgeResult[T any] struct {
+	v   T
+	err error
+}
+
+func hedge[T any](ctx context.Context, p Policy, thunks []func(context.Context) (T, error), discard func(T)) (T, error) {
 	var zero T
 
 	if len(thunks) == 0 {
@@ -171,19 +191,17 @@ func Hedge[T any](ctx context.Context, p Policy, thunks []func(context.Context) 
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel() // first success / return aborts every still-running attempt
 
-	type res struct {
-		v   T
-		err error
-	}
-
-	done := make(chan res, len(thunks)) // buffered: losers never block on send after we return
+	done := make(chan hedgeResult[T], len(thunks)) // buffered: losers never block on send after we return
 
 	var (
 		next     int
 		inFlight int
 	)
+	defer func() {
+		cancel()
+		discardPending(done, inFlight, discard)
+	}()
 
 	launch := func() {
 		i := next
@@ -200,7 +218,7 @@ func Hedge[T any](ctx context.Context, p Policy, thunks []func(context.Context) 
 				p.OnResult(i, err)
 			}
 
-			done <- res{v, err}
+			done <- hedgeResult[T]{v, err}
 		}()
 	}
 
@@ -264,6 +282,20 @@ func Hedge[T any](ctx context.Context, p Policy, thunks []func(context.Context) 
 	}
 
 	return zero, lastErr
+}
+
+func discardPending[T any](done <-chan hedgeResult[T], n int, discard func(T)) {
+	if discard == nil || n == 0 {
+		return
+	}
+	go func() {
+		for range n {
+			r := <-done
+			if r.err == nil {
+				discard(r.v)
+			}
+		}
+	}()
 }
 
 // Repeat builds n identical thunks from one call, for hedging against a single endpoint (e.g. a

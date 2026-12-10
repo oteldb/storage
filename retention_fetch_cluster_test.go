@@ -34,7 +34,7 @@ func TestRetentionFetchRPC(t *testing.T) {
 	s.now = func() int64 { return 1000 }
 	writeRetentionSignals(t, s, "real", []int64{100, 800})
 	mux := http.NewServeMux()
-	mux.Handle(cluster.ReadPath, cluster.NewReadHandler(s.serveFetch))
+	mux.Handle(cluster.ReadPath, cluster.NewIteratorReadHandler(s.serveFetchIterator))
 	mux.Handle(cluster.AggregatePath, cluster.AggregateHandler(s.localAggregate))
 	mux.Handle(cluster.AggregateWindowPath, cluster.AggregateWindowHandler(s.localAggregateWindow))
 	server := httptest.NewServer(mux)
