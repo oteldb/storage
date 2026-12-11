@@ -10,6 +10,11 @@ default to two generations and rotate the active head at half its resident budge
 a shared-series catalog, two generations, and a local WAL. Catalog layout selection preserves
 legacy per-part metadata during reopen.
 
+Cumulative counter ingestion can supply a start timestamp. When it proves a restart by falling
+strictly between the series watermark and the next sample, admission writes a zero and the sample
+together. Both rows use normal durability, compaction, retention and query paths. Admission counts
+only the supplied point in its result, while head memory accounts for both. Raw reads see the zero.
+
 ## Locking discipline (shared with `recordengine`)
 
 `internal/engineguard` separates catalog ownership, writer ordering and reader-visible state.

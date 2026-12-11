@@ -101,6 +101,47 @@ func TestWriteProjectedMetricsLifecycle(t *testing.T) {
 	require.Zero(t, write(9), "the active head reuses its identities after the rejected reset")
 }
 
+func TestWriteProjectedMetricsCounterRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, err := InMemory()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close(context.WithoutCancel(ctx))) })
+	var p pdataconv.MetricsProjector
+	for _, sample := range []struct{ start, time pcommon.Timestamp }{{1, 10}, {20, 30}, {20, 40}} {
+		md := pmetric.NewMetrics()
+		metrics := md.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics()
+		gauge := metrics.AppendEmpty()
+		gauge.SetName("gauge")
+		g := gauge.SetEmptyGauge().DataPoints().AppendEmpty()
+		g.SetTimestamp(sample.time)
+		g.SetStartTimestamp(sample.start)
+		g.SetIntValue(5)
+		counter := metrics.AppendEmpty()
+		counter.SetName("counter")
+		sum := counter.SetEmptySum()
+		sum.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+		sum.SetIsMonotonic(true)
+		c := sum.DataPoints().AppendEmpty()
+		c.SetTimestamp(sample.time)
+		c.SetStartTimestamp(sample.start)
+		c.SetIntValue(5)
+		require.True(t, p.Prepare(md))
+		got, err := s.WriteProjectedMetrics(ctx, p.Project)
+		p.Reset()
+		require.NoError(t, err)
+		require.EqualValues(t, 2, got.Accepted)
+	}
+	eng := mustEngine(s.engineFor("default"))
+	c := queryEngine(t, eng, nameMatcher("counter"))
+	require.Len(t, c, 1)
+	require.Equal(t, []int64{10, 20, 30, 40}, c[0].Timestamps)
+	require.Equal(t, []float64{5, 0, 5, 5}, c[0].Values)
+	g := queryEngine(t, eng, nameMatcher("gauge"))
+	require.Len(t, g, 1)
+	require.Equal(t, []int64{10, 30, 40}, g[0].Timestamps)
+}
+
 func TestWriteProjectedMetricsPolicies(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

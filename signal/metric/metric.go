@@ -91,6 +91,8 @@ type Batch struct {
 	Values []float64
 	// StartTs optionally carries start timestamps for externally projected batches.
 	StartTs []int64
+	// CumulativeCounter enables the use of start timestamps for this batch's samples.
+	CumulativeCounter bool
 
 	base   Identity      // resource/scope/metric fields shared by every point
 	points []NumberPoint // the metric's points (aliases the source Metrics)
@@ -101,6 +103,18 @@ var batchPool = sync.Pool{New: func() any { return &Batch{} }}
 
 // Len returns the number of points in the batch.
 func (b *Batch) Len() int { return len(b.IDs) }
+
+// CounterStart returns a known start strictly before the sample, or zero.
+func (b *Batch) CounterStart(i int) int64 {
+	if !b.CumulativeCounter {
+		return 0
+	}
+	start := b.Sample(i).StartTs
+	if start <= 0 || start >= b.Ts[i] {
+		return 0
+	}
+	return start
+}
 
 // Resource is the batch's source resource (for tenant routing).
 func (b *Batch) Resource() signal.Resource { return b.base.Series.Resource }
@@ -189,6 +203,7 @@ func Project(md Metrics, emit func(*Batch)) (accepted int) {
 
 				b.base.Name, b.base.Unit, b.base.Kind = m.Name, m.Unit, m.Kind
 				b.base.Temporality, b.base.Monotonic = m.Temporality, m.Monotonic
+				b.CumulativeCounter = m.Kind == KindSum && m.Temporality == TemporalityCumulative && m.Monotonic
 				p.setMetric(m)
 
 				b.IDs, b.Ts, b.Values = b.IDs[:0], b.Ts[:0], b.Values[:0]

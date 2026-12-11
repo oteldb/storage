@@ -565,6 +565,9 @@ func (e *Engine) Append(s signal.Series, ts int64, value float64) (bool, error) 
 func (e *Engine) AppendBatch(
 	ids []signal.SeriesID, ts []int64, values, sf []float64, materialize func(i int) signal.Series, limits AppendLimits,
 ) (AppendResult, error) {
+	if len(limits.CounterStarts) != 0 && len(limits.CounterStarts) != len(ids) {
+		return AppendResult{}, errors.New("counter start timestamps do not match samples")
+	}
 	if err := e.refuseWrite(); err != nil {
 		return AppendResult{}, err
 	}
@@ -623,6 +626,7 @@ func (e *Engine) AppendBatch(
 
 	for i := range ids {
 		bi = i
+		limits.selectCounterStart(i)
 
 		w := float64(1)
 		if sf != nil {
@@ -1655,6 +1659,10 @@ func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) (accepted []byte
 	limits = e.diskOverflowLimits(limits, e.walB, true)
 
 	byID := make(map[signal.SeriesID]signal.Series)
+	var hint struct {
+		id               signal.SeriesID
+		start, timestamp int64
+	}
 
 	// admit decides one series' run of samples. sf is the run's per-sample lossy-sampling weights, or
 	// nil for an unsampled run; it is carried through to the head and back out into the replicated
@@ -1668,6 +1676,13 @@ func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) (accepted []byte
 			if sf != nil {
 				w = sf[i]
 			}
+			limits.counterStart = 0
+			if hint.start != 0 {
+				if hint.id == id && hint.timestamp == ts[i] {
+					limits.counterStart = hint.start
+				}
+				hint.start = 0
+			}
 
 			// The primary is the shard's single authority, so it makes the admission decision here;
 			// secondaries apply the accepted set verbatim via ApplyReplicated.
@@ -1676,6 +1691,10 @@ func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) (accepted []byte
 	}
 
 	if err := wal.Replay(data, wal.Handlers{
+		OnCounterStart: func(id signal.SeriesID, start, timestamp int64) error {
+			hint.id, hint.start, hint.timestamp = id, start, timestamp
+			return nil
+		},
 		OnSeries: func(id signal.SeriesID, s signal.Series) error {
 			if err := e.preloadOneDiskSeriesLocked(id); err != nil {
 				return err
