@@ -433,7 +433,7 @@ func (s *Storage) startCluster(ctx context.Context, cfg *cluster.Config) error {
 	mux.Handle(replica.ReplicatePath, rp.Handler())               // secondary: trusting apply
 	mux.Handle(cluster.PrimaryWritePath, s.primaryWriteHandler()) // primary: OOO apply + replicate
 	// read fan-out across metric/log/trace/profile signals.
-	mux.Handle(cluster.ReadPath, cluster.NewReadHandler(s.serveFetch, s.clusterOpts...))
+	mux.Handle(cluster.ReadPath, cluster.NewIteratorReadHandler(s.serveFetchIterator, s.clusterOpts...))
 	// Metric aggregate pushdown: disjoint step buckets, and the overlapping-window variant.
 	mux.Handle(cluster.AggregatePath, cluster.AggregateHandler(s.localAggregate, s.clusterOpts...))
 	mux.Handle(cluster.AggregateWindowPath, cluster.AggregateWindowHandler(s.localAggregateWindow, s.clusterOpts...))
@@ -517,22 +517,35 @@ func (s *Storage) startCluster(ctx context.Context, cfg *cluster.Config) error {
 
 // localFetch serves a peer's fetch from the local engine, pushing down the (equality) matchers
 // it forwarded — the read-fan-out server's view of this node's data.
+//
+//nolint:unparam // Direct peer read tests use the default tenant.
 func (s *Storage) localFetch(ctx context.Context, tenant string, start, end int64, matchers []fetch.Matcher) ([]*fetch.Batch, error) {
-	plan, err := s.prepareLocalMetricRead(ctx, tenant, start, end)
-	if err != nil || plan.eng == nil {
+	it, err := s.localFetchIterator(ctx, tenant, start, end, matchers)
+	if err != nil {
 		return nil, err
+	}
+	return fetch.Drain(ctx, it)
+}
+
+func (s *Storage) localFetchIterator(
+	ctx context.Context,
+	tenant string,
+	start, end int64,
+	matchers []fetch.Matcher,
+) (fetch.Iterator, error) {
+	plan, err := s.prepareLocalMetricRead(ctx, tenant, start, end)
+	if err != nil {
+		return nil, err
+	}
+	if plan.eng == nil {
+		return fetch.NewSliceIterator(nil), nil
 	}
 	plan.request.Matchers = matchers
 	plan.request.Recycle = true
 
 	// Recycle: the read handler serializes the batches and discards them, so it releases them right
 	// after — recycling this node's result buffers across fan-out reads.
-	it, err := plan.eng.Fetch(ctx, plan.request)
-	if err != nil {
-		return nil, err
-	}
-
-	return fetch.Drain(ctx, it)
+	return plan.eng.Fetch(ctx, plan.request)
 }
 
 // clusterFetcherFor returns the read seam for one tenant in cluster mode. A tenant's series are
@@ -967,20 +980,27 @@ func mergeBucketLists(a, b []engine.BucketAgg) []engine.BucketAgg {
 	return out
 }
 
-// serveFetch serves a peer's read RPC from the local store, dispatching on the request's signal —
-// the receiving side of [cluster.NewReadHandler].
-func (s *Storage) serveFetch(ctx context.Context, r fetch.Request) ([]*fetch.Batch, error) {
+// serveFetchIterator serves a peer's read RPC from the local store.
+func (s *Storage) serveFetchIterator(ctx context.Context, r fetch.Request) (fetch.Iterator, error) {
 	if r.Signal == signal.Metric {
-		return s.localFetch(ctx, string(r.Tenant), r.Start, r.End, r.Matchers)
+		return s.localFetchIterator(ctx, string(r.Tenant), r.Start, r.End, r.Matchers)
 	}
 
-	return s.localRecordFetch(ctx, r)
+	return s.localRecordFetchIterator(ctx, r)
 }
 
 // localRecordFetch serves a peer's fetch for one record signal (logs, traces, or profiles) from the
 // local engine. It applies the forwarded stream matchers and exact column conditions, and uses
 // required tokens for part pruning.
 func (s *Storage) localRecordFetch(ctx context.Context, r fetch.Request) ([]*fetch.Batch, error) {
+	it, err := s.localRecordFetchIterator(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return fetch.Drain(ctx, it)
+}
+
+func (s *Storage) localRecordFetchIterator(ctx context.Context, r fetch.Request) (fetch.Iterator, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -995,7 +1015,7 @@ func (s *Storage) localRecordFetch(ctx context.Context, r fetch.Request) ([]*fet
 
 	r = s.clampRead(ctx, sig, tid, r)
 	if r.Start > r.End {
-		return nil, nil
+		return fetch.NewSliceIterator(nil), nil
 	}
 
 	eng, ok := s.lookupRecordEngine(sig, tid)
@@ -1003,12 +1023,7 @@ func (s *Storage) localRecordFetch(ctx context.Context, r fetch.Request) ([]*fet
 		return nil, err
 	}
 
-	it, err := eng.Fetch(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-
-	return fetch.Drain(ctx, it)
+	return eng.Fetch(ctx, r)
 }
 
 // clusterLogFetcherFor returns the log read seam for one tenant in cluster mode: local if this

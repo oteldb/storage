@@ -23,6 +23,8 @@ import (
 const (
 	ReadPath   = "/internal/fetch"
 	httpScheme = "http"
+
+	logBodyProjectionHeader = "X-Oteldb-Log-Body-Projection"
 )
 
 // The cluster read RPC carries a tenant, a time window, and the serializable *hints* of the
@@ -72,7 +74,11 @@ func takeString(data []byte) (string, []byte, error) {
 // Lossy-sampling weights follow as an append-only trailer, written only when some batch carries
 // them; see [appendScaleFactors] for the shape and its mixed-version behavior.
 func EncodeBatches(batches []*fetch.Batch) []byte {
-	buf := binary.AppendUvarint(nil, uint64(len(batches)))
+	return appendMetricBatches(nil, batches)
+}
+
+func appendMetricBatches(dst []byte, batches []*fetch.Batch) []byte {
+	buf := binary.AppendUvarint(dst, uint64(len(batches)))
 	for _, b := range batches {
 		enc := b.Series.AppendHashInput(nil)
 		buf = binary.AppendUvarint(buf, uint64(len(enc)))
@@ -151,7 +157,11 @@ const (
 // than an untagged int64 column: an empty column of any kind would otherwise arrive as an empty
 // int64 one.
 func EncodeLogBatches(batches []*fetch.Batch) ([]byte, error) {
-	buf := binary.AppendUvarint(nil, uint64(len(batches)))
+	return appendLogBatches(nil, batches)
+}
+
+func appendLogBatches(dst []byte, batches []*fetch.Batch) ([]byte, error) {
+	buf := binary.AppendUvarint(dst, uint64(len(batches)))
 	for _, b := range batches {
 		enc := b.Series.AppendHashInput(nil)
 		buf = binary.AppendUvarint(buf, uint64(len(enc)))
@@ -359,6 +369,9 @@ type FetchFunc func(ctx context.Context, tenant string, start, end int64, matche
 // so a peer prunes by them instead of scanning its whole window.
 type RequestFetchFunc func(ctx context.Context, r fetch.Request) ([]*fetch.Batch, error)
 
+// IteratorFetchFunc opens the local iterator for a decoded read RPC.
+type IteratorFetchFunc func(ctx context.Context, r fetch.Request) (fetch.Iterator, error)
+
 // ReadHandler returns the HTTP handler that serves fetches from the local store, reconstructing
 // the pushed-down equality matchers and dispatching to the metric, log, trace, or profile fetch by
 // the request's signal. Column conditions cannot reach a [FetchFunc], so a peer served this way
@@ -385,6 +398,21 @@ func ReadHandler(metricFn, logFn, traceFn, profileFn FetchFunc, opts ...Option) 
 // the request's pushed-down matchers and column conditions and encoding the result with the codec
 // matching its signal (samples for metrics, columns for the record signals). Mount it at [ReadPath].
 func NewReadHandler(fetchFn RequestFetchFunc, opts ...Option) http.Handler {
+	return newReadHandler(fetchFn, nil, opts...)
+}
+
+// NewIteratorReadHandler serves a local fetch iterator and negotiates streaming with newer peers.
+func NewIteratorReadHandler(open IteratorFetchFunc, opts ...Option) http.Handler {
+	return newReadHandler(func(ctx context.Context, r fetch.Request) ([]*fetch.Batch, error) {
+		it, err := open(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		return fetch.Drain(ctx, it)
+	}, open, opts...)
+}
+
+func newReadHandler(fetchFn RequestFetchFunc, open IteratorFetchFunc, opts ...Option) http.Handler {
 	o := resolveOpts(opts)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -410,10 +438,13 @@ func NewReadHandler(fetchFn RequestFetchFunc, opts ...Option) http.Handler {
 
 		sig := decoded.Signal
 		fetchReq := decoded.Request()
+		if sig == signal.Log {
+			fetchReq.LogBodyProjectionLabels = logBodyProjectionLabels(req.Header)
+		}
 
-		encode := func(b []*fetch.Batch) ([]byte, error) { return EncodeBatches(b), nil }
+		encode := func(dst []byte, b []*fetch.Batch) ([]byte, error) { return appendMetricBatches(dst, b), nil }
 		if sig != signal.Metric { // log, trace and profile share the column codec
-			encode = EncodeLogBatches
+			encode = appendLogBatches
 		}
 
 		ctx := obs.ExtractHTTP(req.Context(), req.Header) // join the caller's trace (peer fetch spans nest)
@@ -430,6 +461,10 @@ func NewReadHandler(fetchFn RequestFetchFunc, opts ...Option) http.Handler {
 		if req.Header.Get(profileHeader) == "1" {
 			ctx, coll = profile.WithCollector(ctx)
 		}
+		if open != nil && coll == nil && req.Header.Get(fetchStreamHeader) == fetchStreamVersion && supportsStream(sig) {
+			err = streamFetchResponse(ctx, w, req, fetchReq, open, encode)
+			return
+		}
 
 		var batches []*fetch.Batch
 		batches, err = fetchFn(ctx, fetchReq)
@@ -442,7 +477,7 @@ func NewReadHandler(fetchFn RequestFetchFunc, opts ...Option) http.Handler {
 		span.SetAttributes(attribute.Int("storage.rows", len(batches)))
 
 		var out []byte
-		out, err = encode(batches)
+		out, err = encode(nil, batches)
 
 		// The batches are now serialized into out and no longer needed — release them so a producing
 		// engine recycles their buffers (a no-op for batches without a release hook).
@@ -549,6 +584,16 @@ func needsUnlimitedFetch(batches []*fetch.Batch, r fetch.Request) bool {
 }
 
 func (f *RemoteFetcher) fetchBatches(ctx context.Context, wire FetchRequest) ([]*fetch.Batch, error) {
+	resp, err := f.openResponse(ctx, wire, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	return f.decodeResponse(ctx, resp)
+}
+
+func (f *RemoteFetcher) openResponse(ctx context.Context, wire FetchRequest, stream bool) (*http.Response, error) {
 	payload := wire.Encode()
 
 	u := (&url.URL{Scheme: httpScheme, Host: f.addr}).JoinPath(ReadPath)
@@ -559,21 +604,28 @@ func (f *RemoteFetcher) fetchBatches(ctx context.Context, wire FetchRequest) ([]
 
 	obs.InjectHTTP(ctx, req.Header) // carry the trace into the read fan-out
 	sendBudget(ctx, req.Header)     // and what the caller still has room to accept
+	for _, label := range wire.logBodyProjectionLabels {
+		req.Header.Add(logBodyProjectionHeader, url.PathEscape(label))
+	}
 	// Setting this also suppresses the transport's own transparent gzip, which would otherwise
 	// inflate the body before readBudgetedBody could charge it.
 	req.Header.Set(acceptEncodingHeader, encodingZSTD)
 
-	wantProfile := profile.Active(ctx)
-	if wantProfile {
+	if profile.Active(ctx) {
 		req.Header.Set(profileHeader, "1")
+	}
+	if stream {
+		req.Header.Set(fetchStreamHeader, fetchStreamVersion)
 	}
 
 	resp, err := f.client.Do(req)
 	if err != nil {
 		return nil, errors.Wrapf(err, "fetch from %q", f.addr)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	return resp, nil
+}
 
+func (f *RemoteFetcher) decodeResponse(ctx context.Context, resp *http.Response) ([]*fetch.Batch, error) {
 	body, releaseBody, err := readBudgetedBody(ctx, resp.Body, resp.ContentLength, zstdEncoded(resp.Header))
 	if err != nil {
 		return nil, err
@@ -586,19 +638,21 @@ func (f *RemoteFetcher) fetchBatches(ctx context.Context, wire FetchRequest) ([]
 		return nil, statusError(f.addr, "fetch", resp.StatusCode, body)
 	}
 
-	if wantProfile {
+	if profile.Active(ctx) {
 		body, err = f.graftProfile(ctx, body)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	decode := DecodeBatches
-	if f.sig != signal.Metric { // log and trace share the column codec
-		decode = DecodeLogBatches
-	}
+	return f.decodeBatches(body)
+}
 
-	return decode(body)
+func (f *RemoteFetcher) decodeBatches(body []byte) ([]*fetch.Batch, error) {
+	if f.sig == signal.Metric {
+		return DecodeBatches(body)
+	}
+	return DecodeLogBatches(body)
 }
 
 // graftProfile strips the [uvarint len][profile] frame the peer prepended (see [profileHeader]),

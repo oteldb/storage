@@ -706,6 +706,9 @@ func (e *Engine) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, 
 		span.RecordError(planErr)
 		return nil, planErr
 	}
+	if plan.logBodyOnly {
+		r.Projection = logBodyColumns
+	}
 
 	scanStart := timing.Start()
 	err := plan.readParts(ctx)
@@ -1188,6 +1191,7 @@ type fetchPlan struct {
 	// releaseBudget returns the plan's memory reservation. Always non-nil after planFetch, including
 	// on an unbudgeted read, so no caller needs a nil check on an error path.
 	releaseBudget func()
+	logBodyOnly   bool
 
 	e            *Engine
 	sel          colSel
@@ -1287,7 +1291,6 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 		memory: memory, releaseBudget: memory.done, timing: obs.FetchTraceFrom(ctx),
 
 		e:            e,
-		sel:          selectColumns(e.cfg.Schema, r),
 		ids:          ids,
 		accs:         make(map[signal.SeriesID]*recordCols),
 		identities:   e.head.series.View(),
@@ -1321,16 +1324,13 @@ func (e *Engine) planFetch(ctx context.Context, ids []signal.SeriesID, r fetch.R
 	if len(p.conds) == 0 && len(r.BloomHints) == 0 {
 		p.limit, p.reverse = r.Limit, r.Reverse
 	}
-	if p.limit > 0 || p.memory != nil {
-		p.seedCells = make([]int64, len(p.sel.bytes))
-	}
-
 	// Sorting once lets each part's planning join establish liveness.
 	p.sortedIDs = slices.Clone(ids)
 	slices.SortFunc(p.sortedIDs, signal.SeriesID.Compare)
 	partStart := p.timing.Start()
 	partRows := p.selectParts(e.readablePartsLocked(), r)
 	p.timing.End(obs.FetchPartSelection, partStart)
+	p.resolveColumns(r)
 
 	if p.limit > 0 {
 		err := p.seedLimitedHead()

@@ -82,18 +82,26 @@ func (f filterFetcher) Fetch(ctx context.Context, r Request) (Iterator, error) {
 		return nil, err
 	}
 
-	batches, err := Drain(ctx, it)
-	if err != nil {
-		return nil, err
-	}
-
 	if len(r.Matchers) == 0 && len(r.Conditions) == 0 && r.SecondPass == nil {
-		return NewSliceIterator(batches), nil
+		return it, nil
 	}
+	return &filterIterator{inner: it, request: r}, nil
+}
 
-	kept := batches[:0]
-	for _, b := range batches {
+type filterIterator struct {
+	inner   Iterator
+	request Request
+}
+
+func (i *filterIterator) Next(ctx context.Context) (*Batch, error) {
+	r := &i.request
+	for {
+		b, err := i.inner.Next(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if !MatchesSeries(b.Series, r.Matchers) {
+			b.Release()
 			continue
 		}
 
@@ -101,17 +109,20 @@ func (f filterFetcher) Fetch(ctx context.Context, r Request) (Iterator, error) {
 		// matched identities, so they are re-applied per row here. Without this a request whose
 		// whole predicate is a condition (trace-by-id) would keep the entire window.
 		if len(r.Conditions) > 0 && FilterRows(b, r.Conditions) == 0 {
+			b.Release()
 			continue
 		}
 
 		if r.SecondPass != nil && !r.SecondPass(b) {
+			b.Release()
 			continue
 		}
-
-		kept = append(kept, b)
+		return b, nil
 	}
+}
 
-	return NewSliceIterator(kept), nil
+func (i *filterIterator) Close() error {
+	return i.inner.Close()
 }
 
 // FilterSeries returns the identities of series satisfying every matcher, reusing the input's

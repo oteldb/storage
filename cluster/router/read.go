@@ -11,6 +11,7 @@ import (
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/retry"
 	"github.com/oteldb/storage/query/fetch"
+	"github.com/oteldb/storage/query/profile"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -35,7 +36,7 @@ import (
 func (r *Router) Fetcher(sig signal.Signal, shardKey signal.TenantID) fetch.Fetcher {
 	addrs := r.Owners(shardKey)
 
-	remotes := make([]fetch.Fetcher, len(addrs))
+	remotes := make([]*cluster.RemoteFetcher, len(addrs))
 	for i, addr := range addrs {
 		remotes[i] = cluster.NewRemoteFetcher(sig, addr, r.httpc, r.clusterOpts...)
 	}
@@ -110,7 +111,7 @@ type hedgedFetcher struct {
 	sig      signal.Signal
 	shardKey signal.TenantID
 	policy   retry.Policy
-	remotes  []fetch.Fetcher
+	remotes  []*cluster.RemoteFetcher
 }
 
 func (h hedgedFetcher) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iterator, err error) {
@@ -127,12 +128,19 @@ func (h hedgedFetcher) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iter
 	}
 
 	var disclaims cluster.Disclaims
+	stream := (h.sig == signal.Metric || h.sig == signal.Log && r.Limit <= 0) && !profile.Active(ctx)
 
 	thunks := make([]func(context.Context) (fetch.Iterator, error), len(h.remotes))
 	for i := range h.remotes {
 		f := h.remotes[i]
-		thunks[i] = func(ctx context.Context) (fetch.Iterator, error) {
-			it, err := f.Fetch(ctx, r)
+		thunks[i] = func(attempt context.Context) (fetch.Iterator, error) {
+			var it fetch.Iterator
+			var err error
+			if stream {
+				it, err = openFetchStream(ctx, attempt, f, r)
+			} else {
+				it, err = f.Fetch(attempt, r)
+			}
 			disclaims.Note(err)
 
 			return it, err
@@ -147,7 +155,7 @@ func (h hedgedFetcher) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iter
 		}
 	}
 
-	it, err := retry.Hedge(ctx, policy, thunks)
+	it, err := retry.HedgeWithDiscard(ctx, policy, thunks, func(it fetch.Iterator) { _ = it.Close() })
 
 	span.SetAttributes(
 		attribute.Int64("storage.rpc.owners_absent", disclaims.Absent()),

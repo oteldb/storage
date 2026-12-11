@@ -2,6 +2,8 @@ package cluster
 
 import (
 	"encoding/binary"
+	"net/http"
+	"net/url"
 	"slices"
 
 	"github.com/go-faster/errors"
@@ -31,6 +33,9 @@ func remoteFetchRequest(r fetch.Request) FetchRequest {
 	if projectionPreservesConditions(r) {
 		out.Projection = r.Projection
 	}
+	if projectionAllowsLogBody(r) {
+		out.logBodyProjectionLabels = r.LogBodyProjectionLabels
+	}
 	// Equality hints on conditions are necessary predicates, not equivalent predicates. Limiting
 	// their superset before the requester's recheck could discard rows that satisfy the full test.
 	if len(out.Equal) == len(r.Matchers) && len(r.Conditions) == 0 && len(out.BloomHints) == 0 && r.SecondPass == nil && r.Limit > 0 {
@@ -38,6 +43,34 @@ func remoteFetchRequest(r fetch.Request) FetchRequest {
 	}
 
 	return out
+}
+
+func logBodyProjectionLabels(header http.Header) []string {
+	values := header.Values(logBodyProjectionHeader)
+	if len(values) == 0 {
+		return nil
+	}
+	labels := make([]string, 0, len(values))
+	for _, v := range values {
+		label, err := url.PathUnescape(v)
+		if err != nil || label == "" {
+			return nil
+		}
+		labels = append(labels, label)
+	}
+	return labels
+}
+
+func projectionAllowsLogBody(r fetch.Request) bool {
+	if len(r.LogBodyProjectionLabels) == 0 || len(r.Projection) != 0 || r.Limit > 0 || r.SecondPass != nil {
+		return false
+	}
+	for _, c := range r.Conditions {
+		if !c.PhysicalColumn || c.Column != "body" {
+			return false
+		}
+	}
+	return true
 }
 
 func projectionPreservesConditions(r fetch.Request) bool {
