@@ -135,6 +135,8 @@ func (p *MetricsProjector) Project(emit func(*metric.Batch)) (emitted int) {
 				index := len(p.metrics)
 				p.metrics = append(p.metrics, metricInput{metric: m, group: group, pointOffset: len(p.points)})
 				p.batch.SetSource(resource, scope, metric.NewSource(p.materialize, index))
+				kind, temporality, monotonic := metricMetadata(m)
+				p.batch.CumulativeCounter = kind == metric.KindSum && temporality == metric.TemporalityCumulative && monotonic
 				p.hash.setMetric(m)
 				for pi := range points.Len() {
 					point := points.At(pi)

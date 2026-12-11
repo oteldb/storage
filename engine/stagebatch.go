@@ -10,6 +10,7 @@ func (e *Engine) stageWALBatch(
 	var res AppendResult
 	for i := range ids {
 		bi = i
+		limits.selectCounterStart(i)
 		w := float64(1)
 		if sf != nil {
 			w = sf[i]

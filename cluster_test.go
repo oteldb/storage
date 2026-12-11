@@ -294,6 +294,43 @@ func TestClusteredStorageReplicatesAcrossNodes(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Owns an embedded etcd.
+func TestClusteredCounterRestartReplicates(t *testing.T) {
+	ctx := t.Context()
+	endpoint := etcdtest.Start(t)
+	nodes := map[string]*Storage{
+		"node-a": openClusterNode(t, endpoint, "node-a"),
+		"node-b": openClusterNode(t, endpoint, "node-b"),
+	}
+	awaitMembership(t, nodes)
+	primary, ok := nodes["node-a"].cluster.membership.Ring().Primary([]byte("default"))
+	require.True(t, ok)
+	for id, node := range nodes {
+		if id == primary.ID {
+			continue
+		}
+		for _, point := range []struct{ start, time int64 }{{1, 10}, {20, 30}} {
+			var md metric.Metrics
+			m := md.AddResource().AddScope().AddMetric()
+			m.Name, m.Kind, m.Temporality, m.Monotonic = []byte("requests"), metric.KindSum, metric.TemporalityCumulative, true
+			p := m.AddPoint()
+			p.StartTs, p.Ts, p.Value = point.start, point.time, 5
+			got, err := node.WriteMetrics(ctx, md)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, got.Accepted)
+			require.Zero(t, got.Rejected)
+		}
+	}
+	for _, s := range nodes {
+		e, ok := s.lookupEngine("default")
+		require.True(t, ok)
+		got := queryEngine(t, e, nameMatcher("requests"))
+		require.Len(t, got, 1)
+		require.Equal(t, []int64{10, 20, 30}, got[0].Timestamps)
+		require.Equal(t, []float64{5, 0, 5}, got[0].Values)
+	}
+}
+
 // TestClusterOnlyPrimaryCompacts proves the rebalance executor at work: with the tenant
 // replicated to both nodes, only the ring-primary acquires the compaction claim and flushes to
 // the object store; the replica skips, so a tenant's parts are written by exactly one node.

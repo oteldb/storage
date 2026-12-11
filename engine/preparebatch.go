@@ -276,6 +276,7 @@ func (p *preparedBatch) stageRows(
 	var res AppendResult
 	for i, id := range ids {
 		bi = i
+		limits.selectCounterStart(i)
 		w := float64(1)
 		if sf != nil {
 			w = sf[i]
@@ -297,31 +298,24 @@ func (p *preparedBatch) admit(
 	b := p.batch
 	k := g.staged
 	var state headSeriesState
-	if k < 0 && oooWindow > 0 {
-		state = p.seriesState(h, id)
-	}
 	var newest int64
 	var seen bool
-	if oooWindow > 0 {
-		if k >= 0 {
-			newest, seen = b.accs[k].admissionNewest(), true
-		} else {
-			newest, seen = state.newest, state.seen
-		}
-		if seen && ts < newest-oooWindow {
-			return rejectOOO
-		}
+	if k >= 0 {
+		newest, seen = b.accs[k].admissionNewest(), true
+	} else {
+		state = p.seriesState(h, id)
+		newest, seen = state.newest, state.seen
 	}
-	if limits.MaxInFlightBytes > 0 && h.inFlightBytes()+p.otherPendingBytes+int64(b.samples)*SampleBytes >= limits.MaxInFlightBytes {
+	if oooWindow > 0 && seen && ts < newest-oooWindow {
+		return rejectOOO
+	}
+	zero := limits.restartZero(ts, value, newest, seen)
+	if limits.MaxInFlightBytes > 0 && !limits.hasSampleRoom(h.inFlightBytes()+p.otherPendingBytes+int64(b.samples)*SampleBytes, zero) {
 		return rejectBytes
 	}
 	if k >= 0 {
-		b.add(k, ts, value, sf)
+		b.addWithReset(k, zero, ts, value, sf)
 		return admitted
-	}
-	if oooWindow <= 0 {
-		state = p.seriesState(h, id)
-		newest, seen = state.newest, state.seen
 	}
 	acc := walSeriesAcc{
 		buffer: state.buffer, priorNewest: newest, hadNewest: seen,
@@ -351,7 +345,7 @@ func (p *preparedBatch) admit(
 		b.registered++
 	}
 	b.relog = b.relog || (acc.isNew && !acc.register)
-	b.add(k, ts, value, sf)
+	b.addWithReset(k, zero, ts, value, sf)
 	return admitted
 }
 
