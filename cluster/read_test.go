@@ -51,7 +51,7 @@ func TestLogBatchesCodec(t *testing.T) {
 	}
 
 	in := []*fetch.Batch{
-		mk("api", []int64{100, 200}, []string{"first", "second"}, []int64{9, 17}),
+		mk("api", []int64{100, 200, 300}, []string{"first", "", "\x00\xff"}, []int64{9, 17, 0}),
 		mk("web", []int64{150}, []string{"web"}, []int64{9}),
 	}
 
@@ -69,6 +69,11 @@ func TestLogBatchesCodec(t *testing.T) {
 		require.Len(t, out[i].Columns, 2)
 		assert.Equal(t, in[i].Columns[0].Bytes, out[i].Columns[0].Bytes, "body column round-trips")
 		assert.Equal(t, in[i].Columns[1].Int64, out[i].Columns[1].Int64, "severity column round-trips")
+	}
+
+	clear(enc)
+	for i := range in {
+		assert.Equal(t, in[i].Columns[0].Bytes, out[i].Columns[0].Bytes, "byte columns own their decoded data")
 	}
 
 	_, err = cluster.DecodeLogBatches([]byte{0xff})
