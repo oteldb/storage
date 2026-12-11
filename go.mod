@@ -5,7 +5,7 @@ go 1.26.6
 require (
 	github.com/VictoriaMetrics/easyproto v1.2.0
 	github.com/aws/aws-sdk-go-v2 v1.49.0
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/smithy-go v1.28.13
 	github.com/go-faster/errors v0.8.0
