@@ -78,6 +78,9 @@ type Column struct {
 	// GranuleObserver sees the distinct values and row counts for each dictionary granule.
 	// Both slices alias writer scratch and are valid only during the callback.
 	GranuleObserver func(rows int, values [][]byte, counts []uint64)
+	// RawGranuleObserver borrows the raw values and offsets of one BytesRaw stream granule.
+	// The slices are valid only during the callback.
+	RawGranuleObserver func(blob []byte, offsets []int32)
 }
 
 // checkObserver rejects an Observer on a column that has no dictionary granules to report.
@@ -88,6 +91,13 @@ func (c Column) checkObserver(codec chunk.Codec) error {
 
 	return errors.Errorf("block: column %q: an observer needs a block-framed %s %s column",
 		c.Name, KindBytes, chunk.CodecDict)
+}
+
+func (c Column) checkStreamObserver(codec chunk.Codec) error {
+	if c.RawGranuleObserver != nil && (c.Kind != KindBytes || codec != chunk.CodecBytesRaw || !c.Block) {
+		return errors.Errorf("block: column %q: raw granule observer requires blocked bytesraw", c.Name)
+	}
+	return c.checkObserver(codec)
 }
 
 // rows returns the column's row count from the active typed slice.
@@ -208,6 +218,9 @@ func buildColumn(c Column, comp *compress.Compressor, blockRows, compressBytes i
 // other column is a chunk-codec stream wrapped in comp's block frame. comp selects the
 // block-compression algorithm recorded in the descriptor.
 func buildColumnWith(c Column, comp *compress.Compressor, l columnLayout) (ColumnDesc, []byte, error) {
+	if c.RawGranuleObserver != nil {
+		return ColumnDesc{}, nil, errors.New("block: raw granule observer requires StreamWriter")
+	}
 	if !c.Kind.valid() {
 		return ColumnDesc{}, nil, errors.Errorf("block: column %q has invalid kind %d", c.Name, c.Kind)
 	}

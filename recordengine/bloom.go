@@ -555,8 +555,11 @@ func (p *part) conditionMayMatch(c *fetch.Condition) bool {
 	if mode != BloomEquality {
 		return true
 	}
+	return equalityBloomMayMatch(f, c)
+}
 
-	if c.Equal != nil && c.Equal.Value != "" && !f.Test([]byte(c.Equal.Value)) {
+func equalityBloomMayMatch(f *bloom.Filter, c *fetch.Condition) bool {
+	if c.Equal != nil && c.Equal.Value != "" && c.Equal.Name == c.Column && !f.Test([]byte(c.Equal.Value)) {
 		return false
 	}
 

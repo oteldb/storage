@@ -147,7 +147,7 @@ func (w *StreamWriter) AddColumn(c Column) error {
 		codec = defaultCodec(c.Kind)
 	}
 
-	if err := c.checkObserver(codec); err != nil {
+	if err := c.checkStreamObserver(codec); err != nil {
 		return err
 	}
 
@@ -218,6 +218,7 @@ func (w *StreamWriter) AddColumn(c Column) error {
 
 		sc.bytes = newStreamBytes(codec == chunk.CodecBytesRaw, c.Observer, w.dictCap, w.granuleSize)
 		sc.bytes.granuleObs = c.GranuleObserver
+		sc.bytes.rawGranuleObs = c.RawGranuleObserver
 		sc.blk = newBlockAccum(frames, w.compressBytes)
 		sc.open = w.objectOpener(len(w.cols))
 	default:

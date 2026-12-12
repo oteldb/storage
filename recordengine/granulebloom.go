@@ -59,14 +59,33 @@ type granuleBloomWriter struct {
 }
 
 func supportsGranuleBloom(col Column) bool {
+	return supportsGranuleEquality(col) || supportsDictionaryGranuleBloom(col)
+}
+
+func supportsGranuleEquality(col Column) bool {
+	return col.GranuleEquality && col.Bloom == BloomEquality && col.Codec == chunk.CodecBytesRaw
+}
+
+func supportsDictionaryGranuleBloom(col Column) bool {
 	return col.Codec == chunk.CodecDict && (col.Bloom == BloomFullText || col.Bloom == BloomAttrs)
 }
 
 func newGranuleBloomWriter(col Column) *granuleBloomWriter {
-	if supportsGranuleBloom(col) {
+	if supportsDictionaryGranuleBloom(col) {
 		return &granuleBloomWriter{mode: col.Bloom}
 	}
 	return nil
+}
+
+func (w *granuleBloomWriter) observeRaw(blob []byte, offsets []int32) {
+	clear(w.pairs.slots)
+	w.pairs.n, w.pairs.zero = 0, false
+	for i := 1; i < len(offsets); i++ {
+		value := blob[offsets[i-1]:offsets[i]]
+		n := w.observeValue(value)
+		w.part.account(len(value), n, 1)
+	}
+	w.encodeGranule(len(offsets) - 1)
 }
 
 func (w *granuleBloomWriter) observe(rows int, values [][]byte, counts []uint64) {

@@ -49,6 +49,8 @@ type Column struct {
 	Kind  Kind
 	Codec chunk.Codec
 	Bloom BloomMode
+	// GranuleEquality adds a paged equality index to compacted raw byte columns.
+	GranuleEquality bool
 
 	// LengthColumn denotes a part-only int64 column holding len(value) for each byte cell.
 	LengthColumn string

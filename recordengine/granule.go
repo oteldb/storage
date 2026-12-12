@@ -42,11 +42,30 @@ func (p *part) granuleTimes(ctx context.Context) []block.Granule {
 		if len(m.Granules) != (man.RowCount+man.GranuleSize-1)/man.GranuleSize {
 			return
 		}
+		for i, g := range m.Granules {
+			if g.FirstRow != i*man.GranuleSize || g.MinKey > g.MaxKey {
+				return
+			}
+		}
 
 		p.granules = m.Granules
 	})
 
 	return p.granules
+}
+
+// granuleRowsInWindow tests the timestamp marks covering a physical row span.
+// Independently framed byte columns can span fewer or more rows than a mark.
+func granuleRowsInWindow(gran []block.Granule, size, lo, hi int, start, end int64) bool {
+	if size <= 0 || len(gran) == 0 || hi <= lo {
+		return true
+	}
+	for i := lo / size; i <= (hi-1)/size; i++ {
+		if granuleInWindow(gran, i, start, end) {
+			return true
+		}
+	}
+	return false
 }
 
 // granuleInWindow reports whether granule g can hold a record in [start, end]. A granule outside the
@@ -67,6 +86,16 @@ func granuleInWindow(gran []block.Granule, g int, start, end int64) bool {
 func (p *part) windowGranules(ctx context.Context, matched []streamRange, start, end int64) []int {
 	if len(matched) == 0 {
 		return []int{}
+	}
+	if p.reader != nil {
+		columns := p.reader.Manifest().Columns
+		for i := range columns {
+			if columns[i].MaxBlockRows > 0 {
+				// This legacy path reuses one set of block ordinals across columns.
+				// The ranged readers can use the same marks by physical row instead.
+				return nil
+			}
+		}
 	}
 	gran := p.granuleTimes(ctx)
 	if gran == nil || p.reader == nil {

@@ -108,7 +108,7 @@ func (e *Engine) mergeJobs(
 
 	space := diskguard.New(diskguard.Reserve{Bytes: e.cfg.MinFreeBytes, Inodes: e.cfg.MinFreeInodes})
 	const tapeObjects = 1
-	objects := e.flushObjectsPerPart() + tapeObjects
+	objects := e.objectsPerPart(true) + tapeObjects
 	if e.cfg.LogMerge.Small.BodyBloom == BodyBloomPaged || e.cfg.LogMerge.Large.BodyBloom == BodyBloomPaged {
 		objects += 2 // the body Bloom pages and their directory.
 	}

@@ -656,7 +656,8 @@ func (r *PartReader) ColumnDescByName(name string) (ColumnDesc, bool) {
 func (r *PartReader) Marks(ctx context.Context) (Marks, error) {
 	ctx = r.ReaderContext(ctx)
 	for i := range r.manifest.Columns {
-		if r.manifest.Columns[i].MaxBlockRows > 0 {
+		column := &r.manifest.Columns[i]
+		if column.Kind != KindBytes && column.MaxBlockRows > 0 {
 			return Marks{GranuleSize: r.manifest.GranuleSize}, nil
 		}
 	}
