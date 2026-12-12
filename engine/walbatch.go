@@ -88,47 +88,39 @@ func (b *walBatch) admit(
 	}
 	k, staged := b.pos[id]
 	var state headSeriesState
-	if !staged && oooWindow > 0 {
-		state = h.seriesState(id)
-	}
 	var newest int64
 	var seen bool
-	if oooWindow > 0 {
-		if staged {
-			newest, seen = b.accs[k].admissionNewest(), true
-		} else {
-			newest, seen = state.newest, state.seen
-		}
-
-		if seen && ts < newest-oooWindow {
-			return rejectOOO
-		}
+	if staged {
+		newest, seen = b.accs[k].admissionNewest(), true
+	} else {
+		state = h.seriesState(id)
+		newest, seen = state.newest, state.seen
+	}
+	if oooWindow > 0 && seen && ts < newest-oooWindow {
+		return rejectOOO
 	}
 
-	if limits.MaxInFlightBytes > 0 && h.inFlightBytes()+int64(b.samples)*SampleBytes >= limits.MaxInFlightBytes {
+	zero := limits.restartZero(ts, value, newest, seen)
+	if limits.MaxInFlightBytes > 0 && !limits.hasSampleRoom(h.inFlightBytes()+int64(b.samples)*SampleBytes, zero) {
 		return rejectBytes
 	}
 
 	if staged {
-		b.add(k, ts, value, sf)
+		b.addWithReset(k, zero, ts, value, sf)
 		return admitted
 	}
 
-	if oooWindow <= 0 {
-		state = h.seriesState(id)
-		newest, seen = state.newest, state.seen
-	}
 	acc := walSeriesAcc{
 		buffer: state.buffer, priorNewest: newest, hadNewest: seen,
 		identityRef: state.ref, knownRef: state.known, historical: state.historical,
 	}
 	if acc.buffer != nil {
-		b.add(b.start(id, acc), ts, value, sf)
+		b.addWithReset(b.start(id, acc), zero, ts, value, sf)
 		return admitted
 	}
 	acc.isNew = true
 	if acc.knownRef {
-		b.add(b.start(id, acc), ts, value, sf)
+		b.addWithReset(b.start(id, acc), zero, ts, value, sf)
 		return admitted
 	}
 
@@ -159,7 +151,7 @@ func (b *walBatch) admit(
 	}
 
 	acc.register, acc.series = true, materialize()
-	b.add(b.start(id, acc), ts, value, sf)
+	b.addWithReset(b.start(id, acc), zero, ts, value, sf)
 
 	return admitted
 }
@@ -208,6 +200,13 @@ func (b *walBatch) add(k int, ts int64, value, sf float64) {
 	}
 
 	b.samples++
+}
+
+func (b *walBatch) addWithReset(k int, zero, ts int64, value, sf float64) {
+	if zero != 0 {
+		b.add(k, zero, 0, 1)
+	}
+	b.add(k, ts, value, sf)
 }
 
 // empty reports whether the batch staged no samples (so the engine can skip the WAL write).

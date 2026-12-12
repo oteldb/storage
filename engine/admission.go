@@ -1,6 +1,10 @@
 package engine
 
-import "github.com/oteldb/storage/signal"
+import (
+	"math"
+
+	"github.com/oteldb/storage/signal"
+)
 
 // SampleBytes is the in-flight memory charged per buffered sample: an int64 timestamp plus a
 // float64 value. It is the unit for the head's byte accounting and for callers sizing a batch
@@ -35,6 +39,36 @@ type AppendLimits struct {
 	// arriving while the head is at or over the cap is rejected (memory backpressure) until a
 	// flush drains the head. 0 ⇒ unlimited.
 	MaxInFlightBytes int64
+
+	// CounterStarts optionally gives each sample's known cumulative counter start time.
+	// Zero leaves the sample unchanged. A confirmed restart adds a zero before the input sample.
+	CounterStarts []int64
+	counterStart  int64
+}
+
+func (l *AppendLimits) selectCounterStart(i int) {
+	if len(l.CounterStarts) != 0 {
+		l.counterStart = l.CounterStarts[i]
+	}
+}
+
+func (l *AppendLimits) restartZero(ts int64, value float64, newest int64, seen bool) int64 {
+	start := l.counterStart
+	if start > 0 && start < ts && seen && start > newest && value >= 0 && value <= math.MaxFloat64 &&
+		(!l.EnforceMinTimestamp || start >= l.MinTimestamp) {
+		return start
+	}
+	return 0
+}
+
+func (l *AppendLimits) hasSampleRoom(used, zero int64) bool {
+	if l.MaxInFlightBytes <= 0 {
+		return true
+	}
+	if zero != 0 {
+		return used < l.MaxInFlightBytes-SampleBytes
+	}
+	return used < l.MaxInFlightBytes
 }
 
 // AppendResult reports the disposition of an [Engine.AppendBatch] run: how many samples were

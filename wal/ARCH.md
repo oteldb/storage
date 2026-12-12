@@ -14,6 +14,7 @@ Record types (additive — an old reader **skips** an unknown type):
 | scale-factor samples | metric samples carrying per-sample lossy-sampling weights (written only when sampling occurred) |
 | referenced samples | samples or weighted samples whose first descriptor is resolved from a confirmed v11 metric catalog |
 | packed references | up to 1,024 unweighted singleton references to durable descriptors in a standalone v12 catalog |
+| counter start hint | ingress-only series ID, counter start and sample timestamp preceding the original sample |
 | records | opaque record-engine payload (logs/traces/profiles) |
 | side | opaque content-addressed side-store delta (the profile symbol store) |
 
@@ -22,6 +23,10 @@ a common timestamp, use signed deltas from one base, or use fixed-width values, 
 in fewer bytes. Preparation workers pack consecutive eligible rows in admission order. Replay
 validates the entire packed record before applying its first sample because salvage can skip a
 malformed record. A descriptor-resolution error stops recovery.
+
+The shard primary uses counter start hints during admission. Older primaries can skip the hint
+and still ingest the accompanying sample. Replication and durable replay carry any admitted zero
+as an ordinary sample.
 
 Replay surfaces a bad-CRC *complete* record as corruption and stitches segments in order.
 

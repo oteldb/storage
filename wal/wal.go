@@ -22,6 +22,7 @@ const (
 	recordSamplesRef       byte = 6
 	recordSamplesSFRef     byte = 7
 	recordPackedReferences byte = 8
+	recordCounterStart     byte = 9
 )
 
 // seriesIDLen is the fixed 16-byte big-endian width of a [signal.SeriesID] on the wire.
@@ -43,8 +44,10 @@ type Handlers struct {
 	OnDescriptorReference func(signal.SeriesID) error
 	// OnPackedReference resolves the durable descriptor and replays an exact singleton sample.
 	OnPackedReference func(id signal.SeriesID, ts int64, value float64) error
-	OnRecords         func(id signal.SeriesID, payload []byte) error
-	OnSide            func(payload []byte) error
+	// OnCounterStart receives an optional start hint on the primary-write path.
+	OnCounterStart func(id signal.SeriesID, start, timestamp int64) error
+	OnRecords      func(id signal.SeriesID, payload []byte) error
+	OnSide         func(payload []byte) error
 	// OnDamage, when set, makes directory replay ([ReplayDirFrom]) salvage a damaged log: each region
 	// it cannot read is reported here and skipped, and replay goes on with the next valid frame and
 	// every later segment. Returning an error stops replay with it. When nil, damage fails replay with
@@ -226,6 +229,15 @@ func dispatch(typ byte, payload []byte, h Handlers) error {
 		}
 	case recordPackedReferences:
 		return dispatchPackedReferences(payload, h)
+	case recordCounterStart:
+		if h.OnCounterStart == nil {
+			return nil
+		}
+		id, start, timestamp, err := parseCounterStart(payload)
+		if err != nil {
+			return decodeError{err}
+		}
+		return h.OnCounterStart(id, start, timestamp)
 	case recordRecords:
 		if h.OnRecords == nil {
 			return nil

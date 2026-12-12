@@ -112,6 +112,9 @@ func FrameMetrics(md metric.Metrics, shards int, tenantOf TenantFunc, admit Admi
 				_ = sw.w.WriteSeries(id, b.Series(i))
 			}
 
+			if start := b.CounterStart(i); start != 0 {
+				_ = sw.w.WriteCounterStart(id, start, b.Ts[i])
+			}
 			if sampled {
 				_ = sw.w.WriteSamplesSF(id, b.Ts[i:i+1], b.Values[i:i+1], weights[i:i+1])
 			} else {

@@ -104,9 +104,12 @@ func (w *metricWriter) appendSampled(b *metric.Batch, weights []float64, dropped
 	// scale factor so the embedder's count/sum/rate stays unbiased. Under budget this window the
 	// sampler returns no weights and the batch passes through unchanged (no scale-factor column).
 	ids, tss, vals, sf := b.IDs, b.Ts, b.Values, []float64(nil)
+	w.buffer.starts = appendCounterStarts(w.buffer.starts[:0], 0, b)
+	starts := w.buffer.starts
 	source := b.Source()
 	mat := func(i int) signal.Series { return w.buffer.arena.Materialize(source.Identity(i)) }
 	defer w.buffer.arena.Reset()
+	defer func() { w.buffer.starts = w.buffer.starts[:0] }()
 
 	if weights != nil {
 		fids := make([]signal.SeriesID, 0, len(weights))
@@ -124,16 +127,23 @@ func (w *metricWriter) appendSampled(b *metric.Batch, weights []float64, dropped
 			fts = append(fts, b.Ts[i])
 			fvals = append(fvals, b.Values[i])
 			fsf = append(fsf, w)
+			if len(starts) > 0 {
+				starts[len(kept)] = starts[i]
+			}
 			kept = append(kept, i)
 		}
 
 		ids, tss, vals, sf = fids, fts, fvals, fsf
+		if len(starts) > 0 {
+			starts = starts[:len(kept)]
+		}
 		mat = func(j int) signal.Series { return w.buffer.arena.Materialize(source.Identity(kept[j])) }
 		w.sampledDropped += dropped
 	}
 
 	res, err := run.eng.AppendBatch(ids, tss, vals, sf, mat, engine.AppendLimits{
-		MinTimestamp: run.floor.timestamp, EnforceMinTimestamp: run.floor.enabled,
+		CounterStarts: starts,
+		MinTimestamp:  run.floor.timestamp, EnforceMinTimestamp: run.floor.enabled,
 		MaxSeries:        run.limits.MaxSeries,
 		MaxSeriesSoft:    run.limits.MaxSeriesSoft,
 		Overflow:         metricOverflow,

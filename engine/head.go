@@ -355,7 +355,8 @@ func (h *head) appendByID(
 
 	// Memory backpressure applies to every sample (known or new): once the head is at the
 	// in-flight cap, shed until a flush drains it.
-	if limits.MaxInFlightBytes > 0 && h.inFlightBytes() >= limits.MaxInFlightBytes {
+	zero := limits.restartZero(ts, value, state.newest, state.seen)
+	if limits.MaxInFlightBytes > 0 && !limits.hasSampleRoom(h.inFlightBytes(), zero) {
 		return rejectBytes, id, false, signal.Series{}
 	}
 
@@ -374,7 +375,13 @@ func (h *head) appendByID(
 		buf = h.bufForRef(id, ref)
 	}
 
-	h.memory.initColumns(buf, len(buf.ts)+1)
+	if zero != 0 {
+		h.memory.initColumns(buf, len(buf.ts)+2)
+		buf.appendSample(zero, 0, 1)
+		h.grow(SampleBytes)
+	} else {
+		h.memory.initColumns(buf, len(buf.ts)+1)
+	}
 	buf.appendSample(ts, value, sf)
 	h.grow(SampleBytes)
 	h.noteTSRef(ref, ts)

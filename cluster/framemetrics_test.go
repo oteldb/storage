@@ -73,6 +73,25 @@ func TestFrameMetricsSingleShard(t *testing.T) {
 	assert.Equal(t, 3, got.samples)
 }
 
+func TestFrameMetricsCounterStartCompatibility(t *testing.T) {
+	t.Parallel()
+	md := buildMetrics("counter", "gauge")
+	c, g := &md.Resources[0].Scopes[0].Metrics[0], &md.Resources[0].Scopes[0].Metrics[1]
+	c.Kind, c.Temporality, c.Monotonic = metric.KindSum, metric.TemporalityCumulative, true
+	c.Points[0].StartTs, g.Points[0].StartTs = 900, 900
+	frames := FrameMetrics(md, 1, nil, nil)
+	wire := frames.Shards[DefaultTenant]
+	assert.Equal(t, 2, replay(t, wire).samples, "ignoring the hint preserves the real samples")
+	var starts []int64
+	require.NoError(t, wal.Replay(wire, wal.Handlers{
+		OnCounterStart: func(_ signal.SeriesID, start, timestamp int64) error {
+			require.EqualValues(t, 1_000, timestamp)
+			starts = append(starts, start)
+			return nil
+		},
+	}))
+	require.Equal(t, []int64{900}, starts)
+}
 func TestFrameMetricsRoutesEachSeriesToItsShard(t *testing.T) {
 	t.Parallel()
 

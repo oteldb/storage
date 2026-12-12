@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/oteldb/storage/engine"
@@ -19,6 +20,7 @@ type metricAppendBuffer struct {
 	ids     []signal.SeriesID
 	ts      []int64
 	values  []float64
+	starts  []int64
 	refs    []metricPointRef
 	sources []metric.Source
 	arena   metric.SeriesArena
@@ -31,6 +33,7 @@ func (b *metricAppendBuffer) reset() {
 	clear(b.sources)
 	b.sources = b.sources[:0]
 	b.ids, b.ts, b.values, b.refs = b.ids[:0], b.ts[:0], b.values[:0], b.refs[:0]
+	b.starts = b.starts[:0]
 }
 
 func (b *metricAppendBuffer) append(batch *metric.Batch) {
@@ -38,6 +41,7 @@ func (b *metricAppendBuffer) append(batch *metric.Batch) {
 	source := len(b.sources)
 	b.sources = append(b.sources, batch.Source())
 	b.ids = append(b.ids, batch.IDs...)
+	b.starts = appendCounterStarts(b.starts, len(b.ts), batch)
 	b.ts = append(b.ts, batch.Ts...)
 	b.values = append(b.values, batch.Values...)
 	for i := range n {
@@ -51,9 +55,27 @@ func (b *metricAppendBuffer) series(i int) signal.Series {
 }
 
 func (b *metricAppendBuffer) flush(eng *engine.Engine, limits engine.AppendLimits) (engine.AppendResult, error) {
+	limits.CounterStarts = b.starts
 	res, err := eng.AppendBatch(b.ids, b.ts, b.values, nil, b.series, limits)
 	b.reset()
 	return res, err
+}
+
+func appendCounterStarts(dst []int64, prior int, batch *metric.Batch) []int64 {
+	if len(dst) == 0 && !batch.CumulativeCounter {
+		return dst
+	}
+	for i := range batch.Len() {
+		start := batch.CounterStart(i)
+		if len(dst) == 0 && start != 0 {
+			dst = slices.Grow(dst, prior+i+1)[:prior+i]
+			clear(dst)
+		}
+		if len(dst) > 0 || start != 0 {
+			dst = append(dst, start)
+		}
+	}
+	return dst
 }
 
 func (r metricRun) canBatch() bool {
