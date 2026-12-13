@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 
+	"github.com/oteldb/storage/internal/replbatch"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/wal"
 )
@@ -49,6 +50,17 @@ type primaryRun struct {
 // ApplyPrimary admits samples on the shard primary and returns self-contained WAL frames
 // carrying the accepted set for replication. A payload that fails to decode or log applies nothing.
 func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) (accepted []byte, result AppendResult, err error) {
+	return e.applyPrimary(data, limits, nil)
+}
+
+// ApplyPrimaryTagged is [Engine.ApplyPrimary] with a tag assigned in commit order.
+func (e *Engine) ApplyPrimaryTagged(data []byte, limits AppendLimits) ([]byte, AppendResult, replbatch.Tag, error) {
+	var tag replbatch.Tag
+	accepted, result, err := e.applyPrimary(data, limits, &tag)
+	return accepted, result, tag, err
+}
+
+func (e *Engine) applyPrimary(data []byte, limits AppendLimits, tag *replbatch.Tag) (accepted []byte, result AppendResult, err error) {
 	defer func() {
 		if err == nil && result.Accepted > 0 {
 			e.schedulePressureFlush()
@@ -67,19 +79,19 @@ func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) (accepted []byte
 			case primaryPreparations <- struct{}{}:
 				p := takePrimaryPreparation()
 				defer releasePrimaryPreparation(p)
-				return e.applyPreparedPrimary(data, limits, p)
+				return e.applyPreparedPrimary(data, limits, p, tag)
 			default:
 			}
 		}
 		e.mu.LockWriter()
 	}
 	defer e.mu.UnlockWriter()
-	return e.applyPrimaryLocked(limits, func(add func(primaryRun)) error {
+	return e.applyPrimaryLocked(limits, tag, func(add func(primaryRun)) error {
 		return replayPrimary(data, make(map[signal.SeriesID]signal.Series), e.preloadOneDiskSeriesLocked, add)
 	})
 }
 
-func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *primaryPreparation) ([]byte, AppendResult, error) {
+func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *primaryPreparation, tag *replbatch.Tag) ([]byte, AppendResult, error) {
 	if err := replayPrimary(data, p.seen, func(id signal.SeriesID) error {
 		if e.cfg.DiskSeries {
 			p.ids = append(p.ids, id)
@@ -93,7 +105,7 @@ func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *prima
 
 	e.mu.LockWriter()
 	defer e.mu.UnlockWriter()
-	return e.applyPrimaryLocked(limits, func(add func(primaryRun)) error {
+	return e.applyPrimaryLocked(limits, tag, func(add func(primaryRun)) error {
 		if len(p.ids) != 0 {
 			if err := e.preloadDiskSeriesLocked(p.ids); err != nil {
 				return err
@@ -106,11 +118,12 @@ func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *prima
 	})
 }
 
-func (e *Engine) applyPrimaryLocked(limits AppendLimits, stage func(func(primaryRun)) error) ([]byte, AppendResult, error) {
+func (e *Engine) applyPrimaryLocked(limits AppendLimits, tag *replbatch.Tag, stage func(func(primaryRun)) error) ([]byte, AppendResult, error) {
 	if err := e.flushResidentHeadLocked(); err != nil {
 		return nil, AppendResult{}, err
 	}
 	defer e.clearDiskPendingLocked()
+	term := e.term()
 
 	batch := e.walB
 	defer batch.reset()
@@ -137,6 +150,9 @@ func (e *Engine) applyPrimaryLocked(limits AppendLimits, stage func(func(primary
 		return nil, AppendResult{}, err
 	}
 	batch.apply(e.head)
+	if tag != nil && result.Accepted > 0 && e.term() == term {
+		*tag = e.primaryBatches.Next(term)
+	}
 	return bytes.Clone(batch.frames.Bytes()), result, nil
 }
 

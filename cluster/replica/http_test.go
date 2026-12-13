@@ -15,7 +15,33 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/cluster/replica"
+	"github.com/oteldb/storage/internal/replbatch"
 )
+
+func TestHTTPReplicaBatchTag(t *testing.T) {
+	t.Parallel()
+
+	type received struct {
+		tag  replbatch.Tag
+		body string
+	}
+	recv := make(chan received, 1)
+	rp := replica.New("", nil, func(ctx context.Context, payload []byte) error {
+		tag, _ := replbatch.FromContext(ctx)
+		recv <- received{tag: tag, body: string(payload)}
+		return nil
+	})
+	defer rp.Close()
+	srv := httptest.NewServer(rp.Handler())
+	defer srv.Close()
+
+	var seq replbatch.Sequencer
+	tag := seq.Next(7)
+	ctx := replbatch.WithTag(t.Context(), tag)
+	transport := replica.NewHTTPTransport(srv.Client())
+	require.NoError(t, transport.Send(ctx, strings.TrimPrefix(srv.URL, "http://"), []byte("payload")))
+	require.Equal(t, received{tag: tag, body: "payload"}, <-recv)
+}
 
 // node is a test peer: a replicator whose apply records payloads, served over HTTP.
 type node struct {

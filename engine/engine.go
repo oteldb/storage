@@ -23,6 +23,7 @@ import (
 	"github.com/oteldb/storage/internal/engineguard"
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/repair"
+	"github.com/oteldb/storage/internal/replbatch"
 	"github.com/oteldb/storage/internal/retention"
 	"github.com/oteldb/storage/internal/seriesindex"
 	"github.com/oteldb/storage/internal/seriestable"
@@ -314,9 +315,10 @@ type Engine struct {
 	recent    map[signal.SeriesID]*sampleBuf
 	recentMin int64 // oldest ts retained in the recent tier (maxInt64 ⇒ empty ⇒ short-circuit off)
 	// walB stages a logged write before it is applied (reused under e.mu). See [walBatch].
-	walB     *walBatch
-	parallel *parallelHead
-	pressure pressurePipeline
+	walB           *walBatch
+	primaryBatches replbatch.Sequencer // Owned by the primary writer gate.
+	parallel       *parallelHead
+	pressure       pressurePipeline
 	// flushedEpoch is the WAL flush watermark: the generation of the most recently flushed head
 	// (persisted in the bucket index, under this writer's [Config.WriterID] slot). Current head
 	// records are written to the WAL at flushedEpoch+1,

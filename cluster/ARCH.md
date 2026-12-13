@@ -202,6 +202,10 @@ for the shard), re-frames the **accepted** set, and replicates that verbatim to 
 receives the same accepted set from one authority: replicas converge even under concurrent writers
 and the reject count is exact, flowing back into `Accepted{Accepted, Rejected, RejectedReason}`.
 
+Metric replica RPCs can carry an optional batch tag with the primary term, stream incarnation,
+and sequence assigned by the writer after acceptance. The tag is transport metadata for tracing
+and future coverage accounting. It leaves the existing WAL-framed body and exact trim unchanged.
+
 The primary also **logs** the accepted set to its own WAL, which is what the quorum's "one durable
 copy at the primary" rests on: a restart replays its unflushed head instead of coming back as a ring
 owner that answers with everything since its last flush missing. So a clustered node on a durable

@@ -92,6 +92,33 @@ func TestApplyPrimaryFramesCarryIdentityForAFreshReplica(t *testing.T) {
 	}
 }
 
+func TestApplyPrimaryTagsOnlyAcceptedBatches(t *testing.T) {
+	t.Parallel()
+
+	term := uint64(7)
+	e := New(Config{Term: func() uint64 { return term }})
+	s := stagedTestSeries("up")
+	payload := primaryPayload(t, seriesRun(s, []int64{10}, []float64{1}))
+	_, _, first, err := e.ApplyPrimaryTagged(payload, AppendLimits{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, first.Sequence)
+
+	_, _, failed, err := e.ApplyPrimaryTagged(payload[:len(payload)-1], AppendLimits{})
+	require.Error(t, err)
+	require.Empty(t, failed)
+	_, _, second, err := e.ApplyPrimaryTagged(payload, AppendLimits{})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, second.Sequence)
+	require.Equal(t, first.Stream, second.Stream)
+
+	term++
+	_, _, next, err := e.ApplyPrimaryTagged(payload, AppendLimits{})
+	require.NoError(t, err)
+	require.Equal(t, term, next.Term)
+	require.EqualValues(t, 1, next.Sequence)
+	require.NotEqual(t, second.Stream, next.Stream)
+}
+
 // TestStagedWriteAgesHeadFromAdmission: a write that fills an empty head starts the head's age when it
 // is admitted, not when its log write returns, so a slow disk does not make the head look younger.
 func TestStagedWriteAgesHeadFromAdmission(t *testing.T) {
@@ -283,7 +310,7 @@ func TestApplyPrimaryDecodesBeforeWriterAdmission(t *testing.T) {
 
 		// A malformed frame needs no head admission, even while a writer owns the engine.
 		p := primaryPreparation{seen: make(map[signal.SeriesID]signal.Series)}
-		accepted, res, err := e.applyPreparedPrimary(payload[:len(payload)-1], AppendLimits{}, &p)
+		accepted, res, err := e.applyPreparedPrimary(payload[:len(payload)-1], AppendLimits{}, &p, nil)
 		require.ErrorIs(t, err, wal.ErrCorrupt)
 		require.Empty(t, accepted)
 		require.Equal(t, AppendResult{}, res)
@@ -311,7 +338,7 @@ func TestPreparedPrimaryMatchesOrderedAdmission(t *testing.T) {
 	} {
 		wantFrames, want, err := ordered.ApplyPrimary(data, limits)
 		require.NoError(t, err)
-		gotFrames, got, err := prepared.applyPreparedPrimary(data, limits, &p)
+		gotFrames, got, err := prepared.applyPreparedPrimary(data, limits, &p, nil)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 		require.Equal(t, wantFrames, gotFrames)
