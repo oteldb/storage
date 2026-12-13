@@ -600,6 +600,15 @@ func (s *Syncer) sync(ctx context.Context, enginePrefix string, peers []string, 
 		st.CopiedBytes += int64(len(installedRaw))
 	}
 
+	del := mirrorDeletion(installed, localIndex, acct, supersedes)
+	if err := s.prune(ctx, &st, enginePrefix, keep, del); err != nil {
+		return st, err
+	}
+	st.Synced = newer || st.Copied > 0 || st.Pruned > 0
+	return st, nil
+}
+
+func mirrorDeletion(installed, localIndex *bucketindex.Index, acct peerAccount, supersedes bool) deletion {
 	del := deletion{
 		live:    livePartSet(installed, localIndex, supersedes),
 		removed: acct.removed,
@@ -616,13 +625,7 @@ func (s *Syncer) sync(ctx context.Context, enginePrefix string, peers []string, 
 		}
 		del.removed[root.Prefix] = struct{}{}
 	}
-	if err := s.prune(ctx, &st, enginePrefix, keep, del); err != nil {
-		return st, err
-	}
-
-	st.Synced = newer || st.Copied > 0 || st.Pruned > 0
-
-	return st, nil
+	return del
 }
 
 // reconcileConverged decides whether a pass with nothing newer at the peer still runs the object-level
