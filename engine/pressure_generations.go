@@ -155,9 +155,7 @@ func (e *Engine) runPressureGenerations(ctx context.Context, force bool) (rows i
 		if err == nil {
 			started, froze, startErr := e.startGenerationBuilds(ctx, force, pressureMode, results)
 			running += started
-			if froze {
-				force = false
-			}
+			force = force && !froze
 			err = startErr
 		}
 		if err == nil && warming == nil {
