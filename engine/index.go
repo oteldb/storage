@@ -970,6 +970,7 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		return err
 	}
 
+	seriesHistory := e.replicaLoadCacheLocked(mode, l)
 	e.adoptLoadLocked(l)
 
 	// New head records belong to the generation past the recovered watermark; replay (which the
@@ -988,7 +989,7 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		return err
 	}
 	if e.cfg.DiskSeries {
-		if err := e.rebuildDiskStateLocked(ctx); err != nil {
+		if err := e.rebuildDiskStateUsing(ctx, seriesHistory); err != nil {
 			e.loadErr = err
 			return err
 		}
@@ -1027,6 +1028,17 @@ func (e *Engine) setRecoveryWALEpoch() {
 	e.cfg.WAL.SetEpoch(epoch)
 }
 
+// replicaLoadCacheLocked reuses watermarks only after probing the same local parts.
+func (e *Engine) replicaLoadCacheLocked(mode loadMode, l *indexLoad) *diskSeriesCache {
+	if mode != loadReplica || !e.cfg.DiskSeries || !e.diskSeriesCompleteLocked() ||
+		l.version != e.indexVersion || l.carried || len(l.lost) != 0 ||
+		len(l.ix.Wanted) != 0 || len(l.holes) != 0 || len(e.foreign) != 0 ||
+		!slices.Equal(e.parts, l.parts) {
+		return nil
+	}
+	return e.head.disk.cache
+}
+
 // RefreshReplica brings a replica node's view up to date with the shared object store: it
 // reconstructs the flushed parts from the bucket index and trims its head to the
 // still-unflushed window — samples a primary has already flushed (covered by a part) are
@@ -1051,16 +1063,11 @@ func (e *Engine) refreshReplicaLocked(ctx context.Context) error {
 	}
 
 	if e.cfg.DiskSeries {
-		if err := e.trimDiskReplicaLocked(ctx); err != nil {
-			return err
+		rebuild, err := e.trimDiskReplicaLocked(ctx)
+		if rebuild {
+			return errors.Join(err, e.rebuildDiskStateLocked(ctx))
 		}
-		for id, buf := range e.head.samples {
-			if len(buf.ts) == 0 {
-				delete(e.head.samples, id)
-			}
-		}
-		e.compactDiskHeadLocked()
-		return e.rebuildDiskStateLocked(ctx)
+		return err
 	}
 
 	// Each series is trimmed against its own newest flushed timestamp, not the newest in the part

@@ -27,9 +27,9 @@ type replicaSampleProof struct {
 
 // trimDiskReplicaLocked removes only unambiguous samples proved present in immutable parts.
 // The caller owns catalog, writer and state. Proofs release writer and state ownership in batches.
-func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
+func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err error) {
 	if e.flushing != nil || !e.diskSeriesCompleteLocked() {
-		return nil
+		return false, nil
 	}
 	parts := e.readablePartsLocked()
 	for _, part := range parts {

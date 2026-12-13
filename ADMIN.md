@@ -121,8 +121,9 @@ The `storage_cache_bytes`, `storage_cache_requests_total` and `storage_cache_evi
 instruments expose it as `cache="metric_series_history"`, with the tenant and shard labels.
 Lookup and eviction counters survive cache replacement. Catalog invalidation is separate from eviction.
 `IdentityBytes` includes its retained bytes and the Bloom filter, but head pressure excludes them
-because flushing cannot reclaim them. Catalog lifecycle changes invalidate the cache; ordinary
-flushes preserve it. Flushes cache accepted frozen watermarks in bounded 256-series batches before
+because flushing cannot reclaim them. Ordinary flushes and replica refreshes of an unchanged
+catalog with the same healthy local part handles preserve the cache. Other catalog replacements
+invalidate it. Flushes cache accepted frozen watermarks in bounded 256-series batches before
 catalog publication; delayed lookups preserve newer active/frozen watermarks. Shutdown logs isolate
 this pass as `flush_cache_watermarks`.
 Active and frozen identity owners are both charged to resident pressure until publication;
