@@ -11,6 +11,15 @@ import (
 )
 
 func BenchmarkApplyPrimary(b *testing.B) {
+	benchmarkApplyPrimary(b, 0)
+}
+
+func BenchmarkApplyPrimaryAcrossSegments(b *testing.B) {
+	benchmarkApplyPrimary(b, 128<<10)
+}
+
+func benchmarkApplyPrimary(b *testing.B, maxSegmentBytes int) {
+	b.Helper()
 	const rows = 1024
 	for _, writers := range []int{1, 8} {
 		b.Run(fmt.Sprintf("writers=%d", writers), func(b *testing.B) {
@@ -26,7 +35,7 @@ func BenchmarkApplyPrimary(b *testing.B) {
 				}
 				payloads[i] = buf.Bytes()
 			}
-			log, err := wal.Create(b.TempDir(), 0)
+			log, err := wal.Create(b.TempDir(), maxSegmentBytes)
 			if err != nil {
 				b.Fatal(err)
 			}

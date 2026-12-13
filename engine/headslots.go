@@ -5,6 +5,7 @@ import (
 
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/signal"
+	"github.com/oteldb/storage/wal"
 )
 
 const (
@@ -13,11 +14,11 @@ const (
 )
 
 type headWatermarkPage struct {
-	values     [headSlotSize]int64
-	seen       [headSlotSize / 64]uint64
-	walLogged  [headSlotSize / 64]uint64
-	walSegment int
-	used       int
+	values    [headSlotSize]int64
+	seen      [headSlotSize / 64]uint64
+	walLogged [headSlotSize / 64]uint64
+	walScope  wal.ReplayScope
+	used      int
 }
 
 type headSlots struct {
@@ -90,19 +91,19 @@ func (s *headSlots) release(ref uint32) {
 	s.free = append(s.free, ref)
 }
 
-func (s *headSlots) hasWALDescriptor(ref uint32, segment int) bool {
+func (s *headSlots) hasWALDescriptor(ref uint32, scope wal.ReplayScope) bool {
 	p := int(ref >> headSlotBits)
-	if p >= len(s.pages) || s.pages[p] == nil || s.pages[p].walSegment != segment {
+	if p >= len(s.pages) || s.pages[p] == nil || s.pages[p].walScope != scope {
 		return false
 	}
 	i := ref & (headSlotSize - 1)
 	return s.pages[p].walLogged[i>>6]&(uint64(1)<<(i&63)) != 0
 }
 
-func (s *headSlots) markWALDescriptor(ref uint32, segment int) {
+func (s *headSlots) markWALDescriptor(ref uint32, scope wal.ReplayScope) {
 	page := s.pages[ref>>headSlotBits]
-	if page.walSegment != segment {
-		page.walSegment = segment
+	if page.walScope != scope {
+		page.walScope = scope
 		clear(page.walLogged[:])
 	}
 	i := ref & (headSlotSize - 1)

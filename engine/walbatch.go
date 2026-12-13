@@ -47,7 +47,7 @@ type walBatch struct {
 	localFrames []byte // Primary WAL frames with same-segment descriptors omitted.
 	frames      bytes.Buffer
 	fw          *wal.Writer
-	walSegment  int
+	walScope    wal.ReplayScope
 }
 
 type walSeriesAcc struct {
@@ -419,8 +419,8 @@ func (b *walBatch) apply(h *head) {
 		h.grow(int64(len(a.ts)) * SampleBytes)
 		slot := h.stateRefs[ref]
 		h.slots.set(slot, a.admissionNewest())
-		if b.walSegment != 0 {
-			h.slots.markWALDescriptor(slot, b.walSegment)
+		if b.walScope != (wal.ReplayScope{}) {
+			h.slots.markWALDescriptor(slot, b.walScope)
 		}
 		h.newest = max(h.newest, a.newest)
 	}
@@ -453,7 +453,7 @@ func (b *walBatch) registerIdentity(h *head, id signal.SeriesID, a *walSeriesAcc
 func (b *walBatch) reset() {
 	b.lookupErr = nil
 	b.descriptors = b.descriptors[:0]
-	b.walSegment = 0
+	b.walScope = wal.ReplayScope{}
 	if cap(b.localFrames) > maxPreparedFrameBytes {
 		b.localFrames = nil
 	}

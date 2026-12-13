@@ -1,27 +1,35 @@
 package engine
 
-import "context"
+import (
+	"context"
+
+	"github.com/oteldb/storage/wal"
+)
 
 // flushPrimaryWALLocked keeps wire batches self-contained. The disk batch can
-// omit a descriptor already recoverable in the very same WAL segment.
+// omit a descriptor recoverable in the same WAL epoch and checkpoint scope.
 func (e *Engine) flushPrimaryWALLocked(ctx context.Context, batch *walBatch) error {
 	return e.mu.WithReaders(func() error {
 		if batch.lookupErr != nil {
 			return batch.lookupErr
 		}
 		writer := e.cfg.WAL
-		segment := 0
-		if writer != nil {
-			segment = writer.CurrentAppendSegment()
+		var scope wal.ReplayScope
+		if writer != nil && !batch.empty() {
+			var err error
+			scope, err = writer.PrepareAppendScope()
+			if err != nil {
+				return err
+			}
 		}
-		local, omitted, err := batch.encodePrimaryWire(e.head, segment)
+		local, omitted, err := batch.encodePrimaryWire(e.head, scope)
 		if err != nil || writer == nil || len(local) == 0 {
 			return err
 		}
 		if err := writer.WriteFrames(local); err != nil {
 			return err
 		}
-		batch.walSegment = writer.Seq()
+		batch.walScope = scope
 		e.cfg.Obs.WAL.DescriptorsOmitted(ctx, omitted)
 		return nil
 	})
@@ -33,7 +41,7 @@ func (b *walBatch) resetFrameBuffers() {
 	b.loggedReferences, b.loggedPackedBlocks = 0, 0
 }
 
-func (b *walBatch) encodePrimaryWire(h *head, segment int) ([]byte, int, error) {
+func (b *walBatch) encodePrimaryWire(h *head, scope wal.ReplayScope) ([]byte, int, error) {
 	b.resetFrameBuffers()
 	b.localFrames = b.localFrames[:0]
 	view := b.encodingView(h, true)
@@ -44,7 +52,7 @@ func (b *walBatch) encodePrimaryWire(h *head, segment int) ([]byte, int, error) 
 		if err := b.encodeSeriesIdentity(view, true, id, a); err != nil {
 			return nil, 0, err
 		}
-		if segment != 0 && a.knownRef && h.slots.hasWALDescriptor(h.stateRefs[a.identityRef], segment) {
+		if scope != (wal.ReplayScope{}) && a.knownRef && h.slots.hasWALDescriptor(h.stateRefs[a.identityRef], scope) {
 			b.localFrames = append(b.localFrames, b.frames.Bytes()[start:before]...)
 			start = b.frames.Len()
 			omitted++

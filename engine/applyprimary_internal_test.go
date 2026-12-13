@@ -119,7 +119,7 @@ func TestApplyPrimaryTagsOnlyAcceptedBatches(t *testing.T) {
 	require.NotEqual(t, second.Stream, next.Stream)
 }
 
-func TestPrimaryWALOmitsOnlyDescriptorsFromTheSameSegment(t *testing.T) {
+func TestPrimaryWALRelogsDescriptorsAcrossEpochs(t *testing.T) {
 	t.Parallel()
 
 	e, fsys := newFaultWALEngine(t, 0)
@@ -165,7 +165,7 @@ func TestPrimaryWALOmitsOnlyDescriptorsFromTheSameSegment(t *testing.T) {
 	require.Equal(t, []int64{10, 20, 30}, headTS(replayedHead(t, fsys), s))
 }
 
-func TestPrimaryWALRelogsDescriptorsAfterRotation(t *testing.T) {
+func TestPrimaryWALOmitsDescriptorsAcrossRotationInSameEpoch(t *testing.T) {
 	t.Parallel()
 
 	fsys := faultfs.New()
@@ -183,13 +183,27 @@ func TestPrimaryWALRelogsDescriptorsAfterRotation(t *testing.T) {
 	entries, err := fsys.ReadDir(".")
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
+	var descriptors int
 	for _, entry := range entries {
 		data, err := fsys.ReadFile(entry.Name())
 		require.NoError(t, err)
-		fresh := New(Config{})
-		require.NoError(t, fresh.ApplyReplicated(data))
-		require.Len(t, headTS(fresh.head, s), 1)
+		require.NoError(t, wal.Replay(data, wal.Handlers{
+			OnSeries: func(_ signal.SeriesID, _ signal.Series) error {
+				descriptors++
+				return nil
+			},
+		}))
 	}
+	require.Equal(t, 1, descriptors)
+	require.Equal(t, []int64{10, 20}, headTS(replayedHead(t, fsys), s))
+
+	sealed, err := writer.Seal(writer.Epoch() + 1)
+	require.NoError(t, err)
+	require.NoError(t, writer.CheckpointThrough(sealed))
+	_, result, err := e.ApplyPrimary(primaryPayload(t, seriesRun(s, []int64{30}, []float64{1})), AppendLimits{})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Accepted)
+	require.Equal(t, []int64{30}, headTS(replayedHead(t, fsys), s))
 }
 
 // TestStagedWriteAgesHeadFromAdmission: a write that fills an empty head starts the head's age when it
