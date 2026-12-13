@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -58,11 +59,12 @@ func (e *Engine) headPressureLocked(used int64) bool {
 	if used >= e.cfg.ResidentHeadBytes {
 		return true
 	}
-	return e.fixedHeadRotation() && e.head.ownedIdentityBytes()+e.head.bytes >= e.pressureRotationBytes()
+	return e.head.bytes > 0 && e.fixedHeadRotation() && (e.cfg.Term == nil || e.term() != 0) &&
+		e.head.ownedIdentityBytes()+e.head.bytes >= e.pressureRotationBytes()
 }
 
 func (e *Engine) fixedHeadRotation() bool {
-	return e.cfg.HeadRotationBytes > 0 && e.commitOwnedRotation()
+	return e.cfg.HeadRotationBytes > 0 && e.twoPressureGenerations()
 }
 
 // freezePressureGenerationLocked seals before transferring ownership, so seal failure leaves active state intact.
@@ -145,6 +147,9 @@ func (e *Engine) runPressureGenerations(ctx context.Context, force bool) (rows i
 	defer func() {
 		cancel()
 		e.joinPressureWorkers(results, running, warming)
+		if err != nil && e.cfg.Term != nil {
+			e.reattachPressureGenerations(ctx)
+		}
 	}()
 	for {
 		if err == nil {
@@ -365,7 +370,7 @@ func (e *Engine) finishGenerationBuild(r generationResult) {
 }
 
 func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGeneration) (<-chan struct{}, error) {
-	rememberPublished := e.cfg.SeparateSeries && e.fixedHeadRotation()
+	rememberPublished := e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()
 	if !rememberPublished {
 		if err := e.rememberGenerationWatermarks(ctx, g.head); err != nil {
 			return nil, err
@@ -445,6 +450,27 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 	return nil, err
 }
 
+// A failed clustered build may outlive its ownership. Restore every unpublished
+// generation before a replica refresh or a later tenure tries to drain the head.
+func (e *Engine) reattachPressureGenerations(ctx context.Context) {
+	e.mu.Lock()
+	head := e.head
+	for _, g := range slices.Backward(e.pressureGenerations) {
+		e.retireLocked(g.parts)
+		head.frozen, head.frozenMemory = g.head, g.head.memory
+		head.detachedMin, head.detachedKnown = g.head.bufferedMin, g.head.bufferedKnown
+		head.reattach(g.head.samples, g.head.bytes, g.head.since)
+	}
+	clear(e.pressureGenerations)
+	e.pressureGenerations = nil
+	e.identityOrder.reset()
+	e.updateGenerationBuffersLocked()
+	e.mu.Unlock()
+	e.notifyPressureProgress()
+	e.notifyPressureRotation()
+	e.reclaimRetired(context.WithoutCancel(ctx))
+}
+
 func (e *Engine) releasePressureGenerationsLocked() {
 	for _, g := range e.pressureGenerations {
 		closePartReaders(g.parts)
@@ -474,7 +500,7 @@ func (e *Engine) generationRotationNeededLocked(force, pressureMode bool) bool {
 	if e.fixedHeadRotation() || len(e.pressureGenerations) != 1 || e.pressureGenerations[0].ready {
 		return false
 	}
-	used := e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.parallel.pending.Load()
+	used := e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.pendingPressureBytes()
 	return secondPressureRotationNeeded(active, used, e.cfg.ResidentHeadBytes)
 }
 

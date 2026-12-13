@@ -349,7 +349,7 @@ func (e *Engine) compactDiskHeadLocked() {
 }
 
 func (e *Engine) flushResidentHead() error {
-	if e.pressurePipelineEnabled() {
+	if e.canRunPressurePipeline() {
 		return e.pipelineResidentPressure()
 	}
 	if !e.cfg.DiskSeries {
@@ -372,7 +372,7 @@ func (e *Engine) flushResidentHeadLocked() error {
 	for e.residentHeadOverBudgetLocked() {
 		e.mu.UnlockWriter()
 		var err error
-		if e.pressurePipelineEnabled() {
+		if e.canRunPressurePipeline() {
 			err = e.pipelineResidentPressure()
 		} else {
 			err = e.relieveResidentHeadPressure()

@@ -242,7 +242,7 @@ type Options struct {
 	// MetricCompactionDuplicatePolicy defaults to any for ordinary background compaction of
 	// known-raw metrics on standalone file stores. Use last_write_wins for stable corrections.
 	MetricCompactionDuplicatePolicy MetricCompactionDuplicatePolicy
-	// MetricAsyncPressureFlush pipelines standalone WAL-backed disk heads within the resident target.
+	// MetricAsyncPressureFlush pipelines eligible disk heads within the resident target.
 	MetricAsyncPressureFlush bool
 	// MetricPressureGenerations permits two frozen generations; zero and one retain the default.
 	MetricPressureGenerations int
@@ -253,7 +253,7 @@ type Options struct {
 	// MetricResidentHeadBytes is the disk-index mode's resident-head pressure target. Zero uses 128 MiB.
 	// One atomic append may exceed the target; pressure flushes happen before subsequent writes.
 	MetricResidentHeadBytes int64
-	// MetricHeadRotationBytes sets a separate active head target for two standalone frozen generations.
+	// MetricHeadRotationBytes sets a separate active head target for two frozen generations.
 	// Zero keeps the target at half the resident limit.
 	MetricHeadRotationBytes int64
 	// MetricSeriesCacheBytes bounds the historical ID/watermark cache per metric engine.
@@ -672,7 +672,7 @@ func (o *Options) validateMetricLayout() error {
 		return errOptionInvalid("MetricPackedWAL requires standalone separate series, fixed pressure rotation and an enabled WAL")
 	}
 	if o.MetricAsyncPressureFlush && !o.canOverlapMetricFlush() {
-		return errOptionInvalid("MetricAsyncPressureFlush requires standalone writable disk series with a WALDir or WALNone")
+		return errOptionInvalid("MetricAsyncPressureFlush requires writable disk series with a WALDir, or standalone WALNone")
 	}
 	if o.MetricResidentHeadBytes < 0 {
 		return errOptionInvalid("MetricResidentHeadBytes must not be negative")
@@ -771,7 +771,7 @@ func WithMetricFloatGroups() Option { return func(o *Options) { o.MetricFloatGro
 func WithMetricSeriesChunks() Option { return func(o *Options) { o.MetricSeriesChunks = true } }
 
 // WithMetricIngestionDefaults enables chunks on durable stores and overlapping flushes on eligible
-// standalone disk engines. It defaults to two generations and enables packed WAL on shared-series catalogs with a WAL.
+// standalone and private separate-series disk engines. Packed WAL remains standalone-only.
 func WithMetricIngestionDefaults() Option {
 	return func(o *Options) { o.metricIngestionDefaults = true }
 }

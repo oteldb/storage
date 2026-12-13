@@ -48,7 +48,12 @@ type primaryRun struct {
 
 // ApplyPrimary admits samples on the shard primary and returns self-contained WAL frames
 // carrying the accepted set for replication. A payload that fails to decode or log applies nothing.
-func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) ([]byte, AppendResult, error) {
+func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) (accepted []byte, result AppendResult, err error) {
+	defer func() {
+		if err == nil && result.Accepted > 0 {
+			e.schedulePressureFlush()
+		}
+	}()
 	if err := e.refuseWrite(); err != nil {
 		return nil, AppendResult{}, err
 	}

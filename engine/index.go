@@ -338,7 +338,7 @@ func (e *Engine) nextIndexLocked(ctx context.Context, parts []*part, epoch uint6
 		Epochs:                slices.Clone(e.epochs),
 		Generation:            e.generation,
 		SeriesRoots:           e.seriesTable.bindings(),
-		CompactMetricMetadata: e.compactMetricMetadata || (e.cfg.SeparateSeries && e.fixedHeadRotation()),
+		CompactMetricMetadata: e.compactMetricMetadata || (e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()),
 		RetiredSeriesRoots:    slices.Clone(e.seriesRetired),
 		MetricFeatures:        e.metricFeatures,
 	}
@@ -1020,7 +1020,8 @@ func (e *Engine) setRecoveryWALEpoch() {
 		return
 	}
 	epoch := e.flushedEpoch + 1
-	if e.flushing != nil {
+	if e.flushing != nil || e.cfg.PrivateSeriesBackend && e.twoPressureGenerations() {
+		// A displaced owner may have rolled sealed generations back into its head.
 		epoch = max(epoch, e.cfg.WAL.Epoch())
 	}
 	e.cfg.WAL.SetEpoch(epoch)

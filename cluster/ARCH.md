@@ -503,8 +503,11 @@ mirrored catalog, including existing inline catalogs. A restarted owner whose de
 are missing can rejoin with its shard fenced and replay its self-contained WAL past the catalog's
 recorded checkpoint. It reopens the shard only after recovering roots with the same manifest
 bindings. Sample repair copies the source descriptor roots and commits the reopened part with
-its dependencies under the owner's tenure. Backends without bounded reads retain inline
-descriptors, including the erasure-coding wrapper.
+its dependencies under the owner's tenure. Private metric owners can build two frozen generations
+while admitting writes to the active head. Each generation seals its WAL position and publishes in
+order under the term that froze it. Ownership loss joins the builders and returns unpublished samples
+to the head for replica refresh or a later tenure. The WAL checkpoint advances only after publication.
+Backends without bounded reads retain inline descriptors, including the erasure-coding wrapper.
 
 ## `partsync` — shared-nothing part replication
 

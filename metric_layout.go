@@ -12,8 +12,13 @@ import (
 )
 
 func (o *Options) canOverlapMetricFlush() bool {
-	return o.Backend != nil && !o.Backend.IsEphemeral() && o.Cluster == nil && !o.ReadOnly &&
-		(o.walEnabled() || o.WALSync == WALNone)
+	if o.Backend == nil || o.Backend.IsEphemeral() || o.ReadOnly {
+		return false
+	}
+	if o.Cluster != nil {
+		return o.Cluster.PrivateBackend && o.walEnabled()
+	}
+	return o.walEnabled() || o.WALSync == WALNone
 }
 
 func (o *Options) metricResidentHeadBytes() int64 {
@@ -32,7 +37,8 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 		return
 	}
 	cfg.MetricSeriesChunks = cfg.MetricSeriesChunks || !cfg.Backend.IsEphemeral()
-	if !cfg.DiskSeries || !o.canOverlapMetricFlush() {
+	if !cfg.DiskSeries || !o.canOverlapMetricFlush() ||
+		o.Cluster != nil && (!cfg.PrivateSeriesBackend || o.metricPressureGenerations() != 2) {
 		cfg.PressureGenerations, cfg.HeadRotationBytes = 0, 0
 		return
 	}
@@ -40,7 +46,7 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 	cfg.PressureGenerations = o.metricPressureGenerations()
 	if cfg.PressureGenerations == 2 {
 		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, o.metricResidentHeadBytes()/2)
-		cfg.PackedWAL = cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
+		cfg.PackedWAL = o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
 	}
 }
 

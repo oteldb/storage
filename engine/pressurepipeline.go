@@ -33,7 +33,19 @@ type pressurePipeline struct {
 }
 
 func (e *Engine) pressurePipelineEnabled() bool {
-	return e.cfg.AsyncPressureFlush && e.cfg.DiskSeries && e.parallel != nil
+	return e.cfg.AsyncPressureFlush && e.cfg.DiskSeries &&
+		(e.parallel != nil || e.cfg.PrivateSeriesBackend && e.cfg.WAL != nil && e.cfg.PressureGenerations == 2)
+}
+
+func (e *Engine) canRunPressurePipeline() bool {
+	return e.pressurePipelineEnabled() && (e.cfg.Term == nil || e.term() != 0)
+}
+
+func (e *Engine) pendingPressureBytes() int64 {
+	if e.parallel == nil {
+		return 0
+	}
+	return e.parallel.pending.Load()
 }
 
 //nolint:contextcheck,nolintlint // Append has no caller context; the engine owns this bounded worker.
@@ -42,8 +54,11 @@ func (e *Engine) pipelineResidentPressure() error {
 		if e.pressure.closed.Load() {
 			return os.ErrClosed
 		}
+		if e.cfg.Term != nil && e.term() == 0 {
+			return e.relieveResidentHeadPressure()
+		}
 		e.mu.RLock()
-		used := e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.parallel.pending.Load()
+		used := e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.pendingPressureBytes()
 		active := e.head.bytes > 0 || len(e.pressureGenerations) > 0
 		rotate := e.pressureRotationPendingLocked()
 		blocked := e.headPressureLocked(used)
@@ -72,7 +87,7 @@ func (e *Engine) pipelineResidentPressure() error {
 			return os.ErrClosed
 		}
 		e.mu.RLock()
-		blocked = e.headPressureLocked(e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.parallel.pending.Load())
+		blocked = e.headPressureLocked(e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.pendingPressureBytes())
 		active = e.head.bytes > 0 || len(e.pressureGenerations) > 0
 		e.mu.RUnlock()
 		if !active || !blocked {
@@ -110,14 +125,14 @@ func (e *Engine) notifyPressureProgress() {
 }
 
 func (e *Engine) schedulePressureFlush() {
-	if !e.pressurePipelineEnabled() {
+	if !e.canRunPressurePipeline() {
 		return
 	}
 	e.mu.RLock()
 	needed := e.head.bytes > 0 && e.head.ownedIdentityBytes()+e.head.bytes >= e.pressureRotationBytes()
 	if !e.fixedHeadRotation() {
 		needed = (e.head.bytes > 0 || len(e.pressureGenerations) > 0) &&
-			e.head.residentIdentityBytes()+e.head.inFlightBytes()+e.parallel.pending.Load() >= e.pressureRotationBytes()
+			e.head.residentIdentityBytes()+e.head.inFlightBytes()+e.pendingPressureBytes() >= e.pressureRotationBytes()
 	}
 	e.mu.RUnlock()
 	if needed {

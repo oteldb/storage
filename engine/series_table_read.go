@@ -334,8 +334,17 @@ func (p *part) sharedSeriesStats(ctx context.Context) (map[signal.SeriesID]Serie
 }
 
 func (p *part) validateSharedSeriesIDs(ctx context.Context) error {
+	if p.sharedSeries == nil {
+		return errors.Wrap(seriesindex.ErrCorrupt, "empty shared numeric part")
+	}
+	snapshot := p.acquireSeriesSnapshot(ctx)
+	defer snapshot.release()
+	return p.validateSharedSeriesAgainst(ctx, snapshot)
+}
+
+func (p *part) validateSharedSeriesAgainst(ctx context.Context, snapshot *seriesSnapshot) error {
 	count := p.index.seriesCount()
-	if count == 0 || p.sharedSeries == nil {
+	if count == 0 || snapshot == nil {
 		return errors.Wrap(seriesindex.ErrCorrupt, "empty shared numeric part")
 	}
 	words := 1 + (count-1)/64
@@ -357,8 +366,6 @@ func (p *part) validateSharedSeriesIDs(ctx context.Context) error {
 	}
 	var cursor watermark.Cursor
 	cursor.Reset(rowsCtx, coverage)
-	snapshot := p.acquireSeriesSnapshot(ctx)
-	defer snapshot.release()
 	seen := make([]uint64, words)
 	remaining := count
 	for _, root := range snapshot.roots {
