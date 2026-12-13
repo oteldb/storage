@@ -788,6 +788,8 @@ counts distinct identities per completed candidate, including candidates not yet
 admission waits, publication, and successful frozen-to-published lifetimes.
 `catalog_to_retired` measures from successful catalog publication to frozen-slot release.
 `watermark_refresh` measures the subsequent shard-local cache warming pass.
+`replica_coverage_trim` counts nonempty replica heads retired using a durable coverage proof.
+`replica_exact_trim` counts exact verification passes over nonempty replica heads.
 `storage.backend.object_write_bytes` counts payload bytes by object kind, operation phase, and
 outcome (`ok`, `aborted`, `error`, or `conflict`). Streamed bytes are attributed at commit or
 abort. Whole-object writes count attempted payload bytes. These counters describe backend

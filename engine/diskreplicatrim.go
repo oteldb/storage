@@ -5,6 +5,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/go-faster/errors"
 
@@ -31,8 +32,14 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 	if e.flushing != nil || !e.diskSeriesCompleteLocked() {
 		return nil
 	}
-	if trimmed, rebuild := e.trimReplicaWithCoverageLocked(ctx); trimmed {
-		return rebuild, nil
+	if trimmed, _ := e.trimReplicaWithCoverageLocked(ctx); trimmed {
+		return nil
+	}
+	if e.head.bytes > 0 {
+		start := time.Now()
+		defer func() {
+			e.cfg.Obs.Flush.HeadPhase(ctx, "replica_exact_trim", time.Since(start))
+		}()
 	}
 	parts := e.readablePartsLocked()
 	for _, part := range parts {
