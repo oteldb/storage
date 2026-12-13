@@ -213,6 +213,10 @@ backend requires `WALDir` — `Open` refuses the combination. Secondaries hold t
 (they neither flush nor checkpoint, so a log there would grow without bound); a secondary that
 restarts catches up from the shard's parts.
 
+The metric primary writes self-contained frames for the wire. Its local WAL copy skips a
+descriptor frame when a successful earlier append recorded it in the same segment.
+A segment rotation, seal, or repair therefore starts with full descriptors again.
+
 ## Read path — owner-aware fan-out
 
 `/internal/logs/severity-present` returns one boolean for an unfiltered log shard and inclusive time

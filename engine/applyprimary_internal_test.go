@@ -99,24 +99,97 @@ func TestApplyPrimaryTagsOnlyAcceptedBatches(t *testing.T) {
 	e := New(Config{Term: func() uint64 { return term }})
 	s := stagedTestSeries("up")
 	payload := primaryPayload(t, seriesRun(s, []int64{10}, []float64{1}))
-	_, _, first, err := e.ApplyPrimaryTagged(payload, AppendLimits{})
+	_, _, first, err := e.ApplyPrimaryTagged(t.Context(), payload, AppendLimits{})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, first.Sequence)
 
-	_, _, failed, err := e.ApplyPrimaryTagged(payload[:len(payload)-1], AppendLimits{})
+	_, _, failed, err := e.ApplyPrimaryTagged(t.Context(), payload[:len(payload)-1], AppendLimits{})
 	require.Error(t, err)
 	require.Empty(t, failed)
-	_, _, second, err := e.ApplyPrimaryTagged(payload, AppendLimits{})
+	_, _, second, err := e.ApplyPrimaryTagged(t.Context(), payload, AppendLimits{})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, second.Sequence)
 	require.Equal(t, first.Stream, second.Stream)
 
 	term++
-	_, _, next, err := e.ApplyPrimaryTagged(payload, AppendLimits{})
+	_, _, next, err := e.ApplyPrimaryTagged(t.Context(), payload, AppendLimits{})
 	require.NoError(t, err)
 	require.Equal(t, term, next.Term)
 	require.EqualValues(t, 1, next.Sequence)
 	require.NotEqual(t, second.Stream, next.Stream)
+}
+
+func TestPrimaryWALOmitsOnlyDescriptorsFromTheSameSegment(t *testing.T) {
+	t.Parallel()
+
+	e, fsys := newFaultWALEngine(t, 0)
+	e.cfg.WAL.SetEpoch(1)
+	s := stagedTestSeries("up")
+	payload := func(ts int64) []byte {
+		return primaryPayload(t, seriesRun(s, []int64{ts}, []float64{1}))
+	}
+	// A promoted replica can have an identity in RAM without a local WAL record.
+	require.NoError(t, e.ApplyReplicated(payload(5)))
+	for _, ts := range []int64{10, 20, 30} {
+		if ts == 30 {
+			_, err := e.cfg.WAL.Seal(2)
+			require.NoError(t, err)
+		}
+		wire, result, err := e.ApplyPrimary(payload(ts), AppendLimits{})
+		require.NoError(t, err)
+		require.Equal(t, 1, result.Accepted)
+		fresh := New(Config{})
+		require.NoError(t, fresh.ApplyReplicated(wire))
+		require.Equal(t, []int64{ts}, headTS(fresh.head, s), "every wire batch is self-contained")
+	}
+	entries, err := fsys.ReadDir(".")
+	require.NoError(t, err)
+	var segments int
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".wal") {
+			continue
+		}
+		segments++
+		data, err := fsys.ReadFile(entry.Name())
+		require.NoError(t, err)
+		var descriptors int
+		require.NoError(t, wal.Replay(data, wal.Handlers{
+			OnSeries: func(_ signal.SeriesID, _ signal.Series) error {
+				descriptors++
+				return nil
+			},
+		}))
+		require.Equal(t, 1, descriptors, "each segment reintroduces the identity exactly once")
+	}
+	require.Equal(t, 2, segments)
+	require.Equal(t, []int64{10, 20, 30}, headTS(replayedHead(t, fsys), s))
+}
+
+func TestPrimaryWALRelogsDescriptorsAfterRotation(t *testing.T) {
+	t.Parallel()
+
+	fsys := faultfs.New()
+	writer, err := wal.CreateFS(fsys, 1)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
+	e := New(Config{WAL: writer})
+	s := stagedTestSeries("rotation")
+	for _, ts := range []int64{10, 20} {
+		payload := primaryPayload(t, seriesRun(s, []int64{ts}, []float64{1}))
+		_, result, err := e.ApplyPrimary(payload, AppendLimits{})
+		require.NoError(t, err)
+		require.Equal(t, 1, result.Accepted)
+	}
+	entries, err := fsys.ReadDir(".")
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	for _, entry := range entries {
+		data, err := fsys.ReadFile(entry.Name())
+		require.NoError(t, err)
+		fresh := New(Config{})
+		require.NoError(t, fresh.ApplyReplicated(data))
+		require.Len(t, headTS(fresh.head, s), 1)
+	}
 }
 
 // TestStagedWriteAgesHeadFromAdmission: a write that fills an empty head starts the head's age when it
@@ -310,7 +383,7 @@ func TestApplyPrimaryDecodesBeforeWriterAdmission(t *testing.T) {
 
 		// A malformed frame needs no head admission, even while a writer owns the engine.
 		p := primaryPreparation{seen: make(map[signal.SeriesID]signal.Series)}
-		accepted, res, err := e.applyPreparedPrimary(payload[:len(payload)-1], AppendLimits{}, &p, nil)
+		accepted, res, err := e.applyPreparedPrimary(t.Context(), payload[:len(payload)-1], AppendLimits{}, &p, nil)
 		require.ErrorIs(t, err, wal.ErrCorrupt)
 		require.Empty(t, accepted)
 		require.Equal(t, AppendResult{}, res)
@@ -338,7 +411,7 @@ func TestPreparedPrimaryMatchesOrderedAdmission(t *testing.T) {
 	} {
 		wantFrames, want, err := ordered.ApplyPrimary(data, limits)
 		require.NoError(t, err)
-		gotFrames, got, err := prepared.applyPreparedPrimary(data, limits, &p, nil)
+		gotFrames, got, err := prepared.applyPreparedPrimary(t.Context(), data, limits, &p, nil)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 		require.Equal(t, wantFrames, gotFrames)

@@ -41,6 +41,7 @@ func BenchmarkApplyPrimary(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			walStart := log.Bytes()
 			b.ReportAllocs()
 			b.SetBytes(int64(writers*rows) * SampleBytes)
 			for b.Loop() {
@@ -56,6 +57,7 @@ func BenchmarkApplyPrimary(b *testing.B) {
 				group.Wait()
 			}
 			b.ReportMetric(float64(writers*rows*b.N)/b.Elapsed().Seconds(), "samples/s")
+			b.ReportMetric(float64(log.Bytes()-walStart)/float64(writers*rows*b.N), "wal-B/sample")
 		})
 	}
 }

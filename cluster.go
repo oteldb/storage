@@ -1769,7 +1769,7 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 		var eng *engine.Engine
 		if eng, err = s.metricEngineFor(ctx, signal.TenantID(tenant)); err == nil {
 			var res engine.AppendResult
-			accepted, res, tag, err = eng.ApplyPrimaryTagged(walBytes, engine.AppendLimits{
+			accepted, res, tag, err = eng.ApplyPrimaryTagged(ctx, walBytes, engine.AppendLimits{
 				MaxSeries: limits.MaxSeries, MaxInFlightBytes: limits.MaxInFlightBytes,
 				MinTimestamp: floor.timestamp, EnforceMinTimestamp: floor.enabled,
 			})
