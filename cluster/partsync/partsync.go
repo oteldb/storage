@@ -510,11 +510,12 @@ func (s *Syncer) sync(ctx context.Context, enginePrefix string, peers []string, 
 	var wants []bucketindex.Want
 
 	if cmp < 0 {
-		if wants = s.confirmedWants(enginePrefix, peerIndex, localIndex); len(wants) > 0 {
-			zctx.From(ctx).Info("partsync: peer holds parts this index does not account for",
-				zap.String("prefix", enginePrefix), zap.String("peer", addr),
-				zap.Int("wants", len(wants)))
-		}
+		wants = s.confirmedWants(enginePrefix, peerIndex, localIndex)
+	}
+	if len(wants) > 0 {
+		zctx.From(ctx).Info("partsync: peer holds parts this index does not account for",
+			zap.String("prefix", enginePrefix), zap.String("peer", addr),
+			zap.Int("wants", len(wants)))
 	}
 
 	installed, installedRaw := peerIndex, peerIndexRaw
