@@ -271,3 +271,53 @@ func TestFailedFlushKeepsHeadAgeAcrossStagedAppend(t *testing.T) {
 		assert.GreaterOrEqual(t, e.head.age(), lag, "the head is as old as its first sample")
 	})
 }
+
+func TestApplyPrimaryDecodesBeforeWriterAdmission(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := New(Config{})
+		s := stagedTestSeries("decode")
+		payload := primaryPayload(t, seriesRun(s, []int64{10}, []float64{1}))
+		e.mu.LockWriter()
+		defer e.mu.UnlockWriter()
+
+		// A malformed frame needs no head admission, even while a writer owns the engine.
+		p := primaryPreparation{seen: make(map[signal.SeriesID]signal.Series)}
+		accepted, res, err := e.applyPreparedPrimary(payload[:len(payload)-1], AppendLimits{}, &p)
+		require.ErrorIs(t, err, wal.ErrCorrupt)
+		require.Empty(t, accepted)
+		require.Equal(t, AppendResult{}, res)
+	})
+}
+
+func TestPreparedPrimaryMatchesOrderedAdmission(t *testing.T) {
+	t.Parallel()
+	ordered := New(Config{OOOWindow: 3})
+	prepared := New(Config{OOOWindow: 3})
+	s, other := stagedTestSeries("known"), stagedTestSeries("rejected")
+	id := s.Hash()
+	p := primaryPreparation{seen: make(map[signal.SeriesID]signal.Series)}
+	limits := AppendLimits{MaxSeries: 1, MinTimestamp: 5, EnforceMinTimestamp: true}
+	for _, data := range [][]byte{
+		primaryPayload(t, seriesRun(s, []int64{10}, []float64{5})),
+		primaryPayload(t, func(w *wal.Writer) error {
+			return w.WriteCounterStart(id, 20, 30)
+		}, func(w *wal.Writer) error {
+			if err := w.WriteSeries(id, s); err != nil {
+				return err
+			}
+			return w.WriteSamplesSF(id, []int64{30, 2, 15}, []float64{5, 6, 7}, []float64{4, 4, 4})
+		}, seriesRun(other, []int64{30}, []float64{1})),
+	} {
+		wantFrames, want, err := ordered.ApplyPrimary(data, limits)
+		require.NoError(t, err)
+		gotFrames, got, err := prepared.applyPreparedPrimary(data, limits, &p)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Equal(t, wantFrames, gotFrames)
+		clear(p.seen)
+		clear(p.runs)
+		p.runs = p.runs[:0]
+	}
+	require.Equal(t, []int64{10, 20, 30}, headTS(prepared.head, s))
+}

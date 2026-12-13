@@ -1,0 +1,179 @@
+package engine
+
+import (
+	"bytes"
+
+	"github.com/oteldb/storage/signal"
+	"github.com/oteldb/storage/wal"
+)
+
+type primaryPreparation struct {
+	ids  []signal.SeriesID
+	runs []primaryRun
+	seen map[signal.SeriesID]signal.Series
+}
+
+var (
+	primaryPreparations = make(chan struct{}, maxPreparedBatches)
+	freePrimary         = make(chan *primaryPreparation, maxPreparedBatches)
+)
+
+func takePrimaryPreparation() *primaryPreparation {
+	select {
+	case p := <-freePrimary:
+		return p
+	default:
+		return &primaryPreparation{seen: make(map[signal.SeriesID]signal.Series)}
+	}
+}
+
+func releasePrimaryPreparation(p *primaryPreparation) {
+	if len(p.seen) <= maxPreparedBatchSamples && cap(p.runs) <= 2*maxPreparedBatchSamples &&
+		cap(p.ids) <= 2*maxPreparedBatchSamples {
+		clear(p.runs)
+		clear(p.seen)
+		p.runs, p.ids = p.runs[:0], p.ids[:0]
+		freePrimary <- p
+	}
+	<-primaryPreparations
+}
+
+type primaryRun struct {
+	id              signal.SeriesID
+	series          signal.Series
+	ts              []int64
+	values, weights []float64
+	counterStart    int64
+}
+
+// ApplyPrimary admits samples on the shard primary and returns self-contained WAL frames
+// carrying the accepted set for replication. A payload that fails to decode or log applies nothing.
+func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) ([]byte, AppendResult, error) {
+	if err := e.refuseWrite(); err != nil {
+		return nil, AppendResult{}, err
+	}
+	if err := e.flushResidentHead(); err != nil {
+		return nil, AppendResult{}, err
+	}
+
+	if !e.mu.TryLockWriter() {
+		if len(data) <= maxPreparedFrameBytes {
+			select {
+			case primaryPreparations <- struct{}{}:
+				p := takePrimaryPreparation()
+				defer releasePrimaryPreparation(p)
+				return e.applyPreparedPrimary(data, limits, p)
+			default:
+			}
+		}
+		e.mu.LockWriter()
+	}
+	defer e.mu.UnlockWriter()
+	return e.applyPrimaryLocked(limits, func(add func(primaryRun)) error {
+		return replayPrimary(data, make(map[signal.SeriesID]signal.Series), e.preloadOneDiskSeriesLocked, add)
+	})
+}
+
+func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *primaryPreparation) ([]byte, AppendResult, error) {
+	if err := replayPrimary(data, p.seen, func(id signal.SeriesID) error {
+		if e.cfg.DiskSeries {
+			p.ids = append(p.ids, id)
+		}
+		return nil
+	}, func(run primaryRun) {
+		p.runs = append(p.runs, run)
+	}); err != nil {
+		return nil, AppendResult{}, err
+	}
+
+	e.mu.LockWriter()
+	defer e.mu.UnlockWriter()
+	return e.applyPrimaryLocked(limits, func(add func(primaryRun)) error {
+		if len(p.ids) != 0 {
+			if err := e.preloadDiskSeriesLocked(p.ids); err != nil {
+				return err
+			}
+		}
+		for i := range p.runs {
+			add(p.runs[i])
+		}
+		return nil
+	})
+}
+
+func (e *Engine) applyPrimaryLocked(limits AppendLimits, stage func(func(primaryRun)) error) ([]byte, AppendResult, error) {
+	if err := e.flushResidentHeadLocked(); err != nil {
+		return nil, AppendResult{}, err
+	}
+	defer e.clearDiskPendingLocked()
+
+	batch := e.walB
+	defer batch.reset()
+	limits = e.diskOverflowLimits(limits, batch, true)
+	var result AppendResult
+	if err := stage(func(run primaryRun) {
+		materialize := func() signal.Series { return run.series }
+		for i, ts := range run.ts {
+			weight := 1.0
+			if run.weights != nil {
+				weight = run.weights[i]
+			}
+			limits.counterStart = 0
+			if i == 0 {
+				limits.counterStart = run.counterStart
+			}
+			result = result.with(batch.admit(e.head, run.id, ts, run.values[i], weight, e.cfg.OOOWindow, limits, materialize))
+		}
+	}); err != nil {
+		return nil, AppendResult{}, err
+	}
+
+	if err := e.flushWALLocked(true); err != nil {
+		return nil, AppendResult{}, err
+	}
+	batch.apply(e.head)
+	return bytes.Clone(batch.frames.Bytes()), result, nil
+}
+
+func replayPrimary(
+	data []byte, byID map[signal.SeriesID]signal.Series, register func(signal.SeriesID) error, add func(primaryRun),
+) error {
+	var hint struct {
+		id               signal.SeriesID
+		start, timestamp int64
+	}
+	admit := func(id signal.SeriesID, ts []int64, values, weights []float64) {
+		if len(ts) == 0 {
+			return // A counter-start hint applies to the next sample, not the next frame.
+		}
+		run := primaryRun{id: id, series: byID[id], ts: ts, values: values, weights: weights}
+		if hint.start != 0 {
+			if hint.id == id && hint.timestamp == ts[0] {
+				run.counterStart = hint.start
+			}
+			hint.start = 0
+		}
+		add(run)
+	}
+	return wal.Replay(data, wal.Handlers{
+		OnCounterStart: func(id signal.SeriesID, start, timestamp int64) error {
+			hint.id, hint.start, hint.timestamp = id, start, timestamp
+			return nil
+		},
+		OnSeries: func(id signal.SeriesID, s signal.Series) error {
+			if err := register(id); err != nil {
+				return err
+			}
+			byID[id] = s
+			return nil
+		},
+		OnSamples: func(id signal.SeriesID, ts []int64, values []float64) error {
+			admit(id, ts, values, nil)
+			return nil
+		},
+		OnSamplesSF: func(id signal.SeriesID, ts []int64, values, sf []float64) error {
+			admit(id, ts, values, sf)
+			return nil
+		},
+	})
+}

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"slices"
 	"strings"
@@ -1631,106 +1630,6 @@ func (e *Engine) Replay(ctx context.Context, dir string) error {
 	defer e.mu.Unlock()
 
 	return wal.ReplayDirFrom(dir, e.flushedEpoch, e.salvageHandlers(ctx, dir))
-}
-
-// ApplyPrimary applies a write as the shard's **primary**: it runs each sample through the
-// admission-checked append path (the single OOO decision for the shard, plus the cardinality
-// and in-flight-memory valves from limits) and re-frames the *accepted* samples into a WAL
-// payload to replicate to the secondary owners. It returns that accepted payload and an
-// [AppendResult] breaking the disposition down by reason, so the clustered ingest path can
-// attribute OTLP partial-success exactly like the single-node path. Because only the primary
-// admission-checks and it dictates the accepted set, every replica converges on the same data
-// regardless of concurrent writers. A payload that fails to decode or to log applies nothing. Safe for
-// concurrent use.
-func (e *Engine) ApplyPrimary(data []byte, limits AppendLimits) (accepted []byte, res AppendResult, err error) {
-	if err := e.refuseWrite(); err != nil {
-		return nil, AppendResult{}, err
-	}
-
-	if err := e.flushResidentHead(); err != nil {
-		return nil, AppendResult{}, err
-	}
-	e.mu.LockWriter()
-	defer e.mu.UnlockWriter()
-	if err := e.flushResidentHeadLocked(); err != nil {
-		return nil, AppendResult{}, err
-	}
-	defer e.clearDiskPendingLocked()
-
-	// Decided into the staged batch, logged, then applied, as a durable AppendBatch is: an error leaves
-	// the head untouched (see [walBatch]).
-	defer e.walB.reset()
-	limits = e.diskOverflowLimits(limits, e.walB, true)
-
-	byID := make(map[signal.SeriesID]signal.Series)
-	var hint struct {
-		id               signal.SeriesID
-		start, timestamp int64
-	}
-
-	// admit decides one series' run of samples. sf is the run's per-sample lossy-sampling weights, or
-	// nil for an unsampled run; it is carried through to the head and back out into the replicated
-	// frame, so a weight survives origin → primary → secondary rather than being silently reset to 1.
-	admit := func(id signal.SeriesID, ts []int64, values, sf []float64) {
-		s := byID[id] // the series record precedes its samples in the frame
-		materialize := func() signal.Series { return s }
-
-		for i := range ts {
-			w := 1.0
-			if sf != nil {
-				w = sf[i]
-			}
-			limits.counterStart = 0
-			if hint.start != 0 {
-				if hint.id == id && hint.timestamp == ts[i] {
-					limits.counterStart = hint.start
-				}
-				hint.start = 0
-			}
-
-			// The primary is the shard's single authority, so it makes the admission decision here;
-			// secondaries apply the accepted set verbatim via ApplyReplicated.
-			res = res.with(e.walB.admit(e.head, id, ts[i], values[i], w, e.cfg.OOOWindow, limits, materialize))
-		}
-	}
-
-	if err := wal.Replay(data, wal.Handlers{
-		OnCounterStart: func(id signal.SeriesID, start, timestamp int64) error {
-			hint.id, hint.start, hint.timestamp = id, start, timestamp
-			return nil
-		},
-		OnSeries: func(id signal.SeriesID, s signal.Series) error {
-			if err := e.preloadOneDiskSeriesLocked(id); err != nil {
-				return err
-			}
-			byID[id] = s
-
-			return nil
-		},
-		OnSamples: func(id signal.SeriesID, ts []int64, values []float64) error {
-			admit(id, ts, values, nil)
-
-			return nil
-		},
-		OnSamplesSF: func(id signal.SeriesID, ts []int64, values, sf []float64) error {
-			admit(id, ts, values, sf)
-
-			return nil
-		},
-	}); err != nil {
-		return nil, AppendResult{}, err
-	}
-
-	// The accepted frames are framed from the staged batch, so a sample routed to an overflow series
-	// replicates under that series. Every series carries its identity: a secondary's head need not
-	// hold the series the primary's already buffers.
-	if err := e.flushWALLocked(true); err != nil {
-		return nil, AppendResult{}, err
-	}
-
-	e.walB.apply(e.head)
-
-	return bytes.Clone(e.walB.frames.Bytes()), res, nil
 }
 
 // ApplyReplicated applies a replicated write from the shard's primary to this secondary's head:

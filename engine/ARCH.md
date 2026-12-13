@@ -2068,7 +2068,9 @@ per-reason reject breakdown. The accepted frames are encoded from the staged bat
 to an overflow series replicates under that series, and every series in them carries its identity
 record: a replica that joined or restarted since the series' last write does not hold it, and would
 drop samples without it. A payload that fails to decode or to log applies nothing, not its valid
-prefix.
+prefix. When the writer gate is busy, a bounded pool decodes primary payloads concurrently and
+resolves their historical series in batches. The lock still orders admission, WAL and head
+publication. An idle writer decodes directly without keeping a second copy of the batch.
 
 **The replica trim watermark is per series, never one figure across the head.** A series absent from
 every part keeps its whole head, and a series present keeps every sample past *its own* newest flushed
