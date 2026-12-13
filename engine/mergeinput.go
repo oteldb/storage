@@ -12,6 +12,7 @@ import (
 	"github.com/oteldb/storage/encoding/compress"
 	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/memsize"
+	"github.com/oteldb/storage/internal/mergeplan"
 	"github.com/oteldb/storage/internal/watermark"
 	"github.com/oteldb/storage/signal"
 )
@@ -116,7 +117,10 @@ func (e *Engine) selectMergeInputs(ctx context.Context, cohorts []mergeCohort, r
 			floor = buildbudget.Add(floor, e.wholeMergeOutputBound(parts[0], selection.capBytes, opts, tiers))
 		}
 		selection.plan.OutputFloorBytes = floor
-		if buildbudget.Add(bound.bytes(), floor) <= limit && (len(parts) <= minMergeParts || bound.bytes() <= limit/2) {
+		workspace := mergeplan.Workspace{
+			Resident: bound.bytes(), Output: floor, HalfForOutput: len(parts) > minMergeParts,
+		}
+		if workspace.Bytes() <= limit {
 			selection.inputBytes = bound.bytes()
 			return selection, nil
 		}

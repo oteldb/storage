@@ -13,6 +13,7 @@ import (
 	"github.com/oteldb/storage/encoding/chunk"
 	"github.com/oteldb/storage/encoding/compress"
 	"github.com/oteldb/storage/internal/buildbudget"
+	"github.com/oteldb/storage/internal/mergeplan"
 )
 
 // sourceBudget is what a merge source costs, bounded from its part's manifest: steady is what it
@@ -237,7 +238,10 @@ func (e *Engine) mergeNeedWithGrowth(ctx context.Context, src []*part, growth in
 	writers := coders.workspace() + e.writerFinishFloor(src) +
 		2*appendReserve(e.cfg.Schema, entries, e.mergeRunBytes())
 
-	return buildbudget.Add(steady, max(open, buildbudget.Add(writers, growth))), true
+	workspace := mergeplan.Workspace{
+		Resident: steady, Open: open, Output: buildbudget.Add(writers, growth),
+	}
+	return workspace.Bytes(), true
 }
 
 // mergeCoders is what a merge's day writers share: the compressors — frames go through a 1 MiB-window
