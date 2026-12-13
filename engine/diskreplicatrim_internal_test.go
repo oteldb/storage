@@ -167,13 +167,16 @@ func TestDiskReplicaProofFailureKeepsAccountingCurrent(t *testing.T) {
 		ok, err := owner.Append(s, int64(100+i), float64(1+i))
 		require.NoError(t, err)
 		require.True(t, ok)
+		ok, err = owner.Append(s, int64(200+i), float64(2+i))
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, owner.Flush(t.Context()))
 	}
-	require.NoError(t, owner.Flush(t.Context()))
 	replica := New(Config{Backend: be, Prefix: "proof-failure", DiskSeries: true})
 	require.NoError(t, replica.LoadPartsUnclaimed(t.Context()))
 	require.NoError(t, replica.ApplyReplicated(replicaSamplePayload(t, a, replicaTestSample{100, 1, 1})))
 	require.NoError(t, replica.ApplyReplicated(replicaSamplePayload(t, b, replicaTestSample{101, 2, 1})))
-	// Stop the second identity's proof after the first identity has safely drained, independent of map order.
+	// Stop the second part's read after the first identity has safely drained.
 	be.Add(faultbackend.Rule{Kind: faultbackend.Read, Err: errInjectedWAL, Match: func(op faultbackend.Op) bool {
 		samples := 0
 		for _, buf := range replica.head.samples {
@@ -189,4 +192,28 @@ func TestDiskReplicaProofFailureKeepsAccountingCurrent(t *testing.T) {
 	require.Equal(t, 1, headers)
 	require.Equal(t, 1, numerics)
 	require.Equal(t, 1, rows, "proof errors reclaim the first identity's drained arena ownership")
+}
+
+func TestDiskReplicaRefreshReusesColumnReads(t *testing.T) {
+	t.Parallel()
+	be := faultbackend.Wrap(backend.Memory())
+	cfg := Config{Backend: be, Prefix: "reuse-replica-columns", DiskSeries: true}
+	owner := New(cfg)
+	replica := New(cfg)
+	for i := range 128 {
+		payload := replicaSamplePayload(t, benchSeries(i),
+			replicaTestSample{int64(100 + i), float64(i), 1},
+			replicaTestSample{int64(300 + i), float64(i * 2), 1},
+		)
+		require.NoError(t, owner.ApplyReplicated(payload))
+		require.NoError(t, replica.ApplyReplicated(payload))
+	}
+	require.NoError(t, owner.Flush(t.Context()))
+	match := func(op faultbackend.Op) bool {
+		return op.Kind == faultbackend.Read && strings.Contains(op.Key, "/c/")
+	}
+	before := be.Count(match)
+	require.NoError(t, replica.RefreshReplica(t.Context()))
+	require.Zero(t, replica.HeadSampleCount())
+	require.LessOrEqual(t, be.Count(match)-before, 10, "a refresh keeps the column readers across series")
 }

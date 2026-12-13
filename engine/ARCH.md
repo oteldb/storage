@@ -2098,6 +2098,11 @@ reads timestamps only, so it can land lower — never higher — than the sideca
 head rather than trimming what is not durable. Part `minTime`/`maxTime` still bound the stored
 timestamps, since pruning must cover the representatives.
 
+Disk-indexed replica trim proves exact timestamp, value and scale-factor equality before dropping
+head samples. Within one refresh, it walks sorted IDs when their scratch fits, retaining a bounded
+set of column readers, parsed directories, SIDX pages and decoded granules. Concurrent refreshes
+share the active trim. A caller that observes a newer catalog runs another refresh.
+
 **A reloaded index reuses the part handles the engine already holds** (`loadPartsLocked`) when the
 handle already carries everything its entry records — time bounds, block identity, claim, level — and
 has no identity pending (`part.matchesEntry`). Reopening throws away the watermarks, the paged series

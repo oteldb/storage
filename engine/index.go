@@ -1037,11 +1037,10 @@ func (e *Engine) RefreshReplica(ctx context.Context) error {
 	if e.cfg.SeparateSeries && !e.cfg.SharedSeriesBackend && !e.cfg.PrivateSeriesBackend {
 		return errors.New("engine: separate series does not support replica refresh")
 	}
-	e.identityMu.RLock()
-	defer e.identityMu.RUnlock()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	return e.coalesceReplicaRefresh(ctx)
+}
 
+func (e *Engine) refreshReplicaLocked(ctx context.Context) error {
 	if err := e.loadPartsLocked(ctx, loadReplica); err != nil {
 		return err
 	}
@@ -1050,7 +1049,6 @@ func (e *Engine) RefreshReplica(ctx context.Context) error {
 		return nil
 	}
 
-	covered := make(map[signal.SeriesID]int64)
 	if e.cfg.DiskSeries {
 		if err := e.trimDiskReplicaLocked(ctx); err != nil {
 			return err
@@ -1068,6 +1066,7 @@ func (e *Engine) RefreshReplica(ctx context.Context) error {
 	// set: a series absent from every part keeps its whole head (a late-registered series whose
 	// timestamps overlap already-flushed data — ordinary backfill — would otherwise lose its only
 	// replicated copies), and one present keeps everything past what is durable *for it*.
+	covered := make(map[signal.SeriesID]int64)
 	for _, p := range e.parts {
 		err := p.forEachSeriesMaxTime(ctx, func(id signal.SeriesID, t int64) {
 			if prev, ok := covered[id]; !ok || t > prev {

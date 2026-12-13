@@ -245,6 +245,7 @@ type Engine struct {
 	activeBuilds   atomic.Int32
 	flushRun       sync.Mutex
 	mergeRun       sync.Mutex
+	replicaRefresh replicaRefreshGroup
 	pressureSearch pressureSearchState // Owned by mergeRun.
 	pressureWaiver pressureSearchState
 	mergeNames     *mergePartNames // Owned by mergeRun; flush builders use their own namespaces.

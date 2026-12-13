@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	"maps"
 	"math"
 	"slices"
 
@@ -15,6 +16,7 @@ import (
 
 const maxReplicaTrimSamples = 64 << 10
 const maxReplicaTrimWorkspace = 16 << 20
+const maxReplicaTrimOrderIDs = 1 << 20
 
 type replicaSampleProof struct {
 	timestamp       int64
@@ -39,8 +41,28 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 	}()
 	defer e.finishDiskReplicaTrimLocked(e.head.bytes)
 	var proofs []replicaSampleProof
-	var scratch replicaTrimScratch
-	for id, buf := range e.head.samples {
+	var readers replicaTrimReaders
+	defer readers.close()
+	ids := maps.Keys(e.head.samples)
+	if len(e.head.samples) <= maxReplicaTrimOrderIDs {
+		err := e.mu.WithReaders(func() error {
+			ordered := make([]signal.SeriesID, 0, len(e.head.samples))
+			for id := range ids {
+				ordered = append(ordered, id)
+			}
+			slices.SortFunc(ordered, signal.SeriesID.Compare)
+			ids = slices.Values(ordered)
+			return ctx.Err()
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		buf := e.head.samples[id]
 		if len(buf.ts) > maxReplicaTrimSamples {
 			continue
 		}
@@ -51,7 +73,7 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 		supported := true
 		err := e.mu.WithReaders(func() error {
 			for _, part := range parts {
-				ok, err := part.proveReplicaSamples(ctx, id, proofs, &scratch)
+				ok, err := part.proveReplicaSamples(ctx, id, proofs, &readers)
 				if err != nil {
 					return err
 				}
@@ -117,38 +139,59 @@ type replicaTrimScratch struct {
 }
 
 type replicaTrimReader struct {
-	desc     [3]block.ColumnDesc
-	decoders [3]*block.Decoder
-	geometry *block.Decoder
+	desc        [3]block.ColumnDesc
+	decoders    [3]*block.Decoder
+	geometry    *block.Decoder
+	cursor      sidxPositionCursor
+	scratch     replicaTrimScratch
+	block       int
+	bytes       int64
+	unsupported bool
 }
 
 // proveReplicaSamples retains unsupported layouts instead of guessing their coverage.
 func (p *part) proveReplicaSamples(
-	ctx context.Context, id signal.SeriesID, proofs []replicaSampleProof, scratch *replicaTrimScratch,
+	ctx context.Context, id signal.SeriesID, proofs []replicaSampleProof, readers *replicaTrimReaders,
 ) (bool, error) {
-	if p.maxTime < proofs[0].timestamp || p.minTime > proofs[len(proofs)-1].timestamp {
+	if p.maxTime < proofs[0].timestamp || p.minTime > proofs[len(proofs)-1].timestamp || !p.mayContainDiskID(id) {
 		return true, nil
 	}
-	if index := p.index.paged; index != nil && index.view.Load() == nil {
-		if !backend.RangesNatively(ctx, index.be, index.key) || (len(index.fences) == 0 && index.n > indexPageEntries) {
+	entry := readers.get(p)
+	var cursor sidxPositionCursor
+	if entry != nil {
+		cursor = entry.cursor
+	}
+	var rng rowRange
+	var found bool
+	var err error
+	if index := p.index.paged; index != nil {
+		if index.view.Load() == nil &&
+			(!backend.RangesNatively(ctx, index.be, index.key) || len(index.fences) == 0 && index.n > indexPageEntries) {
 			return false, nil
 		}
+		_, rng, found, err = index.lookupPositionCursor(ctx, id, indexPageEntries, &cursor)
+	} else {
+		rng, found, err = p.index.lookup(ctx, id)
 	}
-	rng, found, err := p.index.lookup(ctx, id)
-	if err != nil {
-		return false, err
+	if entry != nil {
+		entry.cursor = cursor
 	}
-	if !found {
-		return true, nil
+	if err != nil || !found {
+		return err == nil, err
 	}
 	if len(p.rollup) > 0 {
 		return false, nil
 	}
-	reader, supported, err := newReplicaTrimReader(ctx, p)
-	if err != nil || !supported {
-		return supported, err
+	reader := entry
+	if reader == nil {
+		reader, err = readers.open(ctx, p, cursor)
+		if err != nil {
+			return false, err
+		}
 	}
-	defer reader.close()
+	if reader.unsupported {
+		return false, nil
+	}
 	if reader.geometry == nil {
 		noteReplicaSample(proofs, reader.desc[0].ConstInt64, reader.desc[1].ConstFloat64, reader.constantSF())
 		return true, nil
@@ -165,17 +208,21 @@ func (p *part) proveReplicaSamples(
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if err := reader.proveBlock(b, rng, proofs, scratch); err != nil {
+		if err := reader.proveBlock(b, rng, proofs); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
 }
 
-func (r *replicaTrimReader) proveBlock(b int, rng rowRange, proofs []replicaSampleProof, scratch *replicaTrimScratch) error {
+func (r *replicaTrimReader) proveBlock(b int, rng rowRange, proofs []replicaSampleProof) error {
 	lo, hi := r.geometry.BlockSpan(b)
-	if err := r.decode(b, scratch); err != nil {
-		return err
+	scratch := &r.scratch
+	if r.block != b {
+		if err := r.decode(b, scratch); err != nil {
+			return err
+		}
+		r.block = b
 	}
 	for row := max(rng.start, lo); row < min(rng.end, hi); row++ {
 		offset := row - lo
@@ -209,45 +256,53 @@ func noteReplicaSample(proofs []replicaSampleProof, ts int64, value, sf float64)
 	proof.seen = true
 }
 
-func newReplicaTrimReader(ctx context.Context, p *part) (*replicaTrimReader, bool, error) {
-	r := &replicaTrimReader{}
-	names := []string{colTs, colValue, colSF}
-	var workspace int64
-	for i, name := range names {
+var replicaTrimColumns = [...]string{colTs, colValue, colSF}
+
+func planReplicaTrimReader(ctx context.Context, p *part) (*replicaTrimReader, error) {
+	r := &replicaTrimReader{block: -1}
+	for i, name := range replicaTrimColumns {
 		if name == colSF && !p.hasSF {
 			r.desc[i] = block.ColumnDesc{Const: true, ConstFloat64: 1}
 			continue
 		}
 		desc, ok := p.reader.ColumnDescByName(name)
 		if !ok {
-			return nil, false, errors.Wrap(block.ErrCorrupt, "missing replica coverage column")
+			return nil, errors.Wrap(block.ErrCorrupt, "missing replica coverage column")
 		}
 		r.desc[i] = desc
 		if desc.Const {
 			continue
 		}
 		retained, opening, ok := p.reader.ScanBound(ctx, name, 0)
-		remaining := int64(maxReplicaTrimWorkspace) - workspace
+		remaining := int64(maxReplicaTrimWorkspace) - r.bytes
 		if !ok || retained < 0 || opening < 0 || retained > remaining || opening > remaining-retained {
-			return nil, false, nil
+			r.unsupported, r.bytes = true, 0
+			break
 		}
-		workspace += retained + opening
+		r.bytes += retained + opening
 	}
-	for i, name := range names {
+	return r, nil
+}
+
+func (r *replicaTrimReader) open(ctx context.Context, p *part) error {
+	if r.unsupported {
+		return nil
+	}
+	for i, name := range replicaTrimColumns {
 		if r.desc[i].Const {
 			continue
 		}
 		decoder, err := p.reader.OpenColumnScan(ctx, name, 0)
 		if err != nil {
 			r.close()
-			return nil, false, err
+			return err
 		}
 		r.decoders[i] = decoder
 		if r.geometry == nil {
 			r.geometry = decoder
 		}
 	}
-	return r, true, nil
+	return nil
 }
 
 func (r *replicaTrimReader) constantSF() float64 { return r.desc[2].ConstFloat64 }
