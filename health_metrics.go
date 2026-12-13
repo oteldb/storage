@@ -151,13 +151,16 @@ func (s *Storage) observeCacheHealth(o otelmetric.Observer, cacheSize otelmetric
 	}
 
 	for tid, eng := range s.engineSnapshotByTenant() {
-		d, ok := eng.DecodeCacheStats()
-		if !ok {
-			continue
+		tenantLabel := attribute.String("tenant", string(tenantOfShard(tid)))
+		shardLabel := attribute.String("shard", string(tid))
+		if d, ok := eng.DecodeCacheStats(); ok {
+			observeCache("metric_decode", "tenant", s.opts.DecodeCacheBytes,
+				backend.CacheStats{Hits: d.Hits, Misses: d.Misses, Evictions: d.Evictions, Bytes: d.Bytes},
+				tenantLabel, shardLabel)
 		}
-		observeCache("metric_decode", "tenant", s.opts.DecodeCacheBytes,
-			backend.CacheStats{Hits: d.Hits, Misses: d.Misses, Evictions: d.Evictions, Bytes: d.Bytes},
-			attribute.String("tenant", string(tenantOfShard(tid))), attribute.String("shard", string(tid)))
+		if capacity, stats, ok := eng.HistoricalSeriesCacheStats(); ok {
+			observeCache("metric_series_history", "tenant", capacity, stats, tenantLabel, shardLabel)
+		}
 	}
 }
 

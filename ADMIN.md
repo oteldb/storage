@@ -117,6 +117,9 @@ held by a merge. `BuildMemoryBytes` controls the total workspace available for c
 Its `MetricResidentHeadBytes` target defaults to 128 MiB; a write flushes an over-target head before
 admission, while one atomic batch may exceed the target. `MetricSeriesCacheBytes` separately bounds
 the historical ID/watermark cache per engine (512 MiB default, allocated on demand; negative disables).
+The `storage_cache_bytes`, `storage_cache_requests_total` and `storage_cache_evictions_total`
+instruments expose it as `cache="metric_series_history"`, with the tenant and shard labels.
+Lookup and eviction counters survive cache replacement. Catalog invalidation is separate from eviction.
 `IdentityBytes` includes its retained bytes and the Bloom filter, but head pressure excludes them
 because flushing cannot reclaim them. Catalog lifecycle changes invalidate the cache; ordinary
 flushes preserve it. Flushes cache accepted frozen watermarks in bounded 256-series batches before

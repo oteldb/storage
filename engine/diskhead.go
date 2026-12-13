@@ -52,6 +52,18 @@ func newDiskHeadStateWithCache(budget int64) *diskHeadState {
 	}
 }
 
+func (e *Engine) newObservedDiskHeadState(previous *diskHeadState) *diskHeadState {
+	next := newDiskHeadStateWithCache(e.diskSeriesCacheBytes())
+	if next.cache != nil {
+		if previous != nil && previous.cache != nil && previous.cache.counters != nil {
+			next.cache.counters = previous.cache.counters
+		} else {
+			next.cache.counters = new([diskCacheShards]diskCacheCounters)
+		}
+	}
+	return next
+}
+
 type diskBloomSegment struct {
 	words    []uint64
 	inserted uint64
@@ -154,7 +166,7 @@ func (e *Engine) rebuildDiskStateLocked(ctx context.Context) (err error) {
 		e.head.disk.complete = false
 		return nil
 	}
-	next := newDiskHeadStateWithCache(e.diskSeriesCacheBytes())
+	next := e.newObservedDiskHeadState(e.head.disk)
 	headIDs := e.head.identityIDs()
 	parts := e.readablePartsLocked()
 	var watermarks []diskHeadEntry

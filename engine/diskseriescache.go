@@ -4,13 +4,16 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/signal"
 )
 
-const defaultSeriesCacheBytes = 512 << 20
-const diskCacheWays = 16
-const diskCacheShards = 256
+const (
+	defaultSeriesCacheBytes = 512 << 20
+	diskCacheWays           = 16
+	diskCacheShards         = 256
+)
 
 type diskCacheEntry struct {
 	id     signal.SeriesID
@@ -31,12 +34,18 @@ type diskCacheShard struct {
 	count   int
 }
 
+type diskCacheCounters struct {
+	hits, misses atomic.Int64
+	evictions    atomic.Uint64
+}
+
 // diskSeriesCache shards synchronize historical lookup and retirement refresh.
 // Numeric buckets retain no descriptors or registry references and need no GC scanning.
 type diskSeriesCache struct {
 	shards     []diskCacheShard
 	maxBuckets int
 	bytes      atomic.Int64
+	counters   *[diskCacheShards]diskCacheCounters
 }
 
 func newDiskSeriesCache(budget int64) *diskSeriesCache {
@@ -98,18 +107,24 @@ func (c *diskSeriesCache) get(id signal.SeriesID) (diskHeadEntry, bool) {
 		return diskHeadEntry{}, false
 	}
 	h := diskCacheHash(id)
-	s := &c.shards[h&uint64(len(c.shards)-1)]
+	i := h & uint64(len(c.shards)-1)
+	s := &c.shards[i]
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.buckets) == 0 {
-		return diskHeadEntry{}, false
-	}
-	if b, pos := c.lookup(s, h, id); pos >= 0 {
-		var proof uint64
-		if b.published>>pos&1 != 0 {
-			proof = b.lineage
+	if len(s.buckets) != 0 {
+		if b, pos := c.lookup(s, h, id); pos >= 0 {
+			if c.counters != nil {
+				c.counters[i].hits.Add(1)
+			}
+			var proof uint64
+			if b.published>>pos&1 != 0 {
+				proof = b.lineage
+			}
+			return diskHeadEntry{newest: b.entries[pos].newest, descriptorLineage: proof, exists: true}, true
 		}
-		return diskHeadEntry{newest: b.entries[pos].newest, descriptorLineage: proof, exists: true}, true
+	}
+	if c.counters != nil {
+		c.counters[i].misses.Add(1)
 	}
 	return diskHeadEntry{}, false
 }
@@ -154,10 +169,34 @@ func (c *diskSeriesCache) insert(s *diskCacheShard, entry diskCacheEntry, lineag
 		s.count++
 	} else {
 		b.next = (b.next + 1) % diskCacheWays
+		if c.counters != nil {
+			c.counters[hash&uint64(len(c.shards)-1)].evictions.Add(1)
+		}
 	}
 	b.entries[pos] = entry
 	b.published &^= 1 << pos
 	b.certify(int(pos), lineage)
+}
+
+// HistoricalSeriesCacheStats reports resident bytes and lifetime lookup and eviction counters.
+func (e *Engine) HistoricalSeriesCacheStats() (int64, backend.CacheStats, bool) {
+	e.mu.RLock()
+	var cache *diskSeriesCache
+	if e.head.disk != nil {
+		cache = e.head.disk.cache
+	}
+	e.mu.RUnlock()
+	if cache == nil || cache.counters == nil {
+		return 0, backend.CacheStats{}, false
+	}
+	stats := backend.CacheStats{Bytes: cache.sizeBytes()}
+	for i := range cache.shards {
+		c := &cache.counters[i]
+		stats.Hits += c.hits.Load()
+		stats.Misses += c.misses.Load()
+		stats.Evictions += c.evictions.Load()
+	}
+	return e.diskSeriesCacheBytes(), stats, true
 }
 
 func (b *diskCacheBucket) certify(pos int, lineage uint64) {

@@ -480,7 +480,7 @@ func New(cfg Config) *Engine {
 		e.verifiedIdentities = newVerifiedIdentityCache(cfg.SeriesCacheBytes / 8)
 	}
 	if cfg.DiskSeries {
-		e.head.disk = newDiskHeadStateWithCache(e.diskSeriesCacheBytes())
+		e.head.disk = e.newObservedDiskHeadState(nil)
 	}
 	e.walB = newWALBatch()
 
@@ -1556,9 +1556,10 @@ func (e *Engine) Reset(ctx context.Context) error {
 	e.releasePressureGenerationsLocked()
 	e.head.memory.release()
 	e.head.frozenMemory.release()
+	previousDisk := e.head.disk
 	e.head = newHeadWithContexts(e.cfg.SeriesContexts, e.cfg.SeriesTemplates)
 	if e.cfg.DiskSeries {
-		e.head.disk = newDiskHeadStateWithCache(e.diskSeriesCacheBytes())
+		e.head.disk = e.newObservedDiskHeadState(previousDisk)
 	}
 	e.identityOrder.reset()
 	e.flushing = nil        // discarded with the head: Reset drops the samples, it does not flush them
