@@ -31,6 +31,9 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 	if e.flushing != nil || !e.diskSeriesCompleteLocked() {
 		return nil
 	}
+	if trimmed, rebuild := e.trimReplicaWithCoverageLocked(ctx); trimmed {
+		return rebuild, nil
+	}
 	parts := e.readablePartsLocked()
 	for _, part := range parts {
 		part.acquire()

@@ -1641,6 +1641,11 @@ func (e *Engine) Replay(ctx context.Context, dir string) error {
 // replicas hold identical data. A replica holds the unflushed head this way; after a flush the
 // shared object store reconciles them. Safe for concurrent use.
 func (e *Engine) ApplyReplicated(data []byte) error {
+	return e.ApplyReplicatedTagged(data, replbatch.Tag{})
+}
+
+// ApplyReplicatedTagged applies a payload with a transport-verified batch tag.
+func (e *Engine) ApplyReplicatedTagged(data []byte, tag replbatch.Tag) error {
 	if err := e.flushResidentHead(); err != nil {
 		return err
 	}
@@ -1652,7 +1657,15 @@ func (e *Engine) ApplyReplicated(data []byte) error {
 			return err
 		}
 		defer e.clearDiskPendingLocked()
-		return e.applyDiskReplicatedLocked(data)
+		before, span := e.head.bytes, e.head.replicaCoverage
+		if err := e.applyDiskReplicatedLocked(data); err != nil {
+			return err
+		}
+		if e.cfg.PrivateSeriesBackend && tag.Term != 0 && e.head.bytes > before &&
+			(before == 0 || span.Valid() && span.SameStream(tag)) {
+			e.head.replicaCoverage = span.Include(tag)
+		}
+		return nil
 	}
 	return wal.Replay(data, e.replayHandlers())
 }

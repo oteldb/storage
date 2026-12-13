@@ -10,6 +10,7 @@ import (
 	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/index/symbols"
 	"github.com/oteldb/storage/internal/memsize"
+	"github.com/oteldb/storage/internal/replbatch"
 	"github.com/oteldb/storage/internal/seriesindex"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
@@ -49,6 +50,8 @@ type head struct {
 	buffers              headBuffers
 	memory, frozenMemory sampleArena
 	replicaTrimmedBytes  int64
+	primaryCoverage      replbatch.Span
+	replicaCoverage      replbatch.Span
 
 	bytes         int64 // active buffered sample bytes (SampleBytes each)
 	detachedBytes int64 // resident samples held by the single in-flight flush
@@ -61,6 +64,9 @@ type head struct {
 // grow accounts n newly buffered bytes, stamping the head's start when it takes its first bytes
 // since the last flush.
 func (h *head) grow(n int64) {
+	if h.primaryCoverage.Term != 0 || h.replicaCoverage.Term != 0 {
+		h.primaryCoverage, h.replicaCoverage = replbatch.Span{}, replbatch.Span{}
+	}
 	if h.bytes == 0 {
 		h.since = time.Now()
 	}

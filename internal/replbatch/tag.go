@@ -74,16 +74,35 @@ func Parse(value string) (Tag, error) {
 
 type contextKey struct{}
 
+type checkedTag struct {
+	tag      Tag
+	verified bool
+}
+
 // WithTag attaches a nonempty tag without modifying the replicated body.
 func WithTag(ctx context.Context, tag Tag) context.Context {
 	if tag == (Tag{}) {
 		return ctx
 	}
-	return context.WithValue(ctx, contextKey{}, tag)
+	return context.WithValue(ctx, contextKey{}, checkedTag{tag: tag})
 }
 
 // FromContext returns the tag, if present.
 func FromContext(ctx context.Context) (Tag, bool) {
-	tag, ok := ctx.Value(contextKey{}).(Tag)
-	return tag, ok
+	entry, ok := ctx.Value(contextKey{}).(checkedTag)
+	return entry.tag, ok
+}
+
+// WithVerifiedTag attaches a tag whose connection to the write body was checked.
+func WithVerifiedTag(ctx context.Context, tag Tag) context.Context {
+	return context.WithValue(ctx, contextKey{}, checkedTag{tag: tag, verified: true})
+}
+
+// VerifiedFromContext returns a tag only if its body binding was verified.
+func VerifiedFromContext(ctx context.Context) Tag {
+	entry, _ := ctx.Value(contextKey{}).(checkedTag)
+	if !entry.verified {
+		return Tag{}
+	}
+	return entry.tag
 }

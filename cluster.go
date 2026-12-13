@@ -1538,7 +1538,7 @@ func (s *Storage) applyReplicated(ctx context.Context, payload []byte) error {
 			return err
 		}
 
-		if err := eng.ApplyReplicated(walBytes); err != nil {
+		if err := eng.ApplyReplicatedTagged(walBytes, replbatch.VerifiedFromContext(ctx)); err != nil {
 			return errors.Wrapf(err, "apply replicated metrics for tenant %q", tenant)
 		}
 		traceReplicaBatch(ctx)

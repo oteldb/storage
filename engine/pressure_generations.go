@@ -10,6 +10,7 @@ import (
 	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/internal/partid"
+	"github.com/oteldb/storage/internal/replbatch"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -101,6 +102,8 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 	h.swapGenerationIdentity(frozen)
 	frozen.samples, frozen.memory, frozen.buffers = h.samples, h.memory, h.buffers
 	frozen.bytes, frozen.since = h.bytes, h.since
+	frozen.primaryCoverage = h.primaryCoverage
+	h.primaryCoverage, h.replicaCoverage = replbatch.Span{}, replbatch.Span{}
 	frozen.bufferedMin, frozen.bufferedKnown, frozen.newest = h.bufferedMin, h.bufferedKnown, h.newest
 	frozen.frozen, h.frozen = h.frozen, frozen
 	h.samples, h.memory, h.buffers = make(map[signal.SeriesID]*sampleBuf), sampleArena{}, headBuffers{}
@@ -519,6 +522,9 @@ func (e *Engine) buildFrozenGeneration(ctx context.Context, g *pressureGeneratio
 		},
 	}
 	parts, rows, err := e.streamHead(ctx, g.head.samples, input)
+	if err == nil && e.cfg.PrivateSeriesBackend {
+		err = writeReplicaCoverage(ctx, g, parts, rows)
+	}
 	return generationResult{generation: g, parts: parts, rows: rows, err: err}
 }
 

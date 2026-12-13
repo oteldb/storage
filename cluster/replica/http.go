@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/go-faster/errors"
+	"github.com/zeebo/xxh3"
 
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/replbatch"
@@ -15,9 +17,10 @@ import (
 
 const (
 	// ReplicatePath is the HTTP path the replication server serves and the transport posts to.
-	ReplicatePath  = "/internal/replicate"
-	httpScheme     = "http"
-	batchTagHeader = "X-Oteldb-Replica-Batch"
+	ReplicatePath       = "/internal/replicate"
+	httpScheme          = "http"
+	batchTagHeader      = "X-Oteldb-Replica-Batch"
+	batchChecksumHeader = "X-Oteldb-Replica-Batch-Checksum"
 )
 
 // httpTransport sends replicated writes to peers over HTTP POST.
@@ -46,7 +49,9 @@ func (t *httpTransport) Send(ctx context.Context, addr string, payload []byte) e
 
 	req.Header.Set("Content-Type", "application/octet-stream")
 	if tag, ok := replbatch.FromContext(ctx); ok {
-		req.Header.Set(batchTagHeader, tag.Encode())
+		encoded := tag.Encode()
+		req.Header.Set(batchTagHeader, encoded)
+		req.Header.Set(batchChecksumHeader, batchChecksum(encoded, payload))
 	}
 	obs.InjectHTTP(ctx, req.Header) // carry the trace into the replication RPC
 
@@ -78,7 +83,8 @@ func (r *Replicator) Handler() http.Handler {
 			return
 		}
 
-		tag, err := replbatch.Parse(req.Header.Get(batchTagHeader))
+		encoded := req.Header.Get(batchTagHeader)
+		tag, err := replbatch.Parse(encoded)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -90,7 +96,16 @@ func (r *Replicator) Handler() http.Handler {
 			return
 		}
 
-		ctx := replbatch.WithTag(obs.ExtractHTTP(req.Context(), req.Header), tag)
+		ctx := obs.ExtractHTTP(req.Context(), req.Header)
+		if checksum := req.Header.Get(batchChecksumHeader); checksum != "" {
+			if encoded == "" || checksum != batchChecksum(encoded, payload) {
+				http.Error(w, "replica batch checksum mismatch", http.StatusBadRequest)
+				return
+			}
+			ctx = replbatch.WithVerifiedTag(ctx, tag)
+		} else {
+			ctx = replbatch.WithTag(ctx, tag)
+		}
 		if err := r.apply(ctx, payload); err != nil {
 			http.Error(w, "apply: "+err.Error(), http.StatusInternalServerError)
 
@@ -99,4 +114,8 @@ func (r *Replicator) Handler() http.Handler {
 
 		w.WriteHeader(http.StatusOK)
 	})
+}
+
+func batchChecksum(tag string, payload []byte) string {
+	return strconv.FormatUint(xxh3.HashSeed(payload, xxh3.HashString(tag)), 16)
 }

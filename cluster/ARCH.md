@@ -203,8 +203,14 @@ receives the same accepted set from one authority: replicas converge even under 
 and the reject count is exact, flowing back into `Accepted{Accepted, Rejected, RejectedReason}`.
 
 Metric replica RPCs can carry an optional batch tag with the primary term, stream incarnation,
-and sequence assigned by the writer after acceptance. The tag is transport metadata for tracing
-and future coverage accounting. It leaves the existing WAL-framed body and exact trim unchanged.
+and sequence assigned by the writer after acceptance. A separate checksum binds the tag to the
+unchanged WAL-framed body. Older peers can receive the payload without reading the tag.
+
+A private metric owner can publish a checksummed coverage object beside a lossless generation
+flush. It binds the accepted sequence interval to every output manifest digest. A replica can
+retire its tagged head without reading sample columns when the verified ranges cover the whole
+head and their parts are in the adopted catalog and locally readable. Legacy writes, mixed
+streams, partial coverage and missing or replaced proof parts use exact trim.
 
 The primary also **logs** the accepted set to its own WAL, which is what the quorum's "one durable
 copy at the primary" rests on: a restart replays its unflushed head instead of coming back as a ring
@@ -214,8 +220,8 @@ backend requires `WALDir` — `Open` refuses the combination. Secondaries hold t
 restarts catches up from the shard's parts.
 
 The metric primary writes self-contained frames for the wire. Its local WAL copy skips a
-descriptor frame when a successful earlier append recorded it in the same segment.
-A segment rotation, seal, or repair therefore starts with full descriptors again.
+descriptor frame when a successful earlier append recorded it in the same recoverable epoch.
+Rotation preserves that proof, while sealing, checkpointing and repair invalidate it.
 
 ## Read path — owner-aware fan-out
 

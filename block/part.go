@@ -585,6 +585,31 @@ func (r *PartReader) Manifest() Manifest { return r.manifest }
 // ManifestDigest returns the digest of the exact persisted manifest bytes.
 func (r *PartReader) ManifestDigest() [32]byte { return r.manifestDigest }
 
+// CoverageObjectsPresent checks that the immutable lossless column objects and
+// marks still have their published sizes, without opening sample decoders.
+func (r *PartReader) CoverageObjectsPresent(ctx context.Context) bool {
+	var columns int64
+	for i := range r.manifest.Columns {
+		desc := &r.manifest.Columns[i]
+		if desc.FloatPrecisionBits != 0 {
+			return false
+		}
+		if desc.Const {
+			continue
+		}
+		if !desc.Checked || desc.Bytes <= 0 || desc.Bytes > r.manifest.DiskBytes-columns {
+			return false
+		}
+		size, known, err := backend.NativeSizeOf(ctx, r.b, columnKey(r.prefix, i))
+		if err != nil || !known || size != desc.Bytes {
+			return false
+		}
+		columns += size
+	}
+	marks, known, err := backend.NativeSizeOf(ctx, r.b, marksKey(r.prefix))
+	return err == nil && known && marks > 0 && marks == r.manifest.DiskBytes-columns
+}
+
 // ManifestDigest reads a part manifest's content digest without opening its columns.
 func ManifestDigest(ctx context.Context, b backend.Backend, prefix string) ([32]byte, error) {
 	raw, err := backend.ReadView(ctx, b, manifestKey(prefix))

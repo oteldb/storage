@@ -22,13 +22,14 @@ func TestHTTPReplicaBatchTag(t *testing.T) {
 	t.Parallel()
 
 	type received struct {
-		tag  replbatch.Tag
-		body string
+		tag      replbatch.Tag
+		verified replbatch.Tag
+		body     string
 	}
 	recv := make(chan received, 1)
 	rp := replica.New("", nil, func(ctx context.Context, payload []byte) error {
 		tag, _ := replbatch.FromContext(ctx)
-		recv <- received{tag: tag, body: string(payload)}
+		recv <- received{tag: tag, verified: replbatch.VerifiedFromContext(ctx), body: string(payload)}
 		return nil
 	})
 	defer rp.Close()
@@ -40,7 +41,27 @@ func TestHTTPReplicaBatchTag(t *testing.T) {
 	ctx := replbatch.WithTag(t.Context(), tag)
 	transport := replica.NewHTTPTransport(srv.Client())
 	require.NoError(t, transport.Send(ctx, strings.TrimPrefix(srv.URL, "http://"), []byte("payload")))
-	require.Equal(t, received{tag: tag, body: "payload"}, <-recv)
+	require.Equal(t, received{tag: tag, verified: tag, body: "payload"}, <-recv)
+}
+
+func TestHTTPReplicaBatchRejectsMismatchedChecksum(t *testing.T) {
+	t.Parallel()
+
+	applied := false
+	rp := replica.New("", nil, func(_ context.Context, _ []byte) error {
+		applied = true
+		return nil
+	})
+	defer rp.Close()
+	var seq replbatch.Sequencer
+	tag := seq.Next(7)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, replica.ReplicatePath, strings.NewReader("payload"))
+	req.Header.Set("X-Oteldb-Replica-Batch", tag.Encode())
+	req.Header.Set("X-Oteldb-Replica-Batch-Checksum", "wrong")
+	rec := httptest.NewRecorder()
+	rp.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.False(t, applied)
 }
 
 // node is a test peer: a replicator whose apply records payloads, served over HTTP.

@@ -155,9 +155,16 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 	if err := e.flushPrimaryWALLocked(ctx, batch); err != nil {
 		return nil, AppendResult{}, err
 	}
+	span := e.head.primaryCoverage
 	batch.apply(e.head)
 	if tag != nil && result.Accepted > 0 && e.term() == term {
 		*tag = e.primaryBatches.Next(term)
+		if e.cfg.PrivateSeriesBackend && tag.Term != 0 {
+			if !span.SameStream(*tag) || span.Last+1 != tag.Sequence {
+				span = replbatch.Span{}
+			}
+			e.head.primaryCoverage = span.Include(*tag)
+		}
 	}
 	return bytes.Clone(batch.frames.Bytes()), result, nil
 }
