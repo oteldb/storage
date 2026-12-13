@@ -1644,16 +1644,12 @@ func (e *Engine) ApplyReplicated(data []byte) error {
 	if err := e.flushResidentHead(); err != nil {
 		return err
 	}
+	if e.cfg.DiskSeries {
+		return e.applyDiskReplicated(data)
+	}
+
 	e.mu.LockWriter()
 	defer e.mu.UnlockWriter()
-
-	if e.cfg.DiskSeries {
-		if err := e.flushResidentHeadLocked(); err != nil {
-			return err
-		}
-		defer e.clearDiskPendingLocked()
-		return e.applyDiskReplicatedLocked(data)
-	}
 	return wal.Replay(data, e.replayHandlers())
 }
 

@@ -418,17 +418,9 @@ func (e *Engine) replayResidentGuard(samples int) error {
 func (e *Engine) applyDiskReplicatedLocked(data []byte) error {
 	defer e.walB.reset()
 	byID := make(map[signal.SeriesID]signal.Series)
-	admit := func(id signal.SeriesID, ts []int64, values, sf []float64) {
-		if _, ok := byID[id]; !ok && !e.head.series.Has(id) {
-			return
-		}
-		for i := range ts {
-			weight := 1.0
-			if sf != nil {
-				weight = sf[i]
-			}
-			e.walB.admit(e.head, id, ts[i], values[i], weight, 0, AppendLimits{}, func() signal.Series { return byID[id] })
-		}
+	admit := func(id signal.SeriesID, ts []int64, values, sf []float64) error {
+		s, described := byID[id]
+		return e.stageReplicaRun(id, s, described, ts, values, sf)
 	}
 	if err := wal.Replay(data, wal.Handlers{
 		OnSeries: func(id signal.SeriesID, s signal.Series) error {
@@ -436,11 +428,10 @@ func (e *Engine) applyDiskReplicatedLocked(data []byte) error {
 			byID[id] = s
 			return nil
 		},
-		OnSamples: func(id signal.SeriesID, ts []int64, values []float64) error { admit(id, ts, values, nil); return nil },
-		OnSamplesSF: func(id signal.SeriesID, ts []int64, values, sf []float64) error {
-			admit(id, ts, values, sf)
-			return nil
+		OnSamples: func(id signal.SeriesID, ts []int64, values []float64) error {
+			return admit(id, ts, values, nil)
 		},
+		OnSamplesSF: admit,
 	}); err != nil {
 		return err
 	}
@@ -507,14 +498,18 @@ func (e *Engine) checkDiskAdmissionLocked() error {
 
 // preloadAuthoritativeSeriesLocked preserves accepted writes even while history needs repair.
 func (e *Engine) preloadAuthoritativeSeriesLocked(id signal.SeriesID) {
-	if !e.cfg.DiskSeries {
+	e.preloadAuthoritativeSeriesBatchLocked([]signal.SeriesID{id})
+}
+
+func (e *Engine) preloadAuthoritativeSeriesBatchLocked(ids []signal.SeriesID) {
+	if !e.cfg.DiskSeries || len(ids) == 0 {
 		return
 	}
 	if !e.diskSeriesCompleteLocked() {
 		e.head.disk.complete = false
 		return
 	}
-	if err := e.preloadOneDiskSeriesLocked(id); err != nil {
+	if err := e.preloadDiskSeriesMoreLocked(ids); err != nil {
 		e.clearDiskPendingLocked()
 		e.head.disk.complete = false
 	}

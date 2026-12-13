@@ -2138,6 +2138,12 @@ everything written since its last flush as absent. `ApplyReplicated` does **not*
 neither flushes nor checkpoints, so its log would grow without bound: its head is memory-resident,
 recovered by catching up rather than by replay.
 
+Disk-backed metric replicas decode ordinary-size batches in bounded preparation
+slots outside the writer gate. Application preloads distinct descriptor IDs
+together against the current catalog and makes the batch visible after staging.
+Oversized batches and requests without a preparation slot use ordered replay.
+A sample with no descriptor in the batch or the current head fails the batch.
+
 `Engine.TryFetch` uses the same plan and iterator as `Fetch`, with nonblocking decode admission.
 A new owner respects the FIFO queue and returns `fetch.ErrDecodeBusy` rather than waiting or
 force-admitting; a failed attempt releases its part references and charges nothing. Scope admission
