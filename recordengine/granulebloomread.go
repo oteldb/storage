@@ -31,7 +31,8 @@ func (p *fetchPlan) granuleBloomPredicates(schema *Schema) map[int][]fetch.Condi
 		}
 		_, physical := schema.ref(c.Column)
 		if physical {
-			if col.Bloom != BloomFullText || len(c.Tokens) == 0 {
+			equality := supportsGranuleEquality(col) && (c.Equal != nil && c.Equal.Name == col.Name || len(c.AnyEqual) > 0)
+			if !equality && (col.Bloom != BloomFullText || len(c.Tokens) == 0) {
 				return
 			}
 		} else if c.Equal == nil && len(c.AnyEqual) == 0 {
@@ -77,6 +78,9 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 	var held int64
 	for k, tests := range p.granuleBloomPredicates(part.schema) {
 		col := part.schema.byteColumn(k)
+		if supportsGranuleEquality(col) && !p.shouldProbeGranuleEquality(ctx, part) {
+			continue
+		}
 		key, size, paged := bloomIndexObject(ctx, part, col)
 		if size == 0 {
 			continue
@@ -110,8 +114,30 @@ func (p *fetchPlan) granuleBloomRejects(ctx context.Context, part *part, columnW
 	return merged, held
 }
 
+func (p *fetchPlan) shouldProbeGranuleEquality(ctx context.Context, part *part) bool {
+	if p.start <= part.minTime && p.end >= part.maxTime {
+		return true
+	}
+	marks := part.granuleTimes(ctx)
+	if len(marks) == 0 {
+		return true
+	}
+	// A time-clipped lookup can decode its remaining ID frames for less
+	// than a walk of the Bloom pages. Pages can span gaps between streams.
+	needed := max(32, (len(marks)+7)/8)
+	for i := range marks {
+		if granuleInWindow(marks, i, p.start, p.end) {
+			needed--
+			if needed == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func bloomIndexObject(ctx context.Context, part *part, col Column) (key string, size int64, paged bool) {
-	if col.Bloom == BloomFullText {
+	if col.Bloom == BloomFullText || supportsGranuleEquality(col) {
 		if size, _, _ := backend.NativeSizeOf(ctx, part.be, bloomDirectoryKey(part.prefix, col.Name)); size > 0 && size <= bloomDirectoryBytes {
 			return "", size, true
 		}
@@ -187,7 +213,8 @@ func matchGranuleBloom(data []byte, mode BloomMode, tests []fetch.Condition) (ma
 	for i := range tests {
 		c := &tests[i]
 		if mode == BloomFullText && !tokensMayMatch(f, c.Tokens) ||
-			mode == BloomAttrs && !attributeBloomMayMatch(f, c) {
+			mode == BloomAttrs && !attributeBloomMayMatch(f, c) ||
+			mode == BloomEquality && !equalityBloomMayMatch(f, c) {
 			return false, true
 		}
 	}

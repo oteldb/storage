@@ -154,13 +154,21 @@ func newRecordPartStreamWriter(
 		col := schema.byteColumn(k)
 		w.sinks[k] = newColumnSink(schema, k)
 		granule := newGranuleBloomWriter(col)
-		w.granuleBlooms[k] = granule
 		var observe func(int, [][]byte, []uint64)
+		var observeRaw func([]byte, []int32)
 		if granule != nil {
 			granule.part = w.sinks[k]
 			observe = granule.observe
+		} else if supportsGranuleEquality(col) && backend.StreamsWrites(e.cfg.Backend) {
+			granule = &granuleBloomWriter{mode: BloomEquality, rate: 1e-3, part: w.sinks[k]}
+			granule.pages = &bloomPagesWriter{backend: e.cfg.Backend, open: func() (backend.ObjectWriter, error) {
+				return backend.CreateObjectDeferred(ctx, e.cfg.Backend, bloomPagesKey(w.prefix, col.Name))
+			}}
+			observeRaw = granule.observeRaw
 		}
-		cols = append(cols, block.Column{Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true, GranuleObserver: observe})
+		w.granuleBlooms[k] = granule
+		cols = append(cols, block.Column{Name: col.Name, Kind: block.KindBytes, Codec: col.Codec, Block: true,
+			GranuleObserver: observe, RawGranuleObserver: observeRaw})
 	}
 
 	if schema.numLengthColumns() > 0 {

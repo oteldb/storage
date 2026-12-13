@@ -11,20 +11,24 @@ import (
 	"github.com/oteldb/storage/internal/diskguard"
 )
 
-// flushObjectsPerPart is how many backend objects one flushed record part occupies: a column object
+// objectsPerPart is how many backend objects one record part can occupy: a column object
 // per schema column, the blooms, the record-key footer, the identity object and the sidecars. It is
 // derived from the schema rather than fixed because a record schema is wide (a log part has an order
 // of magnitude more columns than a metric one), and the inode axis is exactly the axis that width
 // spends.
-func (e *Engine) flushObjectsPerPart() int64 {
+func (e *Engine) objectsPerPart(compacting bool) int64 {
 	const fixed = 8 // blooms, footer, identities, marks, index, sidecars
 
 	var cols int64
 	if e.cfg.Schema != nil {
 		cols = int64(e.cfg.Schema.numInts() + e.cfg.Schema.numBytes() + e.cfg.Schema.numLengthColumns() + 1)
 		for k := range e.cfg.Schema.byteCols {
-			if supportsGranuleBloom(e.cfg.Schema.byteColumn(k)) {
+			col := e.cfg.Schema.byteColumn(k)
+			if supportsDictionaryGranuleBloom(col) {
 				cols++
+			}
+			if compacting && supportsGranuleEquality(col) {
+				cols += 2
 			}
 		}
 	}
@@ -47,7 +51,7 @@ func (e *Engine) admitFlush(ctx context.Context) error {
 		parts = need/e.cfg.MaxPartBytes + 1
 	}
 
-	err := e.space.Admit(ctx, e.cfg.Backend, need, parts*e.flushObjectsPerPart()+1)
+	err := e.space.Admit(ctx, e.cfg.Backend, need, parts*e.objectsPerPart(false)+1)
 	e.cfg.Obs.Disk.Record(ctx, e.cfg.Signal, e.space.Exhausted(), e.space.TakeRejections())
 
 	switch {

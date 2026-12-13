@@ -18,11 +18,12 @@ var errWriterFinished = errors.New("block: stream writer column already finished
 // streamBytes is a [StreamWriter] bytes column's staging: one granule of raw values, or, for a
 // dictionary column, the output granule G and the column dictionary D it joins at each seal.
 type streamBytes struct {
-	stagedBytes int
-	raw         bool
-	obs         BytesObserver
-	granuleObs  func(int, [][]byte, []uint64)
-	finished    bool
+	stagedBytes   int
+	raw           bool
+	obs           BytesObserver
+	granuleObs    func(int, [][]byte, []uint64)
+	rawGranuleObs func([]byte, []int32)
+	finished      bool
 
 	rawBlob []byte
 	rawOffs []int32
@@ -165,6 +166,7 @@ func (bc *streamBytes) release() {
 	bc.darena.release()
 	bc.rawBlob, bc.rawOffs = nil, nil
 	bc.granuleObs = nil
+	bc.rawGranuleObs = nil
 
 	for _, b := range bc.bindings {
 		b.entries, b.stamp, b.gid, b.did = nil, nil, nil, nil
@@ -336,6 +338,9 @@ func (c *streamColumn) sealRaw() error {
 		return err
 	}
 
+	if bc.rawGranuleObs != nil {
+		bc.rawGranuleObs(bc.rawBlob, bc.rawOffs)
+	}
 	c.encoded += rows
 	bc.rawBlob, bc.rawOffs = bc.rawBlob[:0], bc.rawOffs[:1]
 	bc.stagedBytes = 0

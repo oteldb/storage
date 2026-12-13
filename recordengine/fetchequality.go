@@ -74,9 +74,13 @@ func (p *fetchPlan) readFixedEqualityPart(
 func (p *fetchPlan) scanFixedEquality(
 	ctx context.Context, part *part, d *block.Decoder, cond *fetch.Condition, reserve func(int64) error,
 ) error {
+	rejects, held := p.granuleBloomRejects(ctx, part, 0)
+	defer p.memory.release(held)
 	slices.SortFunc(p.matched, func(a, b streamRange) int { return a.start - b.start })
 	scan := fixedEqualityScan{
 		d: d, times: part.granuleTimes(ctx), last: -1, needle: [16]byte([]byte(cond.Equal.Value)),
+		rowsPerMark: part.reader.Manifest().GranuleSize,
+		rejects:     rejects,
 	}
 	for _, sr := range p.matched {
 		firstHit := len(p.hits)
@@ -99,14 +103,20 @@ func (p *fetchPlan) scanEqualityStream(
 			return err
 		}
 		base, next := scan.d.BlockSpan(blk)
-		if !granuleInWindow(scan.times, blk, p.start, p.end) {
+		end := min(next, rows.end)
+		if !granuleRowsInWindow(scan.times, scan.rowsPerMark, row, end, p.start, p.end) {
+			row = next
+			continue
+		}
+		if scan.bloomRejects(row, end) {
+			p.granuleBloomRowsSkipped += int64(end - row)
 			row = next
 			continue
 		}
 		if err := scan.load(ctx, blk); err != nil {
 			return err
 		}
-		for ; row < min(next, rows.end); row++ {
+		for ; row < end; row++ {
 			value := scan.equalValue(row - base)
 			if value == nil || !cond.Match(signal.StringValue(value)) {
 				continue
@@ -121,13 +131,22 @@ func (p *fetchPlan) scanEqualityStream(
 
 // fixedEqualityScan retains at most one granule view, including across a stream boundary.
 type fixedEqualityScan struct {
-	d      *block.Decoder
-	times  []block.Granule
-	last   int
-	width  int
-	blob   []byte
-	cells  chunk.DictColumn
-	needle [16]byte
+	d           *block.Decoder
+	times       []block.Granule
+	rowsPerMark int
+	rejects     []rowRange
+	last        int
+	width       int
+	blob        []byte
+	cells       chunk.DictColumn
+	needle      [16]byte
+}
+
+func (s *fixedEqualityScan) bloomRejects(lo, hi int) bool {
+	for len(s.rejects) > 0 && s.rejects[0].end <= lo {
+		s.rejects = s.rejects[1:]
+	}
+	return len(s.rejects) > 0 && s.rejects[0].start <= lo && hi <= s.rejects[0].end
 }
 
 func (s *fixedEqualityScan) load(ctx context.Context, blk int) error {

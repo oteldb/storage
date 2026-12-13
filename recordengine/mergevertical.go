@@ -156,7 +156,7 @@ func (e *Engine) compactVertical(
 	}()
 	b := e.cfg.Backend
 	space := diskguard.New(diskguard.Reserve{Bytes: e.cfg.MinFreeBytes, Inodes: e.cfg.MinFreeInodes})
-	if err := space.Admit(ctx, b, partsBytes(src)+partRows(src)*mergeTapeRunBytes, e.flushObjectsPerPart()+1); err != nil {
+	if err := space.Admit(ctx, b, partsBytes(src)+partRows(src)*mergeTapeRunBytes, e.objectsPerPart(true)+1); err != nil {
 		return nil, errVerticalLimit
 	}
 
@@ -469,10 +469,15 @@ func (v *verticalMerge) bytes(ctx context.Context, t *mergeTape, k int) error {
 		}
 		*sb = sourceBindings{}
 	}
-	if err := w.granuleBlooms[k].write(ctx, v.e.cfg.Backend, w.prefix, name); err != nil {
-		return errors.Wrap(err, "write granule bloom")
+	if g := w.granuleBlooms[k]; g != nil && g.pages != nil {
+		// Directory publication needs the final part size for its byte allowance.
+		g.pairs, g.filter = hashPairs{}, nil
+	} else {
+		if err := g.write(ctx, v.e.cfg.Backend, w.prefix, name); err != nil {
+			return errors.Wrap(err, "write granule bloom")
+		}
+		w.granuleBlooms[k] = nil
 	}
-	w.granuleBlooms[k] = nil
 	if s == nil || s.bloom == nil {
 		return nil
 	}

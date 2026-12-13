@@ -810,6 +810,8 @@ so the row-range index and `tsWindow` work unchanged; rows outside selected gran
 Timestamp pruning is safe when the ranged reader searches within each decoded granule and its
 intersection with the stream's row range. Bulk row selection searches the whole timestamp vector
 for a stream, so it decodes the full timestamp column to keep that vector sorted and valid.
+Fixed timestamp marks also serve parts with independently framed byte columns. Readers compare
+the marks with physical row ranges when timestamp and byte boundaries differ.
 
 The stream id column stays unframed: a fetch resolves streams through the row-range index and never
 decodes it.
@@ -821,6 +823,11 @@ accumulator fills or the encoder does not report the full column. The checksumme
 can omit filters with large vocabularies or leave the column's tail unindexed at its size cap.
 Filtered reads intersect the rejected row ranges with their time and stream windows before decoding
 the condition or payload columns. Old parts and unreadable sidecars keep their original scan path.
+
+Compacted trace parts can write a paged equality Bloom for each raw trace-ID granule. The raw
+writer feeds the granule and part filters in one pass. Equality reads skip fully rejected row
+ranges and bypass the pages when the timestamp marks already leave a small scan. The sidecar
+uses the existing per-part byte allowance, and query admission bounds the page workspace.
 
 ### The rest of the read path
 
