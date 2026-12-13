@@ -1327,20 +1327,7 @@ func ensureCap[T any](s []T, n int) []T {
 // duplicate timestamps (keeping the last — matching the map's last-write-wins). No merge needed.
 func collectOne(r tsRun, tsBuf []int64, valsBuf []float64) (tsOut []int64, values, sf []float64) {
 	n := len(r.ts)
-	tsOut = ensureCap(tsBuf, n)
-	values = ensureCap(valsBuf, n)
-
-	for i := range n {
-		if i+1 < n && r.ts[i+1] == r.ts[i] { // keep the last of an equal-ts run
-			continue
-		}
-
-		tsOut = append(tsOut, r.ts[i])
-		values = append(values, r.vals[i])
-		sf = appendWeight(sf, r.weight(i), len(values), n)
-	}
-
-	return tsOut, values, sf
+	return emitRange(&r, 0, n, ensureCap(tsBuf, n), ensureCap(valsBuf, n), nil, n)
 }
 
 // collectMany k-way-merges several sorted runs into the destination buffers, emitting each
@@ -1385,7 +1372,7 @@ func collectMany(
 		}
 
 		if rival && leadTs == rivalTs {
-			v, w, tag, mixed := foldTie(runs, layouts, cur, leadTs, tags != nil)
+			v, w, tag, mixed := foldTie(runs, layouts, cur, leadTs)
 			if mixed {
 				*ambiguous++
 			}
@@ -1408,10 +1395,10 @@ func collectMany(
 			hi = lo + lowerBound(r.ts[lo:], rivalTs)
 		}
 
-		tsOut, values, sf = emitRange(r, lo, hi, tsOut, values, sf, total)
 		if tags != nil {
 			*tags = appendTags(*tags, r, layoutOf(layouts, lead), lo, hi, len(values), total)
 		}
+		tsOut, values, sf = emitRange(r, lo, hi, tsOut, values, sf, total)
 
 		cur[lead] = hi
 	}
@@ -1445,16 +1432,27 @@ func leadRun(runs []tsRun, cur []int) (lead int, leadTs, rivalTs int64, rival bo
 	return lead, leadTs, rivalTs, rival
 }
 
-// emitRange appends r's [lo, hi) rows, which the caller has established no other run can tie or
-// beat. Unweighted rows go out as a bulk copy; weights force the per-row path that materializes sf.
+// emitRange appends the last row for each timestamp in an unchallenged run. Duplicate-free
+// unweighted stretches use bulk copies.
 func emitRange(
 	r *tsRun, lo, hi int, tsOut []int64, values, sf []float64, capHint int,
 ) ([]int64, []float64, []float64) {
 	if r.sf == nil && sf == nil {
-		return append(tsOut, r.ts[lo:hi]...), append(values, r.vals[lo:hi]...), nil
+		start := lo
+		for k := lo; k < hi-1; k++ {
+			if r.ts[k] == r.ts[k+1] {
+				tsOut = append(tsOut, r.ts[start:k]...)
+				values = append(values, r.vals[start:k]...)
+				start = k + 1
+			}
+		}
+		return append(tsOut, r.ts[start:hi]...), append(values, r.vals[start:hi]...), nil
 	}
 
 	for k := lo; k < hi; k++ {
+		if k+1 < hi && r.ts[k] == r.ts[k+1] {
+			continue
+		}
 		tsOut = append(tsOut, r.ts[k])
 		values = append(values, r.vals[k])
 		sf = appendWeight(sf, r.weight(k), len(values), capHint)

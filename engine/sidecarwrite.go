@@ -41,7 +41,7 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 		if err := p.writeBufferedCoverage(ctx); err != nil {
 			return err
 		}
-		if p.withStats && !p.sampled {
+		if p.hasExactStats() {
 			return backend.WriteDeferred(ctx, p.e.cfg.Backend, statsKey(p.prefix), encodeSeriesStatsEntries(len(p.runs), p.runIDAt, p.stats))
 		}
 		return nil
@@ -90,7 +90,7 @@ func (p *partStreamWriter) writeSampleMetadata(ctx context.Context, scratch []by
 	if err := watermark.WriteEntries(ctx, p.e.cfg.Backend, watermark.Key(p.prefix), len(p.runs), p.watermarkAt); err != nil {
 		return err
 	}
-	if p.withStats && !p.sampled {
+	if p.hasExactStats() {
 		header := binary.BigEndian.AppendUint32(scratch[:0], statsMagic)
 		header = binary.AppendUvarint(header, uint64(len(p.runs)))
 		return sidecar.Write(ctx, p.e.cfg.Backend, statsKey(p.prefix), header, len(p.runs),
@@ -143,7 +143,7 @@ func (p *partStreamWriter) writeSpoolSidecars(ctx context.Context, scratch []byt
 		}); err != nil {
 		return err
 	}
-	if !p.withStats || p.sampled {
+	if !p.hasExactStats() {
 		return nil
 	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {

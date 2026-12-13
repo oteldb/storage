@@ -83,7 +83,7 @@ func (p *partStreamWriter) updateDiskSeriesMetadata() {
 		return
 	}
 	meta := seriesindex.Metadata{Covered: p.covered[len(p.covered)-1]}
-	if p.withStats && !p.sampled {
+	if p.hasExactStats() {
 		a := p.stats[len(p.stats)-1]
 		meta.HasStats = true
 		meta.Stats = seriesindex.Stats{Count: int64(a.Count), Sum: a.Sum, Min: a.Min, Max: a.Max}

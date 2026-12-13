@@ -1,12 +1,16 @@
 package engine
 
 import (
+	"encoding/binary"
+	"hash/crc32"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/encoding/chunk"
+	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -52,4 +56,33 @@ func TestSeriesAggMerge(t *testing.T) {
 	a.merge(SeriesAgg{}) // empty is a no-op
 	assert.InDelta(t, 3, a.Count, 0)
 	assert.Equal(t, int64(3), a.Rows)
+}
+
+func TestAggregateIgnoresLegacyStatsWithDuplicateRows(t *testing.T) {
+	t.Parallel()
+	be := backend.Memory()
+	e := New(Config{Backend: be, Prefix: "legacy-stats", AggregateStats: true})
+	s := benchSeries(1)
+	for i, ts := range []int64{1, 1, 2} {
+		ok, err := e.Append(s, ts, float64(10+i))
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	tctx := t.Context()
+	require.NoError(t, e.Flush(tctx))
+	require.Len(t, e.parts, 1)
+	key := statsKey(e.parts[0].prefix)
+	_, err := be.Read(tctx, key)
+	require.ErrorIs(t, err, backend.ErrNotExist, "streamed parts with duplicates omit the sidecar")
+	legacy := encodeSeriesStats([]chunk.U128{idToU128(s.Hash())}, []SeriesAgg{{
+		Rows: 3, Count: 3, Sum: 33, Min: 10, Max: 12,
+	}})
+	binary.BigEndian.PutUint32(legacy, statsMagicLegacy)
+	body := legacy[:len(legacy)-4]
+	binary.BigEndian.PutUint32(legacy[len(body):], crc32.Checksum(body, statsCRC))
+	require.NoError(t, be.Write(tctx, key, legacy))
+
+	got, err := e.AggregateRange(tctx, fetch.Request{Start: 0, End: 10})
+	require.NoError(t, err)
+	require.Equal(t, SeriesAgg{Rows: 2, Count: 2, Sum: 23, Min: 11, Max: 12}, got[s.Hash()])
 }

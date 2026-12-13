@@ -16,7 +16,10 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-const statsOrdinalMagic = 0x5354414f // STAO.
+const (
+	statsOrdinalMagicLegacy = 0x5354414f // STAO.
+	statsOrdinalMagic       = 0x53544132 // STA2, deduplicated statistics.
+)
 
 type ordinalMetadata struct {
 	covered *watermark.OrdinalWriter
@@ -54,7 +57,7 @@ func (p *partStreamWriter) appendOrdinalMetadata() error {
 	if err := m.covered.Append(ctx, p.covered[0]); err != nil {
 		return err
 	}
-	if p.withStats && !p.sampled {
+	if p.hasExactStats() {
 		if m.stats == nil {
 			m.stats, err = sidecar.OpenOrdinalWriter(ctx, b, statsKey(p.prefix), statsOrdinalMagic)
 			if err != nil {
@@ -86,7 +89,7 @@ func (p *partStreamWriter) finishOrdinalMetadata(ctx context.Context) error {
 	if err := p.ordinal.covered.Commit(ctx, binding, len(p.runs)); err != nil {
 		return err
 	}
-	if p.ordinal.stats != nil && !p.sampled {
+	if p.ordinal.stats != nil && p.hasExactStats() {
 		return p.ordinal.stats.Commit(ctx, binding, len(p.runs))
 	}
 	return nil
@@ -112,7 +115,14 @@ func (p *partStreamWriter) writtenSeriesIndexCRC(ctx context.Context) ([4]byte, 
 }
 
 func (p *part) decodePartStats(ctx context.Context, raw []byte) (map[signal.SeriesID]SeriesAgg, error) {
-	if len(raw) < 4 || binary.BigEndian.Uint32(raw) != statsOrdinalMagic {
+	if len(raw) < 4 {
+		return nil, errStatsCorrupt
+	}
+	switch binary.BigEndian.Uint32(raw) {
+	case statsOrdinalMagic:
+	case statsOrdinalMagicLegacy:
+		return nil, errStatsUnverified
+	default:
 		return decodeSeriesStats(raw)
 	}
 	n := p.index.seriesCount()

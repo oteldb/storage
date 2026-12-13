@@ -73,7 +73,11 @@ func appendTags(tags []rollupTag, r *tsRun, layout []DownsampleTier, lo, hi, n, 
 	}
 
 	for k := lo; k < hi; k++ {
-		tags = appendTag(tags, runTag(layout, r.ts[k]), n-(hi-k)+1, capHint)
+		if k+1 < hi && r.ts[k] == r.ts[k+1] {
+			continue
+		}
+		n++
+		tags = appendTag(tags, runTag(layout, r.ts[k]), n, capHint)
 	}
 
 	return tags
@@ -89,7 +93,7 @@ func appendTags(tags []rollupTag, r *tsRun, layout []DownsampleTier, lo, hi, n, 
 // Aggs, from parts written under different policies; it folds only those of the smallest Agg and
 // reports mixed, so the caller can say a cohort was left out. The pick depends on nothing but the
 // samples, so the read stays the same whichever parts merges combine meanwhile.
-func foldTie(runs []tsRun, layouts [][]DownsampleTier, cur []int, ts int64, normalizeRaw bool) (v, w float64, tag rollupTag, mixed bool) {
+func foldTie(runs []tsRun, layouts [][]DownsampleTier, cur []int, ts int64) (v, w float64, tag rollupTag, mixed bool) {
 	var (
 		raw    = -1
 		reps   int
@@ -118,9 +122,9 @@ func foldTie(runs []tsRun, layouts [][]DownsampleTier, cur []int, ts int64, norm
 	}
 
 	if reps == 0 {
-		k := rawTieAt(&runs[raw], cur[raw], ts, normalizeRaw)
+		k := lastAtTimestamp(&runs[raw], cur[raw], ts)
 		v, w = runs[raw].vals[k], runs[raw].weight(k)
-		advanceTie(runs, cur, ts, normalizeRaw)
+		advanceTie(runs, cur, ts)
 
 		return v, w, rollupTag{}, false
 	}
@@ -135,7 +139,7 @@ func foldTie(runs []tsRun, layouts [][]DownsampleTier, cur []int, ts int64, norm
 			continue
 		}
 
-		k := cur[i]
+		k := lastAtTimestamp(r, cur[i], ts)
 
 		switch t := runTag(layoutOf(layouts, i), ts); {
 		case t.interval > 0 && t.agg == agg:
@@ -145,35 +149,28 @@ func foldTie(runs []tsRun, layouts [][]DownsampleTier, cur []int, ts int64, norm
 				tag = t
 			}
 		case t.interval == 0 && i == raw:
-			k = rawTieAt(r, k, ts, normalizeRaw)
 			acc.add(ts, r.vals[k], r.weight(k))
 		}
 	}
 
-	advanceTie(runs, cur, ts, normalizeRaw)
+	advanceTie(runs, cur, ts)
 
 	_, v, w = acc.result(ts)
 
 	return v, w, tag, mixed
 }
 
-func rawTieAt(r *tsRun, at int, ts int64, normalize bool) int {
-	if !normalize {
-		return at
-	}
+func lastAtTimestamp(r *tsRun, at int, ts int64) int {
 	for at+1 < len(r.ts) && r.ts[at+1] == ts {
 		at++
 	}
 	return at
 }
 
-func advanceTie(runs []tsRun, cur []int, ts int64, normalizeRaw bool) {
+func advanceTie(runs []tsRun, cur []int, ts int64) {
 	for i := range runs {
 		for cur[i] < len(runs[i].ts) && runs[i].ts[cur[i]] == ts {
 			cur[i]++
-			if !normalizeRaw {
-				break
-			}
 		}
 	}
 }

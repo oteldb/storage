@@ -40,7 +40,9 @@ type partStreamWriter struct {
 	tsColumn, valueColumn, weightColumn int
 	writtenReader                       *block.PartReader
 
-	stats []SeriesAgg
+	stats         []SeriesAgg
+	lastStatsTime int64
+	unsafeStats   bool
 
 	// covered is aligned with the writer-owned runs.
 	covered       []int64
@@ -277,15 +279,31 @@ func (p *partStreamWriter) appendNumericRun(id chunk.U128, ts []int64, values, s
 		p.minT, p.maxT = min(p.minT, lo), max(p.maxT, hi)
 	}
 
-	if p.withStats {
+	if p.hasExactStats() {
+		p.noteStatsTimes(sameSeries, ts[0], ts[len(ts)-1])
 		agg := &p.stats[len(p.stats)-1]
-		for _, v := range values {
-			agg.addSample(v, 1) // the sidecar is written only for an unsampled part; see encodeSeriesStats
+		for i, v := range values {
+			if i > 0 && ts[i] <= ts[i-1] {
+				p.unsafeStats = true
+				break
+			}
+			agg.addSample(v, 1)
 		}
 	}
 	p.updateDiskSeriesMetadata()
 
 	return nil
+}
+
+func (p *partStreamWriter) hasExactStats() bool {
+	return p.withStats && !p.sampled && !p.unsafeStats
+}
+
+func (p *partStreamWriter) noteStatsTimes(sameSeries bool, first, last int64) {
+	if sameSeries && first <= p.lastStatsTime {
+		p.unsafeStats = true
+	}
+	p.lastStatsTime = last
 }
 
 func (p *partStreamWriter) encodedBytes() int64 { return p.w.EncodedBytes() }

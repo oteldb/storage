@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/binary"
 	"slices"
 	"sort"
 	"sync"
@@ -382,8 +383,10 @@ type part struct {
 	// statsOnce lazily loads the per-series aggregate sidecar (statsKey) on first aggregate query;
 	// stats is nil when the sidecar is absent/corrupt or the part is sampled, signaling the
 	// aggregate path to fall back to decoding this part.
-	statsOnce sync.Once
-	stats     map[signal.SeriesID]SeriesAgg
+	statsOnce        sync.Once
+	stats            map[signal.SeriesID]SeriesAgg
+	statsHeaderOnce  sync.Once
+	statsHeaderExact bool
 
 	// marksOnce lazily loads the sparse granule index on the first fetch that can prune with it;
 	// granules is nil when the object is absent/corrupt or its granularity does not line up with the
@@ -577,6 +580,23 @@ func openPrimarySeriesIndex(ctx context.Context, b backend.Backend, prefix strin
 	return partIndex{paged: paged}, nil
 }
 
+// Inline metadata predates duplicate-safe stats. The optional sidecar identifies newer writers.
+func (p *part) hasExactInlineStats(ctx context.Context) bool {
+	p.statsHeaderOnce.Do(func() {
+		if p.be == nil {
+			return
+		}
+		ctx := p.reader.ReaderContext(ctx)
+		key := statsKey(p.prefix)
+		if !backend.RangesNatively(ctx, p.be, key) {
+			return
+		}
+		raw, err := backend.ReadViewAt(ctx, p.be, key, 0, 4)
+		p.statsHeaderExact = err == nil && len(raw) == 4 && binary.BigEndian.Uint32(raw) == statsMagic
+	})
+	return p.statsHeaderExact
+}
+
 // seriesStat returns id's precomputed aggregate from the part's stats sidecar, lazily loading it.
 // ok is false when the sidecar is absent, corrupt, or the part is sampled — the caller then decodes.
 func (p *part) seriesStat(ctx context.Context, id signal.SeriesID) (SeriesAgg, bool) {
@@ -592,8 +612,9 @@ func (p *part) seriesStat(ctx context.Context, id signal.SeriesID) (SeriesAgg, b
 
 		m, err := p.decodePartStats(p.reader.ReaderContext(ctx), data)
 		if err != nil {
-			p.corrupt.Detected(ctx, "series_stats", obs.CorruptTolerated)
-
+			if !errors.Is(err, errStatsUnverified) {
+				p.corrupt.Detected(ctx, "series_stats", obs.CorruptTolerated)
+			}
 			return
 		}
 

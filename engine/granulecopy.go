@@ -310,7 +310,9 @@ func (p *partStreamWriter) appendEncodedGranule(item *mergeIdentityItem, ts bloc
 		agg = p.stats[len(p.stats)-1]
 	}
 	visit := func(float64) {}
-	if p.withStats {
+	if p.hasExactStats() {
+		p.noteStatsTimes(sameSeries, ts.MinTime, ts.MaxTime)
+		p.unsafeStats = p.unsafeStats || !ts.Ordered
 		visit = func(value float64) { agg.addSample(value, 1) }
 	}
 	v, err := values.VisitEncodedGranule(valueBlock, visit)

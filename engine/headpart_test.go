@@ -13,7 +13,6 @@ import (
 	"github.com/oteldb/storage/backend/faultbackend"
 	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/engine"
-	"github.com/oteldb/storage/internal/reproduce"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
 )
@@ -114,7 +113,6 @@ func TestHeadPartFailureAfterCompletedOutput(t *testing.T) {
 }
 
 func TestDuplicateTimestampStableAcrossFlush(t *testing.T) {
-	reproduce.Unfixed(t, 572, "head fetch deduplicates equal timestamps, but the part fast path returns their raw rows")
 	t.Parallel()
 	e := engine.New(engine.Config{Backend: backend.Memory(), Prefix: "metrics", MaxPartBytes: 3 * 32})
 	s := mkSeries("job", "redelivery")
