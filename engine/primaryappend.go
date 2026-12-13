@@ -91,7 +91,9 @@ func (e *Engine) applyPrimary(data []byte, limits AppendLimits, tag *replbatch.T
 	})
 }
 
-func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *primaryPreparation, tag *replbatch.Tag) ([]byte, AppendResult, error) {
+func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *primaryPreparation,
+	tag *replbatch.Tag,
+) ([]byte, AppendResult, error) {
 	if err := replayPrimary(data, p.seen, func(id signal.SeriesID) error {
 		if e.cfg.DiskSeries {
 			p.ids = append(p.ids, id)
@@ -118,7 +120,9 @@ func (e *Engine) applyPreparedPrimary(data []byte, limits AppendLimits, p *prima
 	})
 }
 
-func (e *Engine) applyPrimaryLocked(limits AppendLimits, tag *replbatch.Tag, stage func(func(primaryRun)) error) ([]byte, AppendResult, error) {
+func (e *Engine) applyPrimaryLocked(limits AppendLimits, tag *replbatch.Tag,
+	stage func(func(primaryRun)) error,
+) ([]byte, AppendResult, error) {
 	if err := e.flushResidentHeadLocked(); err != nil {
 		return nil, AppendResult{}, err
 	}

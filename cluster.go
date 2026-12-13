@@ -1541,15 +1541,7 @@ func (s *Storage) applyReplicated(ctx context.Context, payload []byte) error {
 		if err := eng.ApplyReplicated(walBytes); err != nil {
 			return errors.Wrapf(err, "apply replicated metrics for tenant %q", tenant)
 		}
-		if span := trace.SpanFromContext(ctx); span.IsRecording() {
-			if tag, ok := replbatch.FromContext(ctx); ok {
-				span.SetAttributes(
-					attribute.String("storage.replica.batch_stream", tag.Stream.String()),
-					attribute.Int64("storage.replica.batch_term", int64(tag.Term)),
-					attribute.Int64("storage.replica.batch_sequence", int64(tag.Sequence)),
-				)
-			}
-		}
+		traceReplicaBatch(ctx)
 
 		return nil
 	}
@@ -1564,6 +1556,20 @@ func (s *Storage) applyReplicated(ctx context.Context, payload []byte) error {
 	}
 
 	return nil
+}
+
+func traceReplicaBatch(ctx context.Context) {
+	span := trace.SpanFromContext(ctx)
+	if !span.IsRecording() {
+		return
+	}
+	if tag, ok := replbatch.FromContext(ctx); ok {
+		span.SetAttributes(
+			attribute.String("storage.replica.batch_stream", tag.Stream.String()),
+			attribute.Int64("storage.replica.batch_term", int64(tag.Term)),
+			attribute.Int64("storage.replica.batch_sequence", int64(tag.Sequence)),
+		)
+	}
 }
 
 // close tears down the cluster runtime: deregister (revoke lease), stop the server, close the
@@ -1823,7 +1829,8 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 	// The primary already holds one durable copy; it needs RF/2 more from secondaries, bounded
 	// by how many are actually available (availability over strict durability when nodes are down).
 	needAcks := min(rf/2, len(targets))
-	if err := s.cluster.replicator.ReplicateQuorum(replbatch.WithTag(ctx, tag), targets, cluster.EncodeWrite(sig, tenant, accepted), needAcks); err != nil {
+	payload := cluster.EncodeWrite(sig, tenant, accepted)
+	if err := s.cluster.replicator.ReplicateQuorum(replbatch.WithTag(ctx, tag), targets, payload, needAcks); err != nil {
 		return rej, errors.Wrapf(err, "replicate tenant %q", tenant)
 	}
 
