@@ -21,6 +21,8 @@ type PartFetcher interface {
 type FetchResult struct {
 	// Entry names the part that came across, valid only when Outcome is [WantSatisfied].
 	Entry Entry
+	// SeriesRoots are synced descriptor dependencies to commit with the part.
+	SeriesRoots []SeriesRoot
 	// Outcome qualifies a fetch that brought nothing back.
 	Outcome WantOutcome
 	// Err is a transient failure; the want is retried on the next merge.

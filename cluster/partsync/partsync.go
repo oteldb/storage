@@ -488,13 +488,17 @@ func (s *Syncer) sync(ctx context.Context, enginePrefix string, peers []string, 
 
 	indexKey := enginePrefix + "/" + bucketindex.Object
 
-	localRaw, localIndex, err := s.localMirrorIndex(ctx, indexKey)
+	localRaw, localVersion, localIndex, err := s.localMirrorIndex(ctx, indexKey)
 	if err != nil {
 		return Stats{}, err
 	}
 	addr, peerIndexRaw, peerIndex, err := s.newestPeer(ctx, indexKey, peers)
 	if err != nil || peerIndex == nil {
 		return Stats{}, err
+	}
+
+	if localRaw != nil && localIndex.HasSeparateSeries() != peerIndex.HasSeparateSeries() {
+		return Stats{}, errors.Wrap(bucketindex.ErrCorrupt, "mirror cannot change the metric catalog layout")
 	}
 
 	cmp := compareIndexes(peerIndex, localIndex)
@@ -534,6 +538,10 @@ func (s *Syncer) sync(ctx context.Context, enginePrefix string, peers []string, 
 		}
 
 		installed, installedRaw = keepLocalLineage(installed, installedRaw, localIndex)
+		installed, installedRaw, err = mergeMirrorSeries(installed, installedRaw, localIndex)
+		if err != nil {
+			return Stats{}, errors.Wrap(err, "merge descriptor roots")
+		}
 	}
 
 	newer := cmp > 0 || (cmp == 0 && !strict && !bytes.Equal(installedRaw, localRaw))
@@ -584,7 +592,7 @@ func (s *Syncer) sync(ctx context.Context, enginePrefix string, peers []string, 
 	if supersedes && !bytes.Equal(installedRaw, localRaw) {
 		// Installed last (the commit point) — it only ever references parts whose objects are
 		// already local, and durable.
-		if err := installIndex(ctx, s.local, indexKey, installed, installedRaw, localIndex); err != nil {
+		if err := installIndex(ctx, s.local, indexKey, installed, installedRaw, localIndex, localVersion); err != nil {
 			return st, err
 		}
 
@@ -596,6 +604,17 @@ func (s *Syncer) sync(ctx context.Context, enginePrefix string, peers []string, 
 		live:    livePartSet(installed, localIndex, supersedes),
 		removed: acct.removed,
 		stated:  acct.stated,
+		series:  installed.HasSeparateSeries() || localIndex.HasSeparateSeries(),
+	}
+	committed := localIndex
+	if supersedes {
+		committed = installed
+	}
+	for _, root := range committed.RetiredSeriesRoots {
+		if del.removed == nil {
+			del.removed = make(map[string]struct{})
+		}
+		del.removed[root.Prefix] = struct{}{}
 	}
 	if err := s.prune(ctx, &st, enginePrefix, keep, del); err != nil {
 		return st, err
@@ -675,6 +694,7 @@ type deletion struct {
 	live    map[string]struct{}
 	removed map[string]struct{}
 	stated  bool
+	series  bool
 }
 
 // authorizes reports whether key may be considered for deletion at all.
@@ -690,7 +710,8 @@ func (d deletion) authorizes(key, enginePrefix string) bool {
 		return false
 	}
 
-	if !d.stated {
+	descriptor := d.series && strings.HasPrefix(strings.TrimPrefix(part, enginePrefix+"/"), "s-")
+	if !d.stated && !descriptor {
 		return true
 	}
 
@@ -734,8 +755,14 @@ func livePartSet(peerIndex, localIndex *bucketindex.Index, supersedes bool) map[
 		live[peerIndex.Entries[i].Prefix] = struct{}{}
 	}
 
+	for _, root := range peerIndex.SeriesRoots {
+		live[root.Prefix] = struct{}{}
+	}
 	if supersedes {
 		return live
+	}
+	for _, root := range localIndex.SeriesRoots {
+		live[root.Prefix] = struct{}{}
 	}
 
 	for i := range localIndex.Entries {
@@ -766,16 +793,12 @@ func (s *Syncer) newestPeer(
 		if err != nil {
 			continue // unreachable or has no index: not a candidate
 		}
-		if err := rejectSeriesCatalogBytes(data); err != nil {
-			return "", nil, nil, err
-		}
-
-		cand, err := bucketindex.Decode(data)
+		cand, err := decodeMirrorIndex(data)
 		if err != nil {
-			continue // corrupt copy: not a candidate
-		}
-		if err := rejectSeriesRoots(cand); err != nil {
 			return "", nil, nil, err
+		}
+		if cand == nil {
+			continue // corrupt legacy copy: not a candidate
 		}
 
 		if ix == nil || compareIndexes(cand, ix) > 0 {
@@ -876,12 +899,22 @@ func (s *Syncer) copyMissing(
 }
 
 func installIndex(
-	ctx context.Context, b backend.Backend, key string, installed *bucketindex.Index, raw []byte, local *bucketindex.Index,
+	ctx context.Context, b backend.Backend, key string, installed *bucketindex.Index, raw []byte,
+	local *bucketindex.Index, version backend.Version,
 ) error {
+	enginePrefix := strings.TrimSuffix(key, "/"+bucketindex.Object)
+	if err := syncAdoptedSeries(ctx, b, enginePrefix, installed, local); err != nil {
+		return err
+	}
 	if err := syncAdopted(ctx, b, installed, local); err != nil {
 		return err
 	}
 
+	if installed.HasSeparateSeries() {
+		// An owner may have published another root while the mirror copied objects.
+		_, err := installed.Save(ctx, b, key, version)
+		return err
+	}
 	if err := b.Write(ctx, key, raw); err != nil {
 		return errors.Wrap(err, "install index")
 	}

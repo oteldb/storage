@@ -39,6 +39,10 @@ type Host[P any] interface {
 	Reclaim(ctx context.Context)
 }
 
+type fetchedPartOpener[P any] interface {
+	OpenFetchedLocked(ctx context.Context, result Result) (P, error)
+}
+
 // Config is what a pass needs besides its [Host].
 type Config struct {
 	Fetcher bucketindex.PartFetcher
@@ -221,7 +225,13 @@ func publish[P any](
 			return nil
 		}
 
-		p, err := h.Open(ctx, r.Entry.Prefix)
+		var p P
+		var err error
+		if opener, ok := h.(fetchedPartOpener[P]); ok {
+			p, err = opener.OpenFetchedLocked(ctx, *r)
+		} else {
+			p, err = h.Open(ctx, r.Entry.Prefix)
+		}
 		if err != nil {
 			return err
 		}

@@ -197,6 +197,13 @@ func (e *Engine) prepareSeriesRoots(
 		}
 		if found == nil {
 			run, openErr := seriestable.OpenWithIDCache(ctx, e.cfg.Backend, binding.Prefix, e.seriesIDs, binding.ManifestDigest)
+			if e.cfg.PrivateSeriesBackend && e.cfg.RepairSeriesRoot != nil && unavailableSeriesRoot(openErr) {
+				if repairErr := e.cfg.RepairSeriesRoot(ctx, binding); repairErr == nil {
+					run, openErr = seriestable.OpenWithIDCache(ctx, e.cfg.Backend, binding.Prefix, e.seriesIDs, binding.ManifestDigest)
+				} else {
+					openErr = errors.Join(openErr, repairErr)
+				}
+			}
 			if openErr != nil {
 				for _, r := range opened {
 					_ = r.Close()
@@ -242,9 +249,9 @@ func (e *Engine) validateSeparateSeries() error {
 		return errors.New("engine: separate series requires disk-series chunks")
 	}
 	if e.cfg.Term != nil || e.cfg.WriterID != "" {
-		if !e.cfg.SharedSeriesBackend || e.cfg.Term == nil || e.cfg.WriterID == "" ||
-			backend.IsNodeLocal(e.cfg.Backend) || e.cfg.Backend.IsEphemeral() || e.cfg.PackedWAL {
-			return errors.New("engine: clustered separate series requires a shared durable backend and self-contained WAL records")
+		if e.cfg.SharedSeriesBackend == e.cfg.PrivateSeriesBackend || e.cfg.Term == nil || e.cfg.WriterID == "" ||
+			e.cfg.SharedSeriesBackend && backend.IsNodeLocal(e.cfg.Backend) || e.cfg.Backend.IsEphemeral() || e.cfg.PackedWAL {
+			return errors.New("engine: clustered separate series requires a supported durable backend and self-contained WAL records")
 		}
 	}
 	return nil

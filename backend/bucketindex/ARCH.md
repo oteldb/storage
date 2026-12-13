@@ -21,5 +21,6 @@ Roots are append-only until metadata GC implements dependency and snapshot owner
 Callers must sync root objects before publishing the index, pin read snapshots, protect roots
 from orphan sweeps, and copy/repair their closure before installing dependent sample catalogs.
 
-The wire format alone enables no clustered, EC or export support. Those callers must reject
-unsupported root-bearing catalogs before mutation, even when their write option is disabled.
+Clustered catalogs declare the shared-series feature. Private mirrors sync the descriptor closure
+before a local CAS, and repair publishes transferred roots with the sample entries. Callers must
+reject incompatible root-bearing catalogs before mutation.

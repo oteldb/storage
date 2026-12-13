@@ -45,16 +45,13 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 }
 
 // selectMetricSeriesLayout keeps the catalog's existing layout. A fresh
-// standalone backend or shared cluster with bounded reads uses separate metadata.
+// durable backend with bounded reads uses separate metadata.
 func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backend, prefix string) (disk, separate bool, err error) {
 	if be.IsEphemeral() {
 		return false, false, nil
 	}
 	_, sizes := s.opts.Backend.(backend.NativeSizer)
 	disk = sizes && backend.RangesNatively(ctx, be, prefix+"/smax")
-	if s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend {
-		return disk, false, nil
-	}
 	key := prefix + "/" + bucketindex.Object
 	catalog, version, err := bucketindex.LoadVersioned(ctx, be, key)
 	if err != nil {
@@ -62,7 +59,7 @@ func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backe
 	}
 	if catalog.MetricFeatures&bucketindex.MetricFeatureSharedSeries != 0 {
 		if !disk || s.opts.Cluster == nil && !s.opts.ReadOnly {
-			return false, false, errOptionInvalid("clustered separate series requires a shared backend with bounded reads, or read-only access")
+			return false, false, errOptionInvalid("clustered separate series requires bounded reads and cluster or read-only access")
 		}
 		return true, true, nil
 	}

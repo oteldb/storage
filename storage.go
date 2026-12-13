@@ -1302,6 +1302,19 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		return nil, err
 	}
 
+	loadPrivate := s.cluster != nil && s.cluster.private && !s.opts.ReadOnly
+	if loadPrivate {
+		key := prefix + "/" + bucketindex.Object
+		if _, err := backend.SizeOf(ctx, s.backend, key); errors.Is(err, backend.ErrNotExist) {
+			// A gained owner can first see a shard via replication. Mirror before choosing
+			// a fresh layout, so an existing inline shard keeps its persisted format.
+			if _, err := s.syncPartsStatus(ctx, tid, metricsPrefix, true); err != nil {
+				return nil, errors.Wrap(err, "mirror private metric catalog before opening")
+			}
+		} else if err != nil {
+			return nil, errors.Wrap(err, "probe private metric catalog")
+		}
+	}
 	be := s.backendFor(tid)
 	diskSeries, separateSeries, err := s.selectMetricSeriesLayout(ctx, be, prefix)
 	if err != nil {
@@ -1335,19 +1348,21 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		DecodeCacheBytes: s.opts.DecodeCacheBytes,
 		// One budget for every tenant engine, so the decode-admission cap bounds the process-wide
 		// in-flight decoded bytes instead of multiplying per tenant. nil ⇒ unlimited.
-		DecodeBudget:        s.decodeBudget,
-		AggregateStats:      s.opts.AggregateStats,
-		MetricFloatGroups:   s.opts.MetricFloatGroups,
-		MetricSeriesChunks:  separateSeries || s.opts.MetricSeriesChunks,
-		DiskSeries:          diskSeries,
-		AsyncPressureFlush:  s.opts.MetricAsyncPressureFlush,
-		PressureGenerations: s.opts.MetricPressureGenerations,
-		SeparateSeries:      separateSeries,
-		SharedSeriesBackend: separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
-		PackedWAL:           s.opts.MetricPackedWAL,
-		ResidentHeadBytes:   s.opts.MetricResidentHeadBytes,
-		HeadRotationBytes:   s.opts.MetricHeadRotationBytes,
-		SeriesCacheBytes:    s.opts.MetricSeriesCacheBytes,
+		DecodeBudget:         s.decodeBudget,
+		AggregateStats:       s.opts.AggregateStats,
+		MetricFloatGroups:    s.opts.MetricFloatGroups,
+		MetricSeriesChunks:   separateSeries || s.opts.MetricSeriesChunks,
+		DiskSeries:           diskSeries,
+		AsyncPressureFlush:   s.opts.MetricAsyncPressureFlush,
+		PressureGenerations:  s.opts.MetricPressureGenerations,
+		SeparateSeries:       separateSeries,
+		SharedSeriesBackend:  separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
+		PrivateSeriesBackend: separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend,
+		RepairSeriesRoot:     s.descriptorRepairerFor(tid, prefix),
+		PackedWAL:            s.opts.MetricPackedWAL,
+		ResidentHeadBytes:    s.opts.MetricResidentHeadBytes,
+		HeadRotationBytes:    s.opts.MetricHeadRotationBytes,
+		SeriesCacheBytes:     s.opts.MetricSeriesCacheBytes,
 		// MaxPartBytes caps each flushed part; resolved from the tenant's policy, falling back to
 		// defaultMaxPartBytes when the policy leaves it unset. It is an operational/structural cap
 		// fixed at engine creation (unlike the per-write admission limits).
@@ -1370,6 +1385,15 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		s.opts.MetricCompactionDuplicatePolicy != MetricCompactionDuplicateLastWriteWins
 	s.opts.applyMetricIngestionDefaults(&cfg)
 	e := engine.New(cfg)
+	if loadPrivate {
+		if err := e.LoadPartsUnclaimed(ctx); err != nil {
+			//nolint:contextcheck // Releasing this WAL handle performs no context-dependent work.
+			return nil, errors.Join(err, e.CloseWAL())
+		}
+		if e.PartCount() > 0 {
+			s.noteReadGap(signal.Metric, tid, metricPartsMax(e))
+		}
+	}
 	s.tenants[tid] = e
 
 	return e, nil

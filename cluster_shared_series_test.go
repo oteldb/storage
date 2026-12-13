@@ -173,5 +173,5 @@ func TestSharedMetricSeriesLayoutSelection(t *testing.T) {
 	s.opts.Cluster.PrivateBackend = true
 	_, separate, err = s.selectMetricSeriesLayout(ctx, be, "private/metrics")
 	require.NoError(t, err)
-	require.False(t, separate, "private replication retains inline descriptors")
+	require.True(t, separate, "fresh private catalogs use separate descriptors")
 }

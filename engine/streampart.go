@@ -198,7 +198,7 @@ func (p *partStreamWriter) prepareSeriesMetadata(ctx context.Context) {
 		}
 		return
 	}
-	if bytes, ok := p.ordinalWorkspace(); ok && (p.e.fixedHeadRotation() || p.e.cfg.SharedSeriesBackend) {
+	if bytes, ok := p.ordinalWorkspace(); ok && (p.e.fixedHeadRotation() || p.e.cfg.SharedSeriesBackend || p.e.cfg.PrivateSeriesBackend) {
 		p.ordinal = &ordinalMetadata{}
 		p.metaWorkspace, p.metaCtx = bytes, ctx
 		if p.indexOnly {

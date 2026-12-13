@@ -208,6 +208,10 @@ type Config struct {
 	SeparateSeries bool
 	// SharedSeriesBackend permits separate series with fenced ownership on a shared durable backend.
 	SharedSeriesBackend bool
+	// PrivateSeriesBackend permits separate series with descriptor-aware part mirroring.
+	PrivateSeriesBackend bool
+	// RepairSeriesRoot restores an unavailable catalog-bound descriptor run from the shard's owners.
+	RepairSeriesRoot func(context.Context, bucketindex.SeriesRoot) error
 	// PackedWAL packs references to durable series into local WAL blocks.
 	PackedWAL bool
 	// Repair pulls a part this engine holds in its index but cannot read back from a peer that

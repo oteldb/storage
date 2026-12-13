@@ -2310,8 +2310,11 @@ sweeping objects that another owner may still publish. Refresh trims only sample
 parts. Descriptor compaction checks the tenure that selected its inputs before replacing roots.
 Clustered sample parts write paged coverage in SIDX order. The shared S3 writer can
 encode it from the coverage timestamps already buffered for the part.
-Replicated frames and clustered WAL records remain self-contained. Private part mirroring, EC and
-engine Reset reject shared-series dependencies. Existing inline sample catalogs require migration.
+Replicated frames and clustered WAL records remain self-contained. A private replica mirrors
+descriptor roots with the catalog, and the repair commit publishes reopened roots and sample
+parts together. Recovery uses the local catalog's WAL watermark even when a missing descriptor
+temporarily fences the shard. Engine Reset rejects shared-series dependencies. Existing inline
+sample catalogs require migration.
 
 Descriptor compaction stops before finalizing the last permitted output when a further
 unique identity would require as many roots as the input set. The exact input digests and

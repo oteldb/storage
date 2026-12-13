@@ -1,13 +1,17 @@
 package partsync_test
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
+	backendfile "github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/cluster/partsync"
+	"github.com/oteldb/storage/internal/seriestable"
+	"github.com/oteldb/storage/signal"
 )
 
 func seriesRootObjects(t *testing.T, be backend.Backend, prefix string, ix *bucketindex.Index) {
@@ -146,5 +150,176 @@ func TestBrokenSeriesCatalogCannotAuthorizeSyncOrRepair(t *testing.T) {
 				require.Equal(t, beforePeer, snapshotObjects(t, peer))
 			})
 		}
+	}
+}
+
+func TestSyncRequiresDescriptorClosure(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"", "/manifest", "/series-index", "/c/0"} {
+		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			peer := backend.Memory()
+			local, err := backendfile.New(t.TempDir())
+			require.NoError(t, err)
+			const prefix = "tenant/metrics"
+			root := writeDescriptor(t, peer, prefix+"/s-root")
+			ix := &bucketindex.Index{
+				Generation:     gen(1, 2),
+				MetricFeatures: bucketindex.MetricFeatureSharedSeries,
+				SeriesRoots:    []bucketindex.SeriesRoot{root},
+			}
+			writePart(t, peer, ix, prefix, 1, 1, 2)
+			saveIndex(t, peer, prefix, ix)
+
+			if missing != "" {
+				require.NoError(t, peer.Delete(ctx, root.Prefix+missing))
+			}
+			syncer := partsync.New(local, &partsync.Client{})
+			st, err := syncer.Sync(ctx, prefix, []string{serve(t, peer)}, false, nil)
+			if missing != "" {
+				require.ErrorIs(t, err, backend.ErrNotExist)
+				require.False(t, st.Synced)
+				_, err := local.Read(ctx, prefix+"/"+bucketindex.Object)
+				require.ErrorIs(t, err, backend.ErrNotExist)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, st.Synced)
+			installed, err := bucketindex.Load(ctx, local, prefix+"/"+bucketindex.Object)
+			require.NoError(t, err)
+			require.Equal(t, ix.SeriesRoots, installed.SeriesRoots)
+			run, err := seriestable.Open(ctx, local, root.Prefix, root.ManifestDigest)
+			require.NoError(t, err)
+			require.NoError(t, run.Close())
+		})
+	}
+}
+
+func TestSyncRetainsDescriptorsOmittedByNewOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const prefix = "tenant/metrics"
+	local, err := backendfile.New(t.TempDir())
+	require.NoError(t, err)
+	peer := backend.Memory()
+	original := writeDescriptor(t, local, prefix+"/s-original")
+	next := writeDescriptor(t, peer, prefix+"/s-next")
+	for _, tc := range []struct {
+		store backend.Backend
+		root  bucketindex.SeriesRoot
+		term  uint64
+	}{
+		{local, original, 1},
+		{peer, next, 2},
+	} {
+		saveIndex(t, tc.store, prefix, &bucketindex.Index{
+			Generation:     gen(tc.term, 1),
+			MetricFeatures: bucketindex.MetricFeatureSharedSeries,
+			SeriesRoots:    []bucketindex.SeriesRoot{tc.root},
+		})
+	}
+	addr := serve(t, peer)
+	syncer := partsync.New(local, &partsync.Client{})
+	for range 3 {
+		_, err := syncer.Sync(ctx, prefix, []string{addr}, false, nil)
+		require.NoError(t, err)
+	}
+	installed, err := bucketindex.Load(ctx, local, prefix+"/"+bucketindex.Object)
+	require.NoError(t, err)
+	require.Equal(t, []bucketindex.SeriesRoot{next, original}, installed.SeriesRoots)
+	_, err = local.Read(ctx, original.Prefix+"/manifest")
+	require.NoError(t, err)
+}
+
+func writeDescriptor(t *testing.T, be backend.Backend, prefix string) bucketindex.SeriesRoot {
+	t.Helper()
+	var builder seriestable.Builder
+	s := signal.Series{Attributes: signal.NewAttributes(signal.KeyValue{
+		Key: []byte("name"), Value: signal.StringValue([]byte(prefix)),
+	})}
+	require.NoError(t, builder.Add(s.Hash(), s))
+	run, err := seriestable.Write(t.Context(), be, prefix, &builder)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, run.Close()) }()
+	return bucketindex.SeriesRoot{Prefix: prefix, ManifestDigest: run.Digest()}
+}
+
+func TestSyncRetiredDescriptorNeedsTwoPasses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const prefix = "tenant/metrics"
+	local, err := backendfile.New(t.TempDir())
+	require.NoError(t, err)
+	peer := backend.Memory()
+	original := writeDescriptor(t, local, prefix+"/s-original")
+	next := writeDescriptor(t, peer, prefix+"/s-next")
+	saveIndex(t, local, prefix, &bucketindex.Index{
+		Generation:     gen(1, 1),
+		MetricFeatures: bucketindex.MetricFeatureSharedSeries,
+		SeriesRoots:    []bucketindex.SeriesRoot{original},
+	})
+	saveIndex(t, peer, prefix, &bucketindex.Index{
+		Generation:         gen(2, 1),
+		MetricFeatures:     bucketindex.MetricFeatureSharedSeries,
+		SeriesRoots:        []bucketindex.SeriesRoot{next},
+		RetiredSeriesRoots: []bucketindex.SeriesRoot{original},
+	})
+	addr := serve(t, peer)
+	syncer := partsync.New(local, &partsync.Client{})
+	keep := func(string) bool { return true }
+	_, err = syncer.Sync(ctx, prefix, []string{addr}, false, keep)
+	require.NoError(t, err)
+	_, err = local.Read(ctx, original.Prefix+"/manifest")
+	require.NoError(t, err)
+
+	st, err := syncer.Sync(ctx, prefix, []string{addr}, false, keep)
+	require.NoError(t, err)
+	require.Positive(t, st.Pruned)
+	_, err = local.Read(ctx, original.Prefix+"/manifest")
+	require.ErrorIs(t, err, backend.ErrNotExist)
+}
+
+func TestRepairCopiesDescriptorDependencies(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{false, true} {
+		t.Run(strconv.FormatBool(missing), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			const prefix = "tenant/metrics"
+			local, err := backendfile.New(t.TempDir())
+			require.NoError(t, err)
+			peer := backend.Memory()
+			root := writeDescriptor(t, peer, prefix+"/s-repair")
+			ix := &bucketindex.Index{
+				Generation: gen(2, 1), MetricFeatures: bucketindex.MetricFeatureSharedSeries,
+				SeriesRoots: []bucketindex.SeriesRoot{root},
+			}
+			blocks := bucketindex.Range(1, 1, 1)
+			part := writeBlockPart(t, peer, ix, prefix, "numeric", blocks, 0)
+			saveIndex(t, peer, prefix, ix)
+			if missing {
+				require.NoError(t, peer.Delete(ctx, root.Prefix+"/series-index"))
+			}
+
+			s := partsync.New(local, &partsync.Client{})
+			results := s.FetchWants(ctx, prefix, []string{serve(t, peer)}, []bucketindex.Want{{Prefix: part, Blocks: blocks}})
+			require.Len(t, results, 1)
+			if missing {
+				require.Error(t, results[0].Err)
+				require.False(t, results[0].OK)
+				_, err := local.Read(ctx, part+"/manifest")
+				require.ErrorIs(t, err, backend.ErrNotExist)
+				return
+			}
+			require.NoError(t, results[0].Err)
+			require.True(t, results[0].OK)
+			require.Equal(t, []bucketindex.SeriesRoot{root}, results[0].SeriesRoots)
+			run, err := seriestable.Open(ctx, local, root.Prefix, root.ManifestDigest)
+			require.NoError(t, err)
+			require.NoError(t, run.Close())
+			_, err = local.Read(ctx, prefix+"/"+bucketindex.Object)
+			require.ErrorIs(t, err, backend.ErrNotExist, "repair leaves catalog publication to the fenced engine")
+		})
 	}
 }

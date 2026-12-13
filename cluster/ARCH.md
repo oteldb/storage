@@ -496,7 +496,15 @@ retain their layout, and recovery selects the layout from the persisted catalog.
 
 One tenure-fenced catalog CAS publishes shared descriptor roots, sample parts and the owner's WAL
 epoch. Replicas open the same immutable objects, and startup without a claim never sweeps their
-prefixes. Private-backend replication and erasure coding require a separate dependency protocol.
+prefixes. The private-backend mirror can adopt a flagged cluster catalog after validating and
+syncing its descriptor roots. The mirror publishes with a local catalog CAS and retains roots
+omitted by a newer owner until an explicit retirement. A gained owner picks the format from the
+mirrored catalog, including existing inline catalogs. A restarted owner whose descriptor objects
+are missing can rejoin with its shard fenced and replay its self-contained WAL past the catalog's
+recorded checkpoint. It reopens the shard only after recovering roots with the same manifest
+bindings. Sample repair copies the source descriptor roots and commits the reopened part with
+its dependencies under the owner's tenure. Backends without bounded reads retain inline
+descriptors, including the erasure-coding wrapper.
 
 ## `partsync` — shared-nothing part replication
 
