@@ -3,8 +3,10 @@ package engine
 import (
 	"math"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 
@@ -176,13 +178,13 @@ func TestDiskReplicaProofFailureKeepsAccountingCurrent(t *testing.T) {
 	require.NoError(t, replica.LoadPartsUnclaimed(t.Context()))
 	require.NoError(t, replica.ApplyReplicated(replicaSamplePayload(t, a, replicaTestSample{100, 1, 1})))
 	require.NoError(t, replica.ApplyReplicated(replicaSamplePayload(t, b, replicaTestSample{101, 2, 1})))
-	// Stop the second part's read after the first identity has safely drained.
+	// Fail the part containing the second identity in proof order.
+	second := owner.parts[1].prefix
+	if b.Hash().Compare(a.Hash()) < 0 {
+		second = owner.parts[0].prefix
+	}
 	be.Add(faultbackend.Rule{Kind: faultbackend.Read, Err: errInjectedWAL, Match: func(op faultbackend.Op) bool {
-		samples := 0
-		for _, buf := range replica.head.samples {
-			samples += len(buf.ts)
-		}
-		return strings.Contains(op.Key, "/c/") && samples < 2
+		return strings.HasPrefix(op.Key, second+"/c/")
 	}})
 	require.ErrorIs(t, replica.RefreshReplica(t.Context()), errInjectedWAL)
 	require.Equal(t, 1, replica.HeadSampleCount())
@@ -192,6 +194,80 @@ func TestDiskReplicaProofFailureKeepsAccountingCurrent(t *testing.T) {
 	require.Equal(t, 1, headers)
 	require.Equal(t, 1, numerics)
 	require.Equal(t, 1, rows, "proof errors reclaim the first identity's drained arena ownership")
+}
+
+func TestDiskReplicaProofAllowsConcurrentAppend(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unchanged term", func(t *testing.T) {
+		t.Parallel()
+		testDiskReplicaProofAllowsConcurrentAppend(t, false)
+	})
+	t.Run("term changes before publish", func(t *testing.T) {
+		t.Parallel()
+		testDiskReplicaProofAllowsConcurrentAppend(t, true)
+	})
+}
+
+func testDiskReplicaProofAllowsConcurrentAppend(t *testing.T, promote bool) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		be := faultbackend.Wrap(backend.Memory())
+		cfg := Config{Backend: be, Prefix: "proof-concurrent-append", DiskSeries: true}
+		owner := New(cfg)
+		var term atomic.Uint64
+		cfg.Term = term.Load
+		replica := New(cfg)
+		a, b := benchSeries(1), benchSeries(2)
+		series := []signal.Series{a, b}
+		for i := range series {
+			payload := replicaSamplePayload(t, series[i],
+				replicaTestSample{100, float64(i + 1), 1},
+				replicaTestSample{110, float64(i + 2), 1})
+			require.NoError(t, owner.ApplyReplicated(payload))
+			require.NoError(t, replica.ApplyReplicated(payload))
+		}
+		require.NoError(t, owner.Flush(ctx))
+
+		entered, resumed := make(chan struct{}), make(chan struct{})
+		resume := sync.OnceFunc(func() { close(resumed) })
+		defer resume()
+		be.Add(faultbackend.Rule{
+			Kind: faultbackend.Read, Times: 1,
+			Match: func(op faultbackend.Op) bool { return strings.Contains(op.Key, "/c/") },
+			Before: func(faultbackend.Op) {
+				close(entered)
+				<-resumed
+			},
+		})
+		refreshed, applied := make(chan error, 1), make(chan error, 1)
+		go func() { refreshed <- replica.RefreshReplica(ctx) }()
+		<-entered
+		payload := replicaSamplePayload(t, a, replicaTestSample{100, 9, 1})
+		go func() { applied <- replica.ApplyReplicated(payload) }()
+		synctest.Wait()
+		select {
+		case err := <-applied:
+			require.NoError(t, err)
+		default:
+			t.Fatal("replica append waited for proof I/O")
+		}
+		if promote {
+			term.Store(1)
+		}
+		resume()
+		require.NoError(t, <-refreshed)
+		require.Equal(t, []int64{100, 110, 100}, headTS(replica.head, a))
+		require.Equal(t, []float64{1, 2, 9}, replica.head.samples[a.Hash()].values)
+		if promote {
+			require.Equal(t, []int64{100, 110}, headTS(replica.head, b))
+			require.EqualValues(t, 5*SampleBytes, replica.HeadBytes())
+		} else {
+			require.Empty(t, headTS(replica.head, b))
+			require.EqualValues(t, 3*SampleBytes, replica.HeadBytes())
+		}
+	})
 }
 
 func TestDiskReplicaRefreshReusesColumnReads(t *testing.T) {

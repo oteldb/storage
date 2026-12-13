@@ -3,8 +3,6 @@ package engine
 import (
 	"cmp"
 	"context"
-	"iter"
-	"maps"
 	"math"
 	"slices"
 
@@ -28,7 +26,7 @@ type replicaSampleProof struct {
 }
 
 // trimDiskReplicaLocked removes only unambiguous samples proved present in immutable parts.
-// The caller owns catalog, writer and state; decoding admits readers, publication does not.
+// The caller owns catalog, writer and state. Proofs release writer and state ownership in batches.
 func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 	if e.flushing != nil || !e.diskSeriesCompleteLocked() {
 		return nil
@@ -42,70 +40,16 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 			part.release()
 		}
 	}()
-	defer e.finishDiskReplicaTrimLocked(e.head.bytes)
-	var proofs []replicaSampleProof
-	var readers replicaTrimReaders
-	defer readers.close()
-	ids, err := e.replicaTrimIDs(ctx)
-	if err != nil {
-		return err
-	}
-	for id := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		buf := e.head.samples[id]
-		if len(buf.ts) > maxReplicaTrimSamples {
-			continue
-		}
-		proofs = replicaHeadProofs(proofs, buf)
-		if len(proofs) == 0 {
-			continue
-		}
-		supported := true
-		err := e.mu.WithReaders(func() error {
-			for _, part := range parts {
-				ok, err := part.proveReplicaSamples(ctx, id, proofs, &readers)
-				if err != nil {
-					return err
-				}
-				if !ok {
-					supported = false
-					return nil
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return errors.Wrap(err, "prove replica sample coverage")
-		}
-		if supported {
-			trimProvenReplicaSamples(buf, proofs)
-		}
-	}
-	return nil
+	return e.trimReplicaBatchesLocked(ctx, parts)
 }
 
-func (e *Engine) replicaTrimIDs(ctx context.Context) (iter.Seq[signal.SeriesID], error) {
-	if len(e.head.samples) > maxReplicaTrimOrderIDs {
-		return maps.Keys(e.head.samples), nil
-	}
-	var ordered []signal.SeriesID
-	if err := e.mu.WithReaders(func() error {
-		ordered = slices.AppendSeq(make([]signal.SeriesID, 0, len(e.head.samples)), maps.Keys(e.head.samples))
-		slices.SortFunc(ordered, signal.SeriesID.Compare)
-		return ctx.Err()
-	}); err != nil {
-		return nil, err
-	}
-	return slices.Values(ordered), nil
-}
-
-func replicaHeadProofs(dst []replicaSampleProof, buf *sampleBuf) []replicaSampleProof {
-	dst = resize(dst, len(buf.ts))
+func copyReplicaProofRows(dst []replicaSampleProof, buf *sampleBuf) {
 	for i, ts := range buf.ts {
 		dst[i] = replicaSampleProof{timestamp: ts, value: math.Float64bits(buf.values[i]), sf: math.Float64bits(bufSF(buf, i))}
 	}
+}
+
+func orderReplicaProofRows(dst []replicaSampleProof) []replicaSampleProof {
 	slices.SortFunc(dst, func(a, b replicaSampleProof) int { return cmp.Compare(a.timestamp, b.timestamp) })
 	n := 0
 	for _, proof := range dst {
@@ -119,6 +63,18 @@ func replicaHeadProofs(dst []replicaSampleProof, buf *sampleBuf) []replicaSample
 		n++
 	}
 	return dst[:n]
+}
+
+func proveReplicaTrim(ctx context.Context, parts []*part, id signal.SeriesID, proofs []replicaSampleProof,
+	readers *replicaTrimReaders,
+) (bool, error) {
+	for _, part := range parts {
+		ok, err := part.proveReplicaSamples(ctx, id, proofs, readers)
+		if !ok || err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func trimProvenReplicaSamples(buf *sampleBuf, proofs []replicaSampleProof) {
