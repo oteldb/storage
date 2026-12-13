@@ -111,7 +111,7 @@ func ListHandler(be backend.Backend) http.Handler {
 }
 
 // ObjectHandler serves one backend object (the "key" query parameter) verbatim, with its xxh3
-// checksum in a response header. A missing key is a 404.
+// checksum in a response header or a negotiated trailer. A missing key is a 404.
 func ObjectHandler(be backend.Backend) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key := req.URL.Query().Get("key")
@@ -121,18 +121,19 @@ func ObjectHandler(be backend.Backend) http.Handler {
 			return
 		}
 
-		data, err := backend.ReadView(req.Context(), be, key)
-		if err != nil {
-			if errors.Is(err, backend.ErrNotExist) {
-				http.Error(w, "no such object", http.StatusNotFound)
-
+		if req.URL.Query().Get(streamObjectQuery) == "1" {
+			streamed, err := serveObjectStream(w, req, be, key)
+			if err != nil {
+				writeObjectReadError(w, req, key, err)
 				return
 			}
-
-			zctx.From(req.Context()).Error("partsync object read failed",
-				zap.String("key", key), zap.Error(err))
-			http.Error(w, "read: "+err.Error(), http.StatusInternalServerError)
-
+			if streamed {
+				return
+			}
+		}
+		data, err := backend.ReadView(req.Context(), be, key)
+		if err != nil {
+			writeObjectReadError(w, req, key, err)
 			return
 		}
 
@@ -140,6 +141,15 @@ func ObjectHandler(be backend.Backend) http.Handler {
 		w.Header().Set(checksumHeader, strconv.FormatUint(xxh3.Hash(data), 16))
 		_, _ = w.Write(data) //nolint:gosec // G705: raw object bytes on an internal octet-stream endpoint, no HTML sink
 	})
+}
+
+func writeObjectReadError(w http.ResponseWriter, req *http.Request, key string, err error) {
+	if errors.Is(err, backend.ErrNotExist) {
+		http.Error(w, "no such object", http.StatusNotFound)
+		return
+	}
+	zctx.From(req.Context()).Error("partsync object read failed", zap.String("key", key), zap.Error(err))
+	http.Error(w, "read: "+err.Error(), http.StatusInternalServerError)
 }
 
 // ErrNotExist is returned by [Client.Fetch] for a key the peer does not have.
@@ -180,19 +190,11 @@ func (c *Client) List(ctx context.Context, addr, prefix string) ([]string, error
 // Fetch returns one object from the peer, verified against the sender's checksum.
 // A key the peer lacks returns [ErrNotExist].
 func (c *Client) Fetch(ctx context.Context, addr, key string) ([]byte, error) {
-	resp, err := c.get(ctx, addr, ObjectPath, url.Values{"key": []string{key}})
+	resp, err := c.fetchObject(ctx, addr, key, false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return nil, errors.Wrapf(ErrNotExist, "%q on %q", key, addr)
-	default:
-		return nil, peerError(addr, "fetch "+strconv.Quote(key), resp)
-	}
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -233,6 +235,25 @@ func (c *Client) Notify(ctx context.Context, addr, enginePrefix string) error {
 	}
 
 	return nil
+}
+
+func (c *Client) fetchObject(ctx context.Context, addr, key string, stream bool) (*http.Response, error) {
+	q := url.Values{"key": []string{key}}
+	if stream {
+		q.Set(streamObjectQuery, "1")
+	}
+	resp, err := c.get(ctx, addr, ObjectPath, q)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errors.Wrapf(ErrNotExist, "%q on %q", key, addr)
+	}
+	return nil, peerError(addr, "fetch "+strconv.Quote(key), resp)
 }
 
 // peerError turns a peer's non-2xx response into an error carrying a bounded prefix of the
@@ -860,7 +881,7 @@ func (s *Syncer) copyMissing(
 		for _, k := range group {
 			part := partOf(k, enginePrefix)
 
-			data, err := s.client.Fetch(ctx, addr, k)
+			n, err := s.fetchWriteObject(ctx, addr, part, k)
 			if err != nil {
 				if errors.Is(err, ErrNotExist) {
 					// Raced a merge on the peer: the object went away with its part. Tolerated,
@@ -875,16 +896,12 @@ func (s *Syncer) copyMissing(
 				return nil, err
 			}
 
-			if err := s.writeObject(ctx, part, k, data); err != nil {
-				return nil, err
-			}
-
 			if part != "" {
 				copied[part] = struct{}{}
 			}
 
 			st.Copied++
-			st.CopiedBytes += int64(len(data))
+			st.CopiedBytes += n
 		}
 	}
 

@@ -458,7 +458,7 @@ func (s *Syncer) copyPart(ctx context.Context, addr, enginePrefix, partPrefix st
 
 	for _, group := range [][]string{immutable, manifests, mutable} {
 		for _, k := range group {
-			data, err := s.client.Fetch(ctx, addr, k)
+			n, err := s.fetchWriteObject(ctx, addr, partOf(k, enginePrefix), k)
 			if err != nil {
 				// Unlike a whole-prefix sync, a missing object is fatal here: the caller is about to
 				// commit an index entry naming this part, and a part it could not fully copy must
@@ -466,12 +466,8 @@ func (s *Syncer) copyPart(ctx context.Context, addr, enginePrefix, partPrefix st
 				return st, errors.Wrapf(err, "fetch %q", k)
 			}
 
-			if err := s.writeObject(ctx, partOf(k, enginePrefix), k, data); err != nil {
-				return st, err
-			}
-
 			st.Copied++
-			st.CopiedBytes += int64(len(data))
+			st.CopiedBytes += n
 		}
 	}
 

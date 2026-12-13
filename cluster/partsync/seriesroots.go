@@ -204,15 +204,12 @@ func (s *Syncer) copySeriesRoot(ctx context.Context, peer string, root bucketind
 	}
 	for _, name := range []string{"c/0", "series-index"} {
 		key := root.Prefix + "/" + name
-		data, err := s.client.Fetch(ctx, peer, key)
+		n, err := s.fetchWriteObject(ctx, peer, root.Prefix, key)
 		if err != nil {
 			return err
 		}
-		if err := s.writeObject(ctx, root.Prefix, key, data); err != nil {
-			return err
-		}
 		stats.Copied++
-		stats.CopiedBytes += int64(len(data))
+		stats.CopiedBytes += n
 	}
 	if err := s.writeObject(ctx, root.Prefix, key, manifest); err != nil {
 		return err

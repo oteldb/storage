@@ -519,8 +519,10 @@ another node's disk — absence the read path cannot distinguish from real absen
 when the backend reports `backend.NodeLocal` and this flag is unset: the configuration has no valid
 reading, since a shared *mount* is not a supported shared store — `CompareAndSwap` is process-local
 over a directory tree, so two nodes lose index commits to each other silently. Two read-only HTTP
-endpoints serve the node's backend (key listing; one object verbatim with an xxh3 checksum header
-the client verifies). A `Syncer` **mirrors an engine prefix from the newest peer copy**: fetch each
+endpoints serve the node's backend (key listing; one object verbatim with an xxh3 checksum).
+Streaming-capable peers negotiate a checksum trailer and declared size. The receiver verifies both
+before publishing its temporary object. Buffered peers still use the checksum header.
+A `Syncer` **mirrors an engine prefix from the newest peer copy**: fetch each
 peer's bucket index, pick the newest, copy missing objects — **manifest after the part's other
 objects, bucket index after everything**, so the local index only ever references fully-copied
 parts (the same commit-point discipline as flush; a crashed sync leaves an orphan retried next
