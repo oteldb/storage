@@ -111,22 +111,25 @@ func (c *diskSeriesCache) get(id signal.SeriesID) (diskHeadEntry, bool) {
 	s := &c.shards[i]
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var b *diskCacheBucket
+	pos := -1
 	if len(s.buckets) != 0 {
-		if b, pos := c.lookup(s, h, id); pos >= 0 {
-			if c.counters != nil {
-				c.counters[i].hits.Add(1)
-			}
-			var proof uint64
-			if b.published>>pos&1 != 0 {
-				proof = b.lineage
-			}
-			return diskHeadEntry{newest: b.entries[pos].newest, descriptorLineage: proof, exists: true}, true
+		b, pos = c.lookup(s, h, id)
+	}
+	if pos < 0 {
+		if c.counters != nil {
+			c.counters[i].misses.Add(1)
 		}
+		return diskHeadEntry{}, false
 	}
 	if c.counters != nil {
-		c.counters[i].misses.Add(1)
+		c.counters[i].hits.Add(1)
 	}
-	return diskHeadEntry{}, false
+	var proof uint64
+	if b.published>>pos&1 != 0 {
+		proof = b.lineage
+	}
+	return diskHeadEntry{newest: b.entries[pos].newest, descriptorLineage: proof, exists: true}, true
 }
 
 func (c *diskSeriesCache) put(id signal.SeriesID, newest int64) {
