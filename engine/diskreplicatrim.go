@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	"iter"
 	"maps"
 	"math"
 	"slices"
@@ -14,9 +15,11 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-const maxReplicaTrimSamples = 64 << 10
-const maxReplicaTrimWorkspace = 16 << 20
-const maxReplicaTrimOrderIDs = 1 << 20
+const (
+	maxReplicaTrimSamples   = 64 << 10
+	maxReplicaTrimWorkspace = 16 << 20
+	maxReplicaTrimOrderIDs  = 1 << 20
+)
 
 type replicaSampleProof struct {
 	timestamp       int64
@@ -43,20 +46,9 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 	var proofs []replicaSampleProof
 	var readers replicaTrimReaders
 	defer readers.close()
-	ids := maps.Keys(e.head.samples)
-	if len(e.head.samples) <= maxReplicaTrimOrderIDs {
-		err := e.mu.WithReaders(func() error {
-			ordered := make([]signal.SeriesID, 0, len(e.head.samples))
-			for id := range ids {
-				ordered = append(ordered, id)
-			}
-			slices.SortFunc(ordered, signal.SeriesID.Compare)
-			ids = slices.Values(ordered)
-			return ctx.Err()
-		})
-		if err != nil {
-			return err
-		}
+	ids, err := e.replicaTrimIDs(ctx)
+	if err != nil {
+		return err
 	}
 	for id := range ids {
 		if err := ctx.Err(); err != nil {
@@ -92,6 +84,21 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (e *Engine) replicaTrimIDs(ctx context.Context) (iter.Seq[signal.SeriesID], error) {
+	if len(e.head.samples) > maxReplicaTrimOrderIDs {
+		return maps.Keys(e.head.samples), nil
+	}
+	var ordered []signal.SeriesID
+	if err := e.mu.WithReaders(func() error {
+		ordered = slices.AppendSeq(make([]signal.SeriesID, 0, len(e.head.samples)), maps.Keys(e.head.samples))
+		slices.SortFunc(ordered, signal.SeriesID.Compare)
+		return ctx.Err()
+	}); err != nil {
+		return nil, err
+	}
+	return slices.Values(ordered), nil
 }
 
 func replicaHeadProofs(dst []replicaSampleProof, buf *sampleBuf) []replicaSampleProof {
