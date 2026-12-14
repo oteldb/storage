@@ -144,7 +144,7 @@ func (e *Engine) schedulePressureFlush() {
 		return
 	}
 	e.mu.RLock()
-	needed := e.head.bytes > 0 && e.head.ownedIdentityBytes()+e.head.bytes >= e.pressureRotationBytes()
+	needed := e.head.bytes > 0 && e.activeRotationReachedLocked()
 	if !e.fixedHeadRotation() {
 		needed = (e.head.bytes > 0 || len(e.pressureGenerations) > 0) &&
 			e.head.residentIdentityBytes()+e.head.inFlightBytes()+e.pendingPressureBytes() >= e.pressureRotationBytes()
@@ -235,7 +235,7 @@ func (e *Engine) stopPressurePipeline(ctx context.Context, abort bool) error {
 func (e *Engine) pressureRotationPendingLocked() bool {
 	n := len(e.pressureGenerations)
 	return e.twoPressureGenerations() && (n == 0 || n == 1 && e.fixedHeadRotation()) &&
-		e.head.bytes > 0 && e.head.ownedIdentityBytes()+e.head.bytes >= e.pressureRotationBytes()
+		e.head.bytes > 0 && e.activeRotationReachedLocked()
 }
 
 func (e *Engine) waitPressureRotation(job *pressureJob) error {

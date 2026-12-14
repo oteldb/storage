@@ -166,7 +166,7 @@ func (e *Engine) streamHeadParallel(
 	if err := walkIdentityOrder(ctx, order.view, order.runs, func(id signal.SeriesID, ref uint32) error {
 		var buf *sampleBuf
 		if order.frozen != nil {
-			buf = order.frozen.buffers.get(order.frozen.stateRefs[ref])
+			buf = order.frozen.buffers.get(order.stateRefs[ref])
 		} else {
 			buf = samples[id]
 		}

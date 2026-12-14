@@ -333,6 +333,9 @@ func (p *preparedBatch) admit(
 			acc.descriptorRef = acc.descriptorLineage != 0
 		}
 	}
+	if acc.isNew && acc.knownRef && p.encodedReturning && state.descriptorLineage != 0 && state.descriptorLineage == p.descriptorLineage {
+		acc.descriptorRef = true
+	}
 	k = len(b.order)
 	b.order = append(b.order, id)
 	g.staged = k
@@ -344,7 +347,7 @@ func (p *preparedBatch) admit(
 	if acc.register && !acc.historical {
 		b.registered++
 	}
-	b.relog = b.relog || (acc.isNew && !acc.register)
+	b.relog = b.relog || (acc.isNew && !acc.register && !acc.descriptorRef)
 	b.addWithReset(k, zero, ts, value, sf)
 	return admitted
 }

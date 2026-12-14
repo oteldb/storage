@@ -257,6 +257,8 @@ type Options struct {
 	// MetricHeadRotationBytes sets a separate active head target for two frozen generations.
 	// Zero keeps the target at half the resident limit.
 	MetricHeadRotationBytes int64
+	// MetricRetainedHeadIdentityBytes opts into retaining the standalone metric head registry across sample rotations.
+	MetricRetainedHeadIdentityBytes int64
 	// MetricSeriesCacheBytes bounds the historical ID/watermark cache per metric engine.
 	// Separate metadata mode shares this budget with retained sorted identity IDs.
 	// Zero uses 512 MiB, allocated on demand; negative disables the cache.
@@ -679,6 +681,9 @@ func (o *Options) validateMetricLayout() error {
 	}
 	if o.MetricResidentHeadBytes < 0 {
 		return errOptionInvalid("MetricResidentHeadBytes must not be negative")
+	}
+	if o.MetricRetainedHeadIdentityBytes < 0 {
+		return errOptionInvalid("MetricRetainedHeadIdentityBytes must not be negative")
 	}
 
 	if o.MetricHeadRotationBytes < 0 {

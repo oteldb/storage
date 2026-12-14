@@ -30,6 +30,8 @@ type head struct {
 	frozen                       *head
 	retiring                     atomic.Pointer[retiredWatermarks]
 	buildRetained                int64
+	snapshotBytes                int64
+	registryAtRotation           int64
 	disk                         *diskHeadState
 	sym                          *symbols.Table
 	series                       *series.Index
@@ -40,7 +42,8 @@ type head struct {
 	descriptorProofs             descriptorProofs
 	maxEncodedDescriptor         int
 	samples                      map[signal.SeriesID]*sampleBuf
-	newest                       int64 // newest timestamp across every series (reported as Inspect.MaxTime)
+	sampleRefs                   []uint32 // Non-nil tracks the ordinals belonging to this sample generation.
+	newest                       int64    // newest timestamp across every series (reported as Inspect.MaxTime)
 	bufferedMin, detachedMin     int64
 	bufferedKnown, detachedKnown bool
 
@@ -173,14 +176,14 @@ func (h *head) residentIdentityBytes() int64 {
 }
 
 func (h *head) ownedIdentityBytes() int64 {
-	n := h.buildRetained + h.sym.SizeBytes() + h.series.SizeBytes() + h.post.SizeBytes() +
+	n := h.buildRetained + h.snapshotBytes + h.sym.SizeBytes() + h.series.SizeBytes() + h.post.SizeBytes() +
 		memsize.Slice(h.stateRefs) + memsize.Slice(h.encodedRefs) + memsize.Slice(h.descriptorProofs.bits) +
 		memsize.Slice(h.replicaRetired.bits) +
 		h.slots.sizeBytes() + memsize.Slice(h.valueScratch)
 	if h.nonStringLabels != nil {
 		n += memsize.Map(h.nonStringLabels)
 	}
-	return n
+	return n + h.sampleRegistrationBytes()
 }
 
 // rebuildIdentity returns fresh symbol, series and postings structures holding only the identities

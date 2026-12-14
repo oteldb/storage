@@ -214,9 +214,7 @@ func (e *Engine) parallelSnapshots(p *preparedBatch, lookupErr error) (series.Vi
 		ref, known := e.head.series.Ref(id)
 		state := headSeriesState{ref: ref, known: known}
 		if known {
-			slot := e.head.stateRefs[ref]
-			state.buffer = e.head.buffers.get(slot)
-			state.newest, state.seen = e.head.slots.get(slot)
+			state = e.head.knownSeriesState(ref)
 		} else if entry, ok := e.head.frozenState(id); ok {
 			state = entry
 		} else if e.cfg.DiskSeries {
