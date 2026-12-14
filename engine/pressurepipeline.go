@@ -87,23 +87,38 @@ func (e *Engine) pipelineResidentPressure() error {
 			return os.ErrClosed
 		}
 		e.mu.RLock()
-		blocked = e.headPressureLocked(e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.pendingPressureBytes())
+		used = e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.pendingPressureBytes()
+		blocked = e.headPressureLocked(used)
 		active = e.head.bytes > 0 || len(e.pressureGenerations) > 0
+		reason := e.residentWaitReasonLocked(used)
 		e.mu.RUnlock()
 		if !active || !blocked {
 			continue
 		}
 		start := time.Now()
+		var waitErr error
 		select {
 		case <-changed:
-			e.recordAppendPhase("resident_wait", time.Since(start))
 		case <-job.done:
-			e.recordAppendPhase("resident_wait", time.Since(start))
-			if job.err != nil {
-				return job.err
-			}
+			waitErr = job.err
+		}
+		elapsed := time.Since(start)
+		e.recordAppendPhase("resident_wait", elapsed)
+		e.recordAppendPhase(reason, elapsed)
+		if waitErr != nil {
+			return waitErr
 		}
 	}
+}
+
+func (e *Engine) residentWaitReasonLocked(used int64) string {
+	if used >= e.residentHeadTarget() {
+		return "resident_budget_wait"
+	}
+	if len(e.pressureGenerations) == 2 {
+		return "frozen_slots_wait"
+	}
+	return "active_limit_wait"
 }
 
 func (e *Engine) pressureProgress() <-chan struct{} {

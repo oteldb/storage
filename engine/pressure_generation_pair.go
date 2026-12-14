@@ -19,7 +19,14 @@ func (e *Engine) tryBuildGenerationPairLocked(ctx context.Context, results chan<
 		return false
 	}
 	older.building, newer.building, older.triedPair = true, true, true
-	go func() { results <- e.buildGenerationPair(ctx, older, newer) }()
+	go func() {
+		start := time.Now()
+		e.cfg.Obs.Flush.HeadPhase(ctx, "generation_build_dispatch", start.Sub(older.started))
+		result := e.buildGenerationPair(ctx, older, newer)
+		result.finishedAt = time.Now()
+		e.cfg.Obs.Flush.HeadPhase(ctx, "generation_build", result.finishedAt.Sub(start))
+		results <- result
+	}()
 	return true
 }
 

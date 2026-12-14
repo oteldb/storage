@@ -27,6 +27,8 @@ type pressureGeneration struct {
 	names           *partid.Sequence
 	prefixFloor     string
 	started         time.Time
+	atFront         time.Time
+	readyAt         time.Time
 	head            *head
 	epoch           uint64
 	sequence        int
@@ -41,6 +43,7 @@ type pressureGeneration struct {
 type generationResult struct {
 	generation *pressureGeneration
 	paired     *pressureGeneration
+	finishedAt time.Time
 	parts      []*part
 	rows       int
 	err        error
@@ -139,7 +142,11 @@ func (e *Engine) updateGenerationBuffersLocked() {
 		e.head.detachedMin = min(e.head.detachedMin, g.head.bufferedMin)
 	}
 	if len(e.pressureGenerations) > 0 {
-		e.flushing = e.pressureGenerations[0].head.samples
+		g := e.pressureGenerations[0]
+		if g.atFront.IsZero() {
+			g.atFront = time.Now()
+		}
+		e.flushing = g.head.samples
 	}
 	if len(e.pressureGenerations) > 1 {
 		e.flushingNext = e.pressureGenerations[1].head.samples
@@ -154,7 +161,8 @@ func (e *Engine) runPressureGenerations(ctx context.Context, force bool) (rows i
 	wake := e.generationWake()
 	results := make(chan generationResult, 2)
 	running := 0
-	var warming <-chan struct{}
+	var warming *retiredWatermarks
+	var warmedAt time.Time
 	defer func() {
 		cancel()
 		e.joinPressureWorkers(results, running, warming)
@@ -172,7 +180,7 @@ func (e *Engine) runPressureGenerations(ctx context.Context, force bool) (rows i
 		if err == nil && warming == nil {
 			var n int
 			var bytes int64
-			n, bytes, warming, err = e.publishReadyGenerations(ctx)
+			n, bytes, warming, err = e.publishReadyGenerations(ctx, warmedAt)
 			rows += n
 			written += bytes
 		}
@@ -200,7 +208,8 @@ func (e *Engine) runPressureGenerations(ctx context.Context, force bool) (rows i
 				err = r.err
 			}
 		case <-wake:
-		case <-warming:
+		case <-warming.completionSignal():
+			warmedAt = warming.finishedAt
 			warming = nil
 		case <-ctx.Done():
 			if err == nil {
@@ -211,18 +220,24 @@ func (e *Engine) runPressureGenerations(ctx context.Context, force bool) (rows i
 	}
 }
 
-func (e *Engine) joinPressureWorkers(results <-chan generationResult, running int, warming <-chan struct{}) {
+func (e *Engine) joinPressureWorkers(results <-chan generationResult, running int, warming *retiredWatermarks) {
 	for range running {
 		e.finishGenerationBuild(<-results)
 	}
 	if warming != nil {
-		<-warming
+		<-warming.done
 	}
 }
 
 func (e *Engine) startGenerationBuilds(
 	ctx context.Context, force, pressureMode bool, results chan<- generationResult,
 ) (started int, froze bool, err error) {
+	start := time.Now()
+	defer func() {
+		if froze {
+			e.cfg.Obs.Flush.HeadPhase(ctx, generationRotationPhase(ctx, force), time.Since(start))
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
 	}
@@ -326,21 +341,27 @@ func (e *Engine) launchGenerationBuildsLocked(ctx context.Context, results chan<
 		g.building = true
 		started++
 		go func() {
+			start := time.Now()
+			e.cfg.Obs.Flush.HeadPhase(ctx, "generation_build_dispatch", start.Sub(g.started))
 			if e.pressure.beforeBuild != nil {
 				e.pressure.beforeBuild(g.epoch)
 			}
-			results <- e.buildFrozenGeneration(ctx, g)
+			r := e.buildFrozenGeneration(ctx, g)
+			r.finishedAt = time.Now()
+			e.cfg.Obs.Flush.HeadPhase(ctx, "generation_build", r.finishedAt.Sub(start))
+			results <- r
 		}()
 	}
 	return started
 }
 
 func (e *Engine) publishReadyGenerations(
-	ctx context.Context,
-) (rows int, written int64, warming <-chan struct{}, err error) {
+	ctx context.Context, warmedAt time.Time,
+) (rows int, written int64, warming *retiredWatermarks, err error) {
 	for len(e.pressureGenerations) > 0 && e.pressureGenerations[0].ready {
 		g := e.pressureGenerations[0]
 		n, bytes := g.rows, partsBytes(g.parts)
+		e.recordGenerationReadyWait(ctx, g, warmedAt)
 		warming, err = e.publishPressureGeneration(ctx, g)
 		if len(e.pressureGenerations) == 0 || e.pressureGenerations[0] != g {
 			rows += n
@@ -383,9 +404,10 @@ func (e *Engine) finishGenerationBuild(r generationResult) {
 	}
 	g.paired = r.paired
 	g.parts, g.rows, g.ready = r.parts, r.rows, true
+	g.readyAt = r.finishedAt
 }
 
-func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGeneration) (<-chan struct{}, error) {
+func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGeneration) (*retiredWatermarks, error) {
 	rememberPublished := g.paired == nil && e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()
 	last := g
 	count := 1
@@ -393,21 +415,30 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 		last, count = g.paired, 2
 	}
 	if !rememberPublished {
+		start := time.Now()
 		for _, generation := range e.pressureGenerations[:count] {
 			if err := e.rememberGenerationWatermarks(ctx, generation.head); err != nil {
 				return nil, err
 			}
 		}
+		e.cfg.Obs.Flush.HeadPhase(ctx, "publication_watermarks", time.Since(start))
 	}
 	var released [2]sampleArena
 	retired := false
 	var catalogAt time.Time
+	var catalogDuration time.Duration
 	var refresh *retiredWatermarks
+	lockStart := time.Now()
 	e.mu.Lock()
+	lockDuration := time.Since(lockStart)
 	defer func() {
 		e.mu.Unlock()
 		for i := range count {
 			released[i].release()
+		}
+		e.cfg.Obs.Flush.HeadPhase(ctx, "publication_lock_wait", lockDuration)
+		if catalogDuration > 0 {
+			e.cfg.Obs.Flush.HeadPhase(ctx, "publication_catalog", catalogDuration)
 		}
 		if retired {
 			e.notifyPressureProgress()
@@ -431,7 +462,9 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 	}
 	e.sortPressureParts(next)
 	epoch := max(last.epoch, e.flushedEpoch)
+	catalogStart := time.Now()
 	err := e.commitIndexLocked(ctx, next, epoch, g.term, nil)
+	catalogDuration = time.Since(catalogStart)
 	if err == nil {
 		catalogAt = time.Now()
 		e.cfg.Obs.Flush.HeadPhase(ctx, "frozen_to_published", catalogAt.Sub(g.started))
@@ -459,10 +492,7 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 	if err == nil {
 		err = e.checkpointLocked(last.sequence)
 	}
-	if refresh != nil {
-		return refresh.done, err
-	}
-	return nil, err
+	return refresh, err
 }
 
 func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleArena {

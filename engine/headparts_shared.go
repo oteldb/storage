@@ -59,7 +59,9 @@ func (p *headPartPlan) buildSharedConcurrently(ctx context.Context, planner *hea
 	if numericErr != nil {
 		cancel()
 	}
+	metadataStart := time.Now()
 	metadataErr := <-done
+	planner.e.cfg.Obs.Flush.HeadPhase(ctx, "build_descriptor_join", time.Since(metadataStart))
 	err = numericErr
 	if metadataErr != nil && (err == nil || errors.Is(err, context.Canceled)) {
 		err = metadataErr
@@ -108,6 +110,8 @@ func (p *headPartPlan) prepareSharedIdentities(ctx context.Context, planner *hea
 		return nil
 	}
 	e := planner.e
+	start := time.Now()
+	defer func() { e.cfg.Obs.Flush.HeadPhase(ctx, "build_descriptor_preflight", time.Since(start)) }()
 	references := buildbudget.Mul(int64(largest), 4)
 	if budget == 0 {
 		release, ok := e.cfg.TryFlushAdmission(references)

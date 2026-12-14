@@ -1591,7 +1591,7 @@ func (s *Storage) pokeFlush(eng headSized) {
 // fenced node holds its head until it can prove the shard is its own again ([Storage.claimsShard]).
 // Flushing either forks the shard's part sequence.
 func (s *Storage) flushPressured(ctx context.Context) {
-	ctx = s.obs.Base(ctx)
+	ctx = obs.WithFlushTrigger(s.obs.Base(ctx), "size")
 	threshold := s.opts.flushThresholdBytes()
 
 	var flushes []func()
@@ -1876,6 +1876,10 @@ func (s *Storage) maintainWith(ctx context.Context, background bool) {
 		return err
 	}
 
+	metricFlushCtx := ctx
+	if background {
+		metricFlushCtx = obs.WithFlushTrigger(ctx, "periodic")
+	}
 	for tid, eng := range metricEngines {
 		tasks = append(tasks, maintTask{pressure: eng.HeadBytes(), deferred: eng.MergeDeferred(), run: func() {
 			flush := eng.Flush
@@ -1883,7 +1887,7 @@ func (s *Storage) maintainWith(ctx context.Context, background bool) {
 				cutoff := cycleStart.Add(-time.Duration(s.opts.FlushInterval) / 2)
 				flush = func(ctx context.Context) error { return eng.FlushPeriodic(ctx, cutoff, s.cluster == nil) }
 			}
-			maintainEngine(tid, metricsPrefix, func() error { return flush(ctx) },
+			maintainEngine(tid, metricsPrefix, func() error { return flush(metricFlushCtx) },
 				func() error { return mergeMetrics(tid, eng) },
 				func() error { return refreshMetrics(eng) },
 				func() error { return eng.ReloadFenced(ctx) },

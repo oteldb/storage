@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -512,9 +513,13 @@ func TestPressureGenerationsObserveEachPublication(t *testing.T) {
 		observability, metrics := obstest.New(t)
 		e, _, _, resume, _ := blockedGenerationPair(t, nil, func(e *Engine, _ *generationGateBackend) { e.cfg.Obs = observability })
 		require.Zero(t, metrics.Counter("storage.flush.total"))
+		time.Sleep(time.Second)
 		resume()
 		synctest.Wait()
 		require.EqualValues(t, 2, metrics.Counter("storage.flush.total"), "both generations count once, not once per supervisor pass")
+		sum, count := metrics.FloatHistogram("storage.flush.head_phase", "phase", "publication_fifo_wait")
+		require.EqualValues(t, 1, count)
+		require.InDelta(t, 1.0, sum, 1e-9)
 		require.NoError(t, e.Close(t.Context()))
 	})
 }
