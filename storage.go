@@ -176,7 +176,7 @@ func Open(ctx context.Context, o Options, opts ...Option) (*Storage, error) {
 		s.decodeBudget = engine.NewDecodeBudget(o.DecodeMemoryBytes)
 	}
 
-	if o.Cluster != nil && !o.ReadOnly && !o.Backend.IsEphemeral() && o.MetricResidentHeadBytes == 0 {
+	if o.automaticMetricHead() {
 		s.metricHeadBudget = memlimit.MetricHeadBudget()
 	}
 	s.maxQueryBytes = readbudget.ProcessShare(o.MaxQueryBytes)

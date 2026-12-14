@@ -21,6 +21,11 @@ func (o *Options) canOverlapMetricFlush() bool {
 	return o.walEnabled() || o.WALSync == WALNone
 }
 
+func (o *Options) automaticMetricHead() bool {
+	return o.Cluster != nil && !o.ReadOnly && o.Backend != nil &&
+		!o.Backend.IsEphemeral() && o.MetricResidentHeadBytes == 0
+}
+
 func (o *Options) metricResidentHeadBytes() int64 {
 	return cmp.Or(o.MetricResidentHeadBytes, 128<<20)
 }

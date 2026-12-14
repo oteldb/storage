@@ -683,7 +683,7 @@ func (o *Options) validateMetricLayout() error {
 		return errOptionInvalid("MetricHeadRotationBytes must not be negative")
 	}
 	if o.MetricHeadRotationBytes > 0 {
-		if o.metricPressureGenerations() != 2 || o.MetricHeadRotationBytes > o.metricResidentHeadBytes()/2 {
+		if o.metricPressureGenerations() != 2 || !o.automaticMetricHead() && o.MetricHeadRotationBytes > o.metricResidentHeadBytes()/2 {
 			return errOptionInvalid("MetricHeadRotationBytes requires two generations and at most half the resident limit")
 		}
 	}
