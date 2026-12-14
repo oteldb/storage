@@ -349,3 +349,34 @@ func TestDiskReplicaRefreshRecountsIdentityWithoutSamples(t *testing.T) {
 	require.Zero(t, replica.HeadSampleCount())
 	require.Equal(t, 1, replica.SeriesCount())
 }
+
+func TestDiskReplicaRefreshRechecksBackfillAfterFutureOnlyHead(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	cfg := Config{Backend: backend.Memory(), Prefix: "replica-future-head", DiskSeries: true}
+	owner, replica := New(cfg), New(cfg)
+	s := benchSeries(1)
+	covered := replicaSamplePayload(t, s, replicaTestSample{100, 1, 2}, replicaTestSample{110, 2, 3})
+	future := replicaSamplePayload(t, s, replicaTestSample{120, 3, 4}, replicaTestSample{130, 4, 5})
+	require.NoError(t, owner.ApplyReplicated(covered))
+	require.NoError(t, owner.Flush(ctx))
+
+	require.NoError(t, replica.ApplyReplicated(future))
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.Equal(t, 2, replica.HeadSampleCount())
+
+	require.NoError(t, replica.ApplyReplicated(covered))
+	require.Equal(t, 4, replica.HeadSampleCount())
+	require.NoError(t, replica.RefreshReplica(ctx))
+	buf := replica.head.samples[s.Hash()]
+	require.NotNil(t, buf)
+	require.Equal(t, []int64{120, 130}, buf.ts)
+	require.Equal(t, []float64{3, 4}, buf.values)
+	require.Equal(t, []float64{4, 5}, buf.sf)
+
+	replica.head.registerSeries(benchSeries(2))
+	require.Equal(t, 2, replica.SeriesCount())
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.Equal(t, 1, replica.SeriesCount(), "future-only trim still reclaims identity-only entries")
+}

@@ -32,6 +32,18 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err e
 		return false, nil
 	}
 	parts := e.readablePartsLocked()
+	h := e.head
+	// The buffered minimum stays conservative after trimming. Keep the cleanup
+	// path if the head also holds identities without sample buffers.
+	if h.bufferedKnown && h.series.Len() == len(h.samples) {
+		latest := minInt64
+		for _, part := range parts {
+			latest = max(latest, part.maxTime)
+		}
+		if h.bufferedMin > latest {
+			return false, nil
+		}
+	}
 	for _, part := range parts {
 		part.acquire()
 	}
