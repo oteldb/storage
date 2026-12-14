@@ -365,6 +365,11 @@ the registry is retired, estimated dead metadata reaches the smaller of 32 MiB a
 of the resident head target, or the head hits pressure. Promotion and loss or replacement of
 readable parts discard retired entries before recounting membership. Admission includes retained metadata.
 
+A private follower with an automatic head share of at least 1 GiB can keep its registry after the
+sample head drains. Retention stops at 1 GiB of owned identity metadata or at head pressure,
+whichever comes first. The retained metadata uses the existing head share. A smaller share
+uses the ordinary cleanup policy.
+
 Pruning builds the surviving registry-to-slot mapping off-lock. Tail registrations and revived
 series retain their slots at installation; only dead slots are cleared and recycled. Updates
 made while rebuilding therefore keep their watermarks, and a reused slot inherits no old bound.

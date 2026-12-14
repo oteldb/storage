@@ -42,11 +42,24 @@ func (h *head) hasUnprovedEmptyIdentities() bool {
 	return h.series.Len() != len(h.samples)+h.replicaRetired.count
 }
 
+// Only automatically sized private replicas with a large enough head use the
+// warm policy. On smaller heads, covered identities compete with sample buffers.
+const warmReplicaIdentityBytes = 1 << 30
+
+func (e *Engine) keepWarmReplicaIdentities() bool {
+	return e.cfg.PrivateSeriesBackend && e.cfg.ResidentHeadTarget != nil &&
+		e.cfg.Term != nil && e.term() == 0 && e.residentHeadTarget() >= warmReplicaIdentityBytes
+}
+
 func (e *Engine) replicaIdentityCleanupDueLocked() bool {
 	h := e.head
 	dead := h.replicaRetired.count
 	if dead == 0 {
 		return false
+	}
+	if e.keepWarmReplicaIdentities() {
+		return h.ownedIdentityBytes() > warmReplicaIdentityBytes ||
+			e.headPressureLocked(h.residentIdentityBytes()+h.inFlightBytes())
 	}
 	total := h.series.Len()
 	if h.bytes == 0 || dead >= total-dead || e.residentHeadOverBudgetLocked() {
@@ -64,7 +77,8 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool)
 	h := e.head
 	h.recountBytes()
 	h.replicaTrimmedBytes += max(before-h.bytes, 0)
-	deferIdentities := !forceIdentities && h.bytes > 0 && e.cfg.Term != nil && e.term() == 0
+	deferIdentities := !forceIdentities && e.cfg.Term != nil && e.term() == 0 &&
+		(h.bytes > 0 || e.keepWarmReplicaIdentities())
 	for id, buf := range h.samples {
 		if len(buf.ts) == 0 {
 			delete(h.samples, id)

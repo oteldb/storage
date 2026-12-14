@@ -270,3 +270,74 @@ func TestDiskReplicaArenaRepackPreservesBitsAndOrder(t *testing.T) {
 	require.Same(t, after, e.head.seriesState(s.Hash()).buffer)
 	e.head.memory.release()
 }
+
+func TestDiskReplicaKeepsWarmIdentitiesAfterDrain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, *Engine, *Engine, []signal.Series, *int64)
+	}{
+		{
+			name: "returning series",
+			run: func(t *testing.T, _, replica *Engine, series []signal.Series, _ *int64) {
+				t.Helper()
+				registry := replica.head.series
+				id := series[0].Hash()
+				require.NoError(t, replica.ApplyReplicated(replicaSamplePayload(t, series[0], replicaTestSample{300, 3, 1})))
+				require.Same(t, registry, replica.head.series)
+				require.Equal(t, len(series)-1, replica.head.replicaRetired.count)
+				require.Equal(t, []int64{300}, replica.head.samples[id].ts)
+				require.Equal(t, []signal.SeriesID{id}, replica.head.resolve(nil))
+			},
+		},
+		{
+			name: "smaller head share",
+			run: func(t *testing.T, _, replica *Engine, series []signal.Series, target *int64) {
+				t.Helper()
+				*target = warmReplicaIdentityBytes / 2
+				require.NoError(t, replica.RefreshReplica(t.Context()))
+				require.Empty(t, replica.head.resolve(nil))
+				require.Zero(t, replica.head.series.Len())
+				require.Equal(t, len(series), replica.SeriesCount())
+			},
+		},
+		{
+			name: "lost coverage",
+			run: func(t *testing.T, owner, replica *Engine, _ []signal.Series, _ *int64) {
+				t.Helper()
+				ctx := t.Context()
+				idx, version, err := bucketindex.LoadVersioned(ctx, owner.cfg.Backend, owner.indexKey())
+				require.NoError(t, err)
+				idx.Entries = nil
+				_, err = idx.Save(ctx, owner.cfg.Backend, owner.indexKey(), version)
+				require.NoError(t, err)
+				require.NoError(t, replica.RefreshReplica(ctx))
+				require.Zero(t, replica.head.series.Len())
+				require.Zero(t, replica.SeriesCount())
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			owner, replica, series := seedPartialReplicaTrim(t)
+			target := int64(warmReplicaIdentityBytes)
+			replica.cfg.PrivateSeriesBackend = true
+			replica.cfg.ResidentHeadTarget = func() int64 { return target }
+			registry := replica.head.series
+			for _, s := range series[2:] {
+				require.NoError(t, owner.ApplyReplicated(replicaSamplePayload(t, s, replicaTestSample{200, 1, 1})))
+			}
+			require.NoError(t, owner.Flush(t.Context()))
+			require.NoError(t, replica.RefreshReplica(t.Context()))
+			require.Same(t, registry, replica.head.series)
+			require.Equal(t, len(series), replica.head.replicaRetired.count)
+			require.Equal(t, len(series), replica.SeriesCount())
+			require.Empty(t, replica.head.resolve(nil))
+			require.Zero(t, replica.HeadSampleCount())
+			require.Empty(t, replica.head.samples)
+			require.Nil(t, replica.head.memory.headers)
+			require.Nil(t, replica.head.memory.numeric)
+			tc.run(t, owner, replica, series, &target)
+		})
+	}
+}
