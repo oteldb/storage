@@ -93,18 +93,27 @@ func computeSeriesStats(cols *flushColumns) ([]chunk.U128, []SeriesAgg) {
 			stats = append(stats, SeriesAgg{})
 		}
 
+		if i+1 < len(cols.series) && cols.series[i] == cols.series[i+1] && cols.ts[i] == cols.ts[i+1] {
+			continue
+		}
 		stats[len(stats)-1].addSample(cols.value[i], 1)
 	}
 
 	return ids, stats
 }
 
-const statsMagic uint32 = 0x4F545341 // "OTSA"
+const (
+	statsMagicLegacy uint32 = 0x4F545341 // OTSA.
+	statsMagic       uint32 = 0x4F545332 // OTS2, deduplicated statistics.
+)
 
 var statsCRC = crc32.MakeTable(crc32.Castagnoli)
 
 // errStatsCorrupt marks an unreadable/absent stats sidecar; the caller falls back to decoding.
-var errStatsCorrupt = errors.New("engine: corrupt series-stats sidecar")
+var (
+	errStatsCorrupt    = errors.New("engine: corrupt series-stats sidecar")
+	errStatsUnverified = errors.New("engine: legacy statistics may include duplicate timestamps")
+)
 
 // encodeSeriesStats serializes the per-series aggregates: [magic][uvarint n] then per series
 // [u128 id][varint count][f64 sum][f64 min][f64 max], with a trailing CRC32C.
@@ -149,7 +158,11 @@ func decodeSeriesStats(data []byte) (map[signal.SeriesID]SeriesAgg, error) {
 		return nil, errors.Wrap(errStatsCorrupt, "crc")
 	}
 
-	if binary.BigEndian.Uint32(body) != statsMagic {
+	switch binary.BigEndian.Uint32(body) {
+	case statsMagic:
+	case statsMagicLegacy:
+		return nil, errStatsUnverified
+	default:
 		return nil, errors.Wrap(errStatsCorrupt, "magic")
 	}
 

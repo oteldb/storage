@@ -2003,7 +2003,9 @@ no weight column**: every weight in a sidecar is 1, so Count equals Rows there, 
 has no sidecar and takes the weighted decode path.
 
 Taken only when provably exact: in-window parts fully covered *and* pairwise time-disjoint, else it
-falls back to decode+merge, which dedups. Each in-memory source is a span of its own in that
+falls back to decode+merge, which dedups within and across sorted runs. The current stats sidecar
+marker guarantees duplicate-safe totals. Streamed parts with duplicate timestamps omit stats, and
+readers decode sample columns when older sidecars or unverified inline totals are present. Each in-memory source is a span of its own in that
 disjointness test, not one merged span: the recent tier holds already-flushed samples that a
 re-append duplicates into the head, and merging the spans would hide that from the test while the raw
 fetch went on deduping it. Derived, so absent or corrupt means decode. In cluster mode
@@ -2288,7 +2290,7 @@ Numeric planning and sorting use the same local ordinal space for both row layou
 Descriptor builders can copy the retained canonical bytes if a shared descriptor is missing.
 Catalog v11 fences older readers before fixed-rotation writes can use ordinal numeric
 sidecars or WAL references. Coverage and optional stats stream to their final objects with
-checksummed, manifest-bound SIDX ordinals. Legacy v9 and v10 sidecars remain readable.
+checksummed, manifest-bound SIDX ordinals. Legacy v9 and v10 coverage remains readable.
 The engine can omit the first sample's full descriptor only when its exact ID was seen in
 a confirmed published generation. Replay resolves the descriptor from published roots
 and fails if it is unavailable. New IDs retain self-contained registrations.

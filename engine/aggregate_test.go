@@ -104,6 +104,49 @@ func TestAggregateMatchesFetchAcrossScenarios(t *testing.T) {
 	assertAggMatchesFetch(t, e, fetch.Request{Start: 0, End: 250, Matchers: all}) // excludes the head sample
 }
 
+func TestAggregateDedupsWithinPart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		cfg  engine.Config
+	}{
+		{name: "decoded"},
+		{name: "sidecar", cfg: engine.Config{AggregateStats: true}},
+		{name: "inline", cfg: engine.Config{DiskSeries: true, AggregateStats: true}},
+		{name: "shared", cfg: engine.Config{
+			DiskSeries: true, MetricSeriesChunks: true, AggregateStats: true,
+			SeparateSeries: true, SharedSeriesBackend: true,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := tc.cfg
+			cfg.Backend, cfg.Prefix = backend.Memory(), "duplicate-stats"
+			e := engine.New(cfg)
+			s := mkSeries("job", tc.name)
+			req := fetch.Request{Start: 0, End: 100}
+			for i, ts := range []int64{10, 10, 20, 20, 30} {
+				mustAppend(t, e, s, ts, float64(i+10))
+			}
+
+			expected := engine.SeriesAgg{Rows: 3, Count: 3, Sum: 38, Min: 11, Max: 14}
+			check := func() {
+				t.Helper()
+				require.Equal(t, expected, assertAggMatchesFetch(t, e, req)[s.Hash()])
+				for _, step := range []int64{15, 100} {
+					steps, err := e.AggregateStep(t.Context(), req, step)
+					require.NoError(t, err)
+					require.Equal(t, stepFromBatches(fetchAll(t, e, req), step), steps)
+				}
+			}
+			check()
+			require.NoError(t, e.Flush(t.Context()))
+			require.Equal(t, 1, e.PartCount())
+			check()
+		})
+	}
+}
+
 func TestAggregateDedupsOverlappingParts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

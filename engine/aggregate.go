@@ -284,9 +284,10 @@ func (e *Engine) bucketSeries(
 		}
 
 		for i, ts := range b.Timestamps {
-			if ts >= plan.start && ts <= plan.end {
-				grid.addSample(ts, b.Values[i], b.ScaleFactor(i))
+			if ts < plan.start || ts > plan.end || i+1 < len(b.Timestamps) && ts == b.Timestamps[i+1] {
+				continue
 			}
+			grid.addSample(ts, b.Values[i], b.ScaleFactor(i))
 		}
 	}
 
@@ -322,10 +323,12 @@ func (e *Engine) bucketPart(ctx context.Context, plan *enginePlan, p *part, id s
 	n := 0
 
 	for i := rng.start; i < rng.end; i++ {
-		if dp.ts[i] >= plan.start && dp.ts[i] <= plan.end {
-			grid.addSample(dp.ts[i], dp.vals[i], weightAt(dp.sf, i))
-			n++
+		ts := dp.ts[i]
+		if ts < plan.start || ts > plan.end || i+1 < rng.end && ts == dp.ts[i+1] {
+			continue
 		}
+		grid.addSample(ts, dp.vals[i], weightAt(dp.sf, i))
+		n++
 	}
 
 	plan.samplesDecoded += n
@@ -531,7 +534,7 @@ func foldRange(agg *SeriesAgg, dp *decodedPart, rng rowRange, start, end int64) 
 	n := 0
 
 	for i := rng.start; i < rng.end; i++ {
-		if dp.ts[i] < start || dp.ts[i] > end {
+		if dp.ts[i] < start || dp.ts[i] > end || i+1 < rng.end && dp.ts[i] == dp.ts[i+1] {
 			continue
 		}
 
@@ -545,7 +548,7 @@ func foldRange(agg *SeriesAgg, dp *decodedPart, rng rowRange, start, end int64) 
 // foldBatch folds a fetch batch's values whose timestamp is within [start, end].
 func foldBatch(agg *SeriesAgg, b *fetch.Batch, start, end int64) {
 	for i, ts := range b.Timestamps {
-		if ts < start || ts > end {
+		if ts < start || ts > end || i+1 < len(b.Timestamps) && ts == b.Timestamps[i+1] {
 			continue
 		}
 
@@ -569,7 +572,7 @@ func (p *enginePlan) seriesStat(ctx context.Context, pt *part, id signal.SeriesI
 		return pt.seriesStat(ctx, id)
 	}
 	m, ok := p.diskMetadata[pt][id]
-	if !ok || !m.HasStats || pt.hasSF {
+	if !ok || !m.HasStats || pt.hasSF || (pt.sharedSeries == nil && !pt.hasExactInlineStats(ctx)) {
 		return SeriesAgg{}, false
 	}
 	s := m.Stats

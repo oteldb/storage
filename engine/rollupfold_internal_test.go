@@ -114,7 +114,7 @@ func TestFoldTie(t *testing.T) {
 			}
 
 			cur := make([]int, len(runs))
-			v, w, tag, _ := foldTie(runs, layouts, cur, runs[0].ts[0], false)
+			v, w, tag, _ := foldTie(runs, layouts, cur, runs[0].ts[0])
 			assert.InDelta(t, tc.v, v, 0)
 			assert.InDelta(t, tc.w, w, 0)
 			assert.Equal(t, tc.isRep, tag.interval > 0)
