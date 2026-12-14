@@ -49,8 +49,10 @@ func (e *Engine) mergeParallelShare(ctx context.Context, opts MergeOptions, sele
 		e.recordNumericParallelDecline(ctx, reason, selection.plan, 0, nil)
 		return 1, allowance
 	}
-	bound := max(buildbudget.Mul(selection.inputBytes, 2),
-		buildbudget.Add(selection.inputBytes, selection.plan.OutputFloorBytes))
+	workspace := mergeplan.Workspace{
+		Resident: selection.inputBytes, Output: selection.plan.OutputFloorBytes, HalfForOutput: true,
+	}
+	bound := workspace.Bytes()
 	limit := min(opts.Parallelism, memlimit.MergeConcurrency(e.cfg.MergeMemoryBytes, opts.Parallelism))
 	for limit > 1 {
 		share := min(allowance, memlimit.MergeShare(e.cfg.MergeMemoryBytes, limit))

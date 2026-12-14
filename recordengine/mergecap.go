@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/oteldb/storage/internal/memlimit"
+	"github.com/oteldb/storage/internal/mergeplan"
 	"github.com/oteldb/storage/internal/mergestream"
 )
 
@@ -144,7 +145,7 @@ func (g *mergeGrant) top(ctx context.Context, n int64) (bool, error) {
 		return true, nil
 	}
 
-	release, ok, err := g.admit(ctx, n, false)
+	release, ok, err := mergeplan.Reserve(ctx, g.admit, n, false)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -163,12 +164,9 @@ func (g *mergeGrant) top(ctx context.Context, n int64) (bool, error) {
 func (g *mergeGrant) regrant(ctx context.Context, n int64) error {
 	g.done()
 
-	release, ok, err := g.admit(ctx, n, true)
-	switch {
-	case err != nil:
+	release, _, err := mergeplan.Reserve(ctx, g.admit, n, true)
+	if err != nil {
 		return err
-	case !ok:
-		return errMergeRefusedWaiter
 	}
 
 	g.release, g.bytes = release, n
@@ -178,11 +176,6 @@ func (g *mergeGrant) regrant(ctx context.Context, n int64) error {
 
 // errMergeDeclined reports a merge that may not wait and needs more memory than is free right now.
 var errMergeDeclined = errors.New("merge needs more memory than is free")
-
-// errMergeRefusedWaiter is a broken admission callback: it declined a caller that said it would
-// wait. The alternative to erroring is returning nil having compacted nothing, which is the silent
-// no-op waiting exists to prevent.
-var errMergeRefusedWaiter = errors.New("merge admission declined a merge that asked to wait")
 
 // mergeGrantBytes is what a merge of src reserves: its share, or its need when that is more; 0 when
 // the budget is unbounded.
@@ -259,17 +252,10 @@ func (e *Engine) admitMerge(ctx context.Context, bytes int64, background bool) (
 		ask = e.mergeMemoryBudgetBytes()
 	}
 
-	release, ok, err := e.cfg.MergeAdmission(ctx, ask, !background)
-	switch {
-	case err != nil:
+	release, ok, err := mergeplan.Reserve(ctx, g.admit, ask, !background)
+	if err != nil || !ok {
 		return nil, false, err
-	case ok:
-		g.release = release
-
-		return g, true, nil
-	case background:
-		return nil, false, nil
 	}
-
-	return nil, false, errMergeRefusedWaiter
+	g.release = release
+	return g, true, nil
 }

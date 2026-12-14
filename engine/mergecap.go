@@ -5,10 +5,10 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/go-faster/errors"
 	"github.com/go-faster/sdk/zctx"
 
 	"github.com/oteldb/storage/internal/memlimit"
+	"github.com/oteldb/storage/internal/mergeplan"
 	"github.com/oteldb/storage/internal/mergestream"
 )
 
@@ -77,20 +77,5 @@ func (e *Engine) mergeConcurrency() int {
 // holders while anyone is queued, so the wait is bounded by the merges already running plus
 // whatever is queued ahead.
 func (e *Engine) admitMergeBytes(ctx context.Context, background bool, allowance int64) (func(), bool, error) {
-	if e.cfg.MergeAdmission == nil {
-		return func() {}, true, nil
-	}
-
-	release, ok, err := e.cfg.MergeAdmission(ctx, allowance, !background)
-	switch {
-	case err != nil:
-		return nil, false, err
-	case ok, background:
-		return release, ok, nil
-	}
-
-	// A caller that said it would wait and was refused anyway is a broken admission callback. The
-	// alternative to erroring is returning nil having compacted nothing, which is the silent no-op
-	// this whole path exists to prevent — so it surfaces rather than disappears.
-	return nil, false, errors.New("merge admission declined a merge that asked to wait")
+	return mergeplan.Reserve(ctx, e.cfg.MergeAdmission, allowance, !background)
 }
