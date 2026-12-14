@@ -383,7 +383,7 @@ func TestApplyPrimaryDecodesBeforeWriterAdmission(t *testing.T) {
 
 		// A malformed frame needs no head admission, even while a writer owns the engine.
 		p := primaryPreparation{seen: make(map[signal.SeriesID]signal.Series)}
-		accepted, res, err := e.applyPreparedPrimary(t.Context(), payload[:len(payload)-1], AppendLimits{}, &p, nil)
+		accepted, res, err := e.applyPreparedPrimary(t.Context(), payload[:len(payload)-1], AppendLimits{}, &p, nil, true)
 		require.ErrorIs(t, err, wal.ErrCorrupt)
 		require.Empty(t, accepted)
 		require.Equal(t, AppendResult{}, res)
@@ -411,7 +411,7 @@ func TestPreparedPrimaryMatchesOrderedAdmission(t *testing.T) {
 	} {
 		wantFrames, want, err := ordered.ApplyPrimary(data, limits)
 		require.NoError(t, err)
-		gotFrames, got, err := prepared.applyPreparedPrimary(t.Context(), data, limits, &p, nil)
+		gotFrames, got, err := prepared.applyPreparedPrimary(t.Context(), data, limits, &p, nil, true)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 		require.Equal(t, wantFrames, gotFrames)
@@ -420,4 +420,29 @@ func TestPreparedPrimaryMatchesOrderedAdmission(t *testing.T) {
 		p.runs = p.runs[:0]
 	}
 	require.Equal(t, []int64{10, 20, 30}, headTS(prepared.head, s))
+}
+
+func TestApplyPrimaryLocalPreservesAdmissionAndRecovery(t *testing.T) {
+	t.Parallel()
+	for _, logged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("WAL=%v", logged), func(t *testing.T) {
+			t.Parallel()
+			e := New(Config{DiskSeries: true})
+			var fsys *faultfs.FS
+			if logged {
+				e, fsys = newFaultWALEngine(t, 0)
+			}
+			s := stagedTestSeries("up")
+			for _, timestamp := range []int64{10, 20} {
+				result, err := e.ApplyPrimaryLocal(t.Context(),
+					primaryPayload(t, seriesRun(s, []int64{timestamp}, []float64{1})), AppendLimits{})
+				require.NoError(t, err)
+				require.Equal(t, 1, result.Accepted)
+			}
+			require.Equal(t, []int64{10, 20}, headTS(e.head, s))
+			if logged {
+				require.Equal(t, []int64{10, 20}, headTS(replayedHead(t, fsys), s))
+			}
+		})
+	}
 }

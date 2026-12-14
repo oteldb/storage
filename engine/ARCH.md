@@ -2149,6 +2149,9 @@ everything written since its last flush as absent. `ApplyReplicated` does **not*
 neither flushes nor checkpoints, so its log would grow without bound: its head is memory-resident,
 recovered by catching up rather than by replay.
 
+RF=1 metric primaries have no replication recipient. They avoid constructing the outgoing
+payload and keep the normal accepted-set WAL write when logging is enabled.
+
 Disk-backed metric replicas decode ordinary-size batches in bounded preparation
 slots outside the writer gate. Application preloads distinct descriptor IDs
 together against the current catalog and makes the batch visible after staging.
