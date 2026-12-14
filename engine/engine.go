@@ -256,6 +256,7 @@ type Engine struct {
 	// Confirmed only by a landed CAS or a loaded catalog, under state ownership.
 	compactMetricMetadata bool
 	metricFeatures        bucketindex.MetricFeature
+	metricRefHighWater    bucketindex.MetricSeriesRef
 	seriesBuildMu         sync.Mutex
 	seriesNoGain          descriptorMergeHistory // Owned by mergeRun.
 	seriesRetired         []bucketindex.SeriesRoot

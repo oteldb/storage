@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"hash/crc32"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/backendtest"
+	"github.com/oteldb/storage/backend/bucketindex"
 	backendfile "github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/index/series"
@@ -97,6 +99,58 @@ func TestRoundTrip(t *testing.T) {
 			require.False(t, selected.Next())
 			require.NoError(t, selected.Err())
 		})
+	}
+}
+
+func TestReferenceRangeRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f, err := backendfile.New(t.TempDir())
+	require.NoError(t, err)
+	data := descriptors(2*referencePageIDs + 1)
+	first := buildRun(t, f, "s-first", data)
+	second := buildRun(t, f, "s-second", data)
+	base := bucketindex.MetricSeriesRef(1 << 40)
+	refs := ReferenceRange{Digest: first.Digest(), First: base, Count: first.Count()}
+	_, err = second.OpenReferences(ctx, refs)
+	require.ErrorIs(t, err, ErrCorrupt, "the same allocation cannot be read against another run")
+	for _, bad := range []ReferenceRange{
+		{Digest: first.Digest(), First: 0, Count: first.Count()},
+		{Digest: first.Digest(), First: base, Count: first.Count() - 1},
+		{Digest: first.Digest(), First: math.MaxUint64, Count: first.Count()},
+	} {
+		_, err := first.OpenReferences(ctx, bad)
+		require.ErrorIs(t, err, ErrCorrupt)
+	}
+	for _, cache := range []*IDCache{nil, NewIDCache(1 << 20)} {
+		run, err := OpenWithIDCache(ctx, f, "s-first", cache, refs.Digest)
+		require.NoError(t, err)
+		reader, err := run.OpenReferences(ctx, refs)
+		require.NoError(t, err)
+		for i, descriptor := range slices.Backward(data) {
+			wantID := descriptor.Hash()
+			ref, found, err := reader.ReferenceOf(wantID)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, base+bucketindex.MetricSeriesRef(i), ref)
+			gotID, err := reader.ID(ref)
+			require.NoError(t, err)
+			require.Equal(t, wantID, gotID)
+			// Sharing the low 64 bits cannot make another canonical ID match.
+			_, found, err = reader.ReferenceOf(signal.SeriesID{Hi: wantID.Hi ^ 1, Lo: wantID.Lo})
+			require.NoError(t, err)
+			require.False(t, found)
+		}
+		for _, bad := range []bucketindex.MetricSeriesRef{base - 1, base + bucketindex.MetricSeriesRef(len(data))} {
+			_, err := reader.ID(bad)
+			require.ErrorIs(t, err, ErrCorrupt)
+		}
+		require.NoError(t, run.Close())
+		_, err = reader.ID(base)
+		require.NoError(t, err, "an already acquired reader pins the run")
+		require.NoError(t, reader.Close())
+		_, err = reader.ID(base)
+		require.ErrorIs(t, err, ErrClosed)
 	}
 }
 

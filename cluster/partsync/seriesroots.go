@@ -70,11 +70,14 @@ func mergeMirrorSeries(installed *bucketindex.Index, raw []byte, local *bucketin
 	if err != nil {
 		return nil, nil, err
 	}
-	if slices.Equal(active, installed.SeriesRoots) && slices.Equal(retired, installed.RetiredSeriesRoots) {
+	mark := max(installed.MetricRefHighWater, local.MetricRefHighWater)
+	if slices.Equal(active, installed.SeriesRoots) && slices.Equal(retired, installed.RetiredSeriesRoots) &&
+		mark == installed.MetricRefHighWater {
 		return installed, raw, nil
 	}
 	merged := *installed
 	merged.SeriesRoots, merged.RetiredSeriesRoots = active, retired
+	merged.MetricRefHighWater = mark
 	return &merged, merged.AppendBinary(nil), nil
 }
 

@@ -47,8 +47,14 @@ func (r *RawReader) LookupRef(id signal.SeriesID) (uint32, []byte, Metadata, boo
 
 // HasID checks the exact canonical ID using only the index key section.
 func (r *RawReader) HasID(id signal.SeriesID) (bool, error) {
-	_, found, err := r.lookupID(id)
+	_, found, err := r.OrdinalOf(id)
 	return found, err
+}
+
+// OrdinalOf resolves an exact canonical ID without touching descriptor records.
+func (r *RawReader) OrdinalOf(id signal.SeriesID) (uint32, bool, error) {
+	entry, found, err := r.lookupID(id)
+	return entry.ref, found, err
 }
 
 // LookupOrdinal reads a descriptor after a validated ID array has resolved its ordinal.

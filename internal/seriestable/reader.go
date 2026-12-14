@@ -77,20 +77,8 @@ func (r *Reader) LookupRaw(id signal.SeriesID) ([]byte, bool, error) {
 
 // HasID tests exact membership without touching any descriptor record.
 func (r *Reader) HasID(id signal.SeriesID) (bool, error) {
-	if r.run == nil {
-		return false, ErrClosed
-	}
-	if err := r.ctx.Err(); err != nil {
-		return false, err
-	}
-	if filter := r.run.idFilter; filter != nil && !filter.mayContain(id.Lo) {
-		return false, nil
-	}
-	if r.ids != nil {
-		_, found := slices.BinarySearchFunc(r.ids.ids, id, signal.SeriesID.Compare)
-		return found, nil
-	}
-	return r.rawReader().HasID(id)
+	_, found, err := r.ordinalOf(id)
+	return found, err
 }
 
 // IDs returns a sorted ID cursor valid while this reader pins the immutable run.
@@ -230,6 +218,23 @@ func (r *Reader) StreamPages() {
 	if r.raw != nil {
 		r.raw.StreamPages()
 	}
+}
+
+func (r *Reader) ordinalOf(id signal.SeriesID) (uint32, bool, error) {
+	if r.run == nil {
+		return 0, false, ErrClosed
+	}
+	if err := r.ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	if filter := r.run.idFilter; filter != nil && !filter.mayContain(id.Lo) {
+		return 0, false, nil
+	}
+	if r.ids != nil {
+		ordinal, found := slices.BinarySearchFunc(r.ids.ids, id, signal.SeriesID.Compare)
+		return uint32(ordinal), found, nil
+	}
+	return r.rawReader().OrdinalOf(id)
 }
 
 func (r *Reader) rawReader() *seriesindex.RawReader {
