@@ -65,17 +65,33 @@ func attachSharedSeriesFrom(p *part, s *seriesSnapshot) error {
 }
 
 func (e *Engine) prepareSharedPart(ctx context.Context, p *part) error {
+	if err := e.attachSharedSeries(p); err != nil {
+		return err
+	}
+
+	p.sharedProofMu.Lock()
+	defer p.sharedProofMu.Unlock()
+	snapshot := p.sharedSeries.acquire()
+	defer snapshot.release()
+	lineage := snapshot.membershipLineage()
+	if lineage != 0 && p.sharedProofLineage == lineage {
+		return nil
+	}
+
 	// openPart validates a required primary index before exposing its lookup data.
 	if !p.reader.Manifest().RequiresSeriesIndex() {
 		if err := readSeriesReference(ctx, p.reader, p.be, p.prefix, p.reader.ManifestDigest()); err != nil {
 			return err
 		}
 	}
-
-	if err := e.attachSharedSeries(p); err != nil {
+	if err := p.validateDiskSeriesIDs(ctx); err != nil {
 		return err
 	}
-	return p.validateDiskSeriesIDs(ctx)
+	if err := p.validateSharedSeriesAgainst(ctx, snapshot); err != nil {
+		return err
+	}
+	p.sharedProofLineage = lineage
+	return nil
 }
 
 func readSeriesReference(ctx context.Context, r *block.PartReader, be backend.Backend, prefix string, digest [32]byte) error {

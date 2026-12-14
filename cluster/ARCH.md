@@ -202,12 +202,20 @@ for the shard), re-frames the **accepted** set, and replicates that verbatim to 
 receives the same accepted set from one authority: replicas converge even under concurrent writers
 and the reject count is exact, flowing back into `Accepted{Accepted, Rejected, RejectedReason}`.
 
+Metric replica RPCs can carry an optional batch tag with the primary term, stream incarnation,
+and sequence assigned by the writer after acceptance. The tag is transport metadata for tracing
+and future coverage accounting. It leaves the existing WAL-framed body and exact trim unchanged.
+
 The primary also **logs** the accepted set to its own WAL, which is what the quorum's "one durable
 copy at the primary" rests on: a restart replays its unflushed head instead of coming back as a ring
 owner that answers with everything since its last flush missing. So a clustered node on a durable
 backend requires `WALDir` — `Open` refuses the combination. Secondaries hold the head in memory only
 (they neither flush nor checkpoint, so a log there would grow without bound); a secondary that
 restarts catches up from the shard's parts.
+
+The metric primary writes self-contained frames for the wire. Its local WAL copy skips a
+descriptor frame when a successful earlier append recorded it in the same segment.
+A segment rotation, seal, or repair therefore starts with full descriptors again.
 
 ## Read path — owner-aware fan-out
 
@@ -496,7 +504,18 @@ retain their layout, and recovery selects the layout from the persisted catalog.
 
 One tenure-fenced catalog CAS publishes shared descriptor roots, sample parts and the owner's WAL
 epoch. Replicas open the same immutable objects, and startup without a claim never sweeps their
-prefixes. Private-backend replication and erasure coding require a separate dependency protocol.
+prefixes. The private-backend mirror can adopt a flagged cluster catalog after validating and
+syncing its descriptor roots. The mirror publishes with a local catalog CAS and retains roots
+omitted by a newer owner until an explicit retirement. A gained owner picks the format from the
+mirrored catalog, including existing inline catalogs. A restarted owner whose descriptor objects
+are missing can rejoin with its shard fenced and replay its self-contained WAL past the catalog's
+recorded checkpoint. It reopens the shard only after recovering roots with the same manifest
+bindings. Sample repair copies the source descriptor roots and commits the reopened part with
+its dependencies under the owner's tenure. Private metric owners can build two frozen generations
+while admitting writes to the active head. Each generation seals its WAL position and publishes in
+order under the term that froze it. Ownership loss joins the builders and returns unpublished samples
+to the head for replica refresh or a later tenure. The WAL checkpoint advances only after publication.
+Backends without bounded reads retain inline descriptors, including the erasure-coding wrapper.
 
 ## `partsync` — shared-nothing part replication
 
@@ -508,8 +527,10 @@ another node's disk — absence the read path cannot distinguish from real absen
 when the backend reports `backend.NodeLocal` and this flag is unset: the configuration has no valid
 reading, since a shared *mount* is not a supported shared store — `CompareAndSwap` is process-local
 over a directory tree, so two nodes lose index commits to each other silently. Two read-only HTTP
-endpoints serve the node's backend (key listing; one object verbatim with an xxh3 checksum header
-the client verifies). A `Syncer` **mirrors an engine prefix from the newest peer copy**: fetch each
+endpoints serve the node's backend (key listing; one object verbatim with an xxh3 checksum).
+Streaming-capable peers negotiate a checksum trailer and declared size. The receiver verifies both
+before publishing its temporary object. Buffered peers still use the checksum header.
+A `Syncer` **mirrors an engine prefix from the newest peer copy**: fetch each
 peer's bucket index, pick the newest, copy missing objects — **manifest after the part's other
 objects, bucket index after everything**, so the local index only ever references fully-copied
 parts (the same commit-point discipline as flush; a crashed sync leaves an orphan retried next

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/engine"
 	"github.com/oteldb/storage/recordengine"
@@ -74,7 +75,7 @@ func (r *partRepairer) FetchWants(ctx context.Context, wants []bucketindex.Want)
 		case res.Err != nil:
 			out[i] = bucketindex.FetchResult{Outcome: bucketindex.WantIncomplete, Err: res.Err}
 		case res.OK:
-			out[i] = bucketindex.FetchResult{Entry: res.Entry, Outcome: bucketindex.WantSatisfied}
+			out[i] = bucketindex.FetchResult{Entry: res.Entry, SeriesRoots: res.SeriesRoots, Outcome: bucketindex.WantSatisfied}
 		default:
 			out[i] = bucketindex.FetchResult{Outcome: absent}
 		}
@@ -148,4 +149,17 @@ func (s *Storage) recordRepairerFor(tid signal.TenantID, prefix string) recorden
 
 func (s *Storage) metricRepairerFor(tid signal.TenantID, prefix string) engine.PartFetcher {
 	return s.repairSeamFor(tid, prefix)
+}
+
+func (s *Storage) descriptorRepairerFor(tid signal.TenantID, prefix string) func(context.Context, bucketindex.SeriesRoot) error {
+	if s.opts.Cluster == nil || !s.opts.Cluster.PrivateBackend {
+		return nil
+	}
+	return func(ctx context.Context, root bucketindex.SeriesRoot) error {
+		if s.cluster == nil {
+			return backend.ErrNotExist
+		}
+		_, peers := s.completeOwners(tid)
+		return s.cluster.psync.FetchSeriesRoot(ctx, prefix, peers, root)
+	}
 }

@@ -25,6 +25,8 @@ const repairCopyConcurrency = 2
 type WantResult struct {
 	// Entry is the index entry of the part that came across, valid only when OK.
 	Entry bucketindex.Entry
+	// SeriesRoots are synced descriptor dependencies from the source catalog.
+	SeriesRoots []bucketindex.SeriesRoot
 	// OK reports that a satisfying part is now local.
 	OK bool
 	// Err is a transient failure — a peer that could not be asked, or a copy that did not finish.
@@ -89,8 +91,10 @@ func (s *Syncer) FetchWants(
 	// One set of relations per peer, answering every want of the batch with the closures it has
 	// already computed.
 	rels := make([]*bucketindex.Relations, len(views))
+	roots := make(map[string][]bucketindex.SeriesRoot, len(views))
 	for i := range views {
 		rels[i] = views[i].ix.Relations(local.Lineage()...)
+		roots[views[i].addr] = views[i].ix.SeriesRoots
 	}
 
 	tasks := make(map[string]*copyTask)
@@ -133,7 +137,7 @@ func (s *Syncer) FetchWants(
 		}
 	}
 
-	s.runCopies(ctx, enginePrefix, tasks)
+	s.runCopies(ctx, enginePrefix, tasks, roots, peers)
 
 	for _, t := range tasks {
 		for _, i := range t.wants {
@@ -144,6 +148,7 @@ func (s *Syncer) FetchWants(
 			}
 
 			out[i].Entry, out[i].OK = t.entry, true
+			out[i].SeriesRoots = roots[t.addr]
 		}
 	}
 
@@ -169,12 +174,33 @@ type copyTask struct {
 }
 
 // runCopies copies each distinct part once, bounded by [repairCopyConcurrency].
-func (s *Syncer) runCopies(ctx context.Context, enginePrefix string, tasks map[string]*copyTask) {
+func (s *Syncer) runCopies(
+	ctx context.Context, enginePrefix string, tasks map[string]*copyTask,
+	roots map[string][]bucketindex.SeriesRoot, peers []string,
+) {
+	dependencies := make(map[bucketindex.SeriesRoot]error)
+	for _, task := range tasks {
+		for _, root := range roots[task.addr] {
+			err, checked := dependencies[root]
+			if !checked {
+				err = s.ensureRepairRoot(ctx, enginePrefix, peers, root)
+				dependencies[root] = err
+			}
+			if err != nil {
+				task.err = err
+				break
+			}
+		}
+	}
+
 	var wg sync.WaitGroup
 
 	sem := make(chan struct{}, repairCopyConcurrency)
 
 	for _, t := range tasks {
+		if t.err != nil {
+			continue
+		}
 		sem <- struct{}{}
 
 		wg.Go(func() {
@@ -242,17 +268,16 @@ func (s *Syncer) peerIndexes(
 				return
 			}
 
-			if err := rejectSeriesCatalogBytes(data); err != nil {
-				results[i].err = err
-				return
-			}
 			ix, err := bucketindex.Decode(data)
 			if err != nil {
-				results[i].err = errors.Wrapf(err, "decode index from %q", p)
-
+				if seriesErr := rejectSeriesCatalogBytes(data); seriesErr != nil {
+					results[i].err = seriesErr
+				} else {
+					results[i].err = errors.Wrapf(err, "decode index from %q", p)
+				}
 				return
 			}
-			if err := rejectSeriesRoots(ix); err != nil {
+			if err := validateClusterSeriesCatalog(ix); err != nil {
 				results[i].err = err
 				return
 			}
@@ -433,7 +458,7 @@ func (s *Syncer) copyPart(ctx context.Context, addr, enginePrefix, partPrefix st
 
 	for _, group := range [][]string{immutable, manifests, mutable} {
 		for _, k := range group {
-			data, err := s.client.Fetch(ctx, addr, k)
+			n, err := s.fetchWriteObject(ctx, addr, partOf(k, enginePrefix), k)
 			if err != nil {
 				// Unlike a whole-prefix sync, a missing object is fatal here: the caller is about to
 				// commit an index entry naming this part, and a part it could not fully copy must
@@ -441,12 +466,8 @@ func (s *Syncer) copyPart(ctx context.Context, addr, enginePrefix, partPrefix st
 				return st, errors.Wrapf(err, "fetch %q", k)
 			}
 
-			if err := s.writeObject(ctx, partOf(k, enginePrefix), k, data); err != nil {
-				return st, err
-			}
-
 			st.Copied++
-			st.CopiedBytes += int64(len(data))
+			st.CopiedBytes += n
 		}
 	}
 

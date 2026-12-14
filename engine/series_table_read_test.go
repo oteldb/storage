@@ -283,3 +283,26 @@ func TestSharedSeriesValidationRejectsDifferentLegacyWatermarkIDs(t *testing.T) 
 	require.NoError(t, be.Write(ctx, watermark.Key(p.prefix), watermark.Encode(nil, entries)))
 	require.ErrorIs(t, p.validateSharedSeriesIDs(ctx), seriesindex.ErrCorrupt)
 }
+
+func TestSharedPartCoverageProofFollowsBinding(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	be := backend.Memory()
+	e := New(Config{Backend: be, Prefix: "proof", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true})
+	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
+	_, err := e.Append(benchSeries(1), 100, 1)
+	require.NoError(t, err)
+	require.NoError(t, e.Flush(ctx))
+
+	p := e.parts[0]
+	require.NoError(t, e.prepareSharedPart(ctx, p))
+	lowMemory := readbudget.With(ctx, readbudget.New(1))
+	require.NoError(t, e.prepareSharedPart(lowMemory, p), "reuse a completed coverage proof")
+	current := p.sharedSeries.acquire()
+	replacement := newSeriesSnapshot(current.roots)
+	current.release()
+	p.sharedSeries.replace(replacement)
+	replacement.release()
+	require.ErrorIs(t, e.prepareSharedPart(lowMemory, p), readbudget.ErrExceeded)
+	require.NoError(t, e.prepareSharedPart(ctx, p), "a failed proof can be retried")
+}

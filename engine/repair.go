@@ -39,14 +39,17 @@ func (e *Engine) repairWants(ctx context.Context) {
 		return
 	}
 
-	repair.Drive(ctx, &e.repairs, repair.Config{Fetcher: e.cfg.Repair, Obs: e.cfg.Obs.Repair, Prefix: e.cfg.Prefix},
-		&repairHost{e: e})
+	host := &repairHost{e: e}
+	repair.Drive(ctx, &e.repairs, repair.Config{Fetcher: e.cfg.Repair, Obs: e.cfg.Obs.Repair, Prefix: e.cfg.Prefix}, host)
+	host.closeUnused()
 }
 
 // repairHost adapts the engine to [repair.Host].
 type repairHost struct {
-	e    *Engine
-	next []*part
+	e      *Engine
+	next   []*part
+	opened []*part
+	roots  map[*part][]bucketindex.SeriesRoot
 }
 
 var _ repair.Host[*part] = &repairHost{}
@@ -61,6 +64,15 @@ func (h *repairHost) ObligationsLocked() ([]bucketindex.Want, []bucketindex.Entr
 
 func (h *repairHost) LiveLocked() ([]*part, []bucketindex.Entry) { return h.e.parts, h.e.foreign }
 func (h *repairHost) CommitLocked(ctx context.Context) error {
+	if len(h.roots) > 0 {
+		var roots []bucketindex.SeriesRoot
+		for _, p := range h.next {
+			roots = append(roots, h.roots[p]...)
+		}
+		if err := h.e.installSeriesRootsLocked(ctx, roots); err != nil {
+			return err
+		}
+	}
 	if err := h.e.commitIndexLocked(ctx, h.next, h.e.flushedEpoch, h.e.term(), nil); err != nil {
 		return err
 	}
@@ -94,12 +106,47 @@ func (h *repairHost) Open(ctx context.Context, prefix string) (*part, error) {
 			return nil, err
 		}
 	}
+	h.opened = append(h.opened, p)
+	return p, nil
+}
+
+func (h *repairHost) OpenFetchedLocked(ctx context.Context, result repair.Result) (*part, error) {
+	if !h.e.cfg.SeparateSeries {
+		return h.Open(ctx, result.Entry.Prefix)
+	}
+
+	snapshot, err := h.e.prepareSeriesRoots(ctx, result.SeriesRoots)
+	if err != nil {
+		return nil, err
+	}
+	defer snapshot.release()
+	p, err := openPart(ctx, h.e.cfg.Backend, result.Entry.Prefix, h.e.cfg.Obs.Corruption, h.e.readCompressors)
+	if err != nil {
+		return nil, err
+	}
+	if err = attachSharedSeriesFrom(p, snapshot); err == nil {
+		_, err = h.e.prepareDiskPart(ctx, p)
+	}
+	if err != nil {
+		p.closeReaders()
+		return nil, err
+	}
+	h.opened = append(h.opened, p)
+	if len(result.SeriesRoots) > 0 {
+		if h.roots == nil {
+			h.roots = make(map[*part][]bucketindex.SeriesRoot)
+		}
+		h.roots[p] = result.SeriesRoots
+	}
 	return p, nil
 }
 
 func (h *repairHost) AdoptLocked(ctx context.Context, p *part, ent *bucketindex.Entry) error {
 	p.minTime, p.maxTime = ent.MinTime, ent.MaxTime
 	p.blocks, p.claim, p.level, p.term = ent.Blocks, ent.Claim, ent.Level, ent.Term
+	if h.e.cfg.SeparateSeries {
+		return nil // Open validated the part with its pinned descriptor snapshot.
+	}
 
 	if h.e.cfg.DiskSeries {
 		_, err := h.e.prepareDiskPart(ctx, p)
@@ -112,4 +159,17 @@ func (h *repairHost) AdoptLocked(ctx context.Context, p *part, ent *bucketindex.
 
 func (h *repairHost) SwapLocked(parts []*part, holes []bucketindex.Want) {
 	h.next, h.e.pendingHoles = parts, holes
+}
+
+func (h *repairHost) closeUnused() {
+	if len(h.opened) == 0 {
+		return
+	}
+	h.e.mu.RLock()
+	defer h.e.mu.RUnlock()
+	for _, p := range h.opened {
+		if !slices.Contains(h.e.parts, p) && !slices.Contains(h.e.retiring, p) {
+			p.closeReaders()
+		}
+	}
 }

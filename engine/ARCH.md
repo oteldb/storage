@@ -348,7 +348,10 @@ amount of retained tail capacity for far fewer allocator and GC objects.
 A process-wide bounded recycler retains at most 512 numeric pages and 128 cleared header pages
 (about 11.4 MiB); excess pages are released rather than retaining per-series capacity indefinitely.
 
-Disk replica refresh releases an empty sample arena immediately. Once cumulative trimmed bytes
+Exact replica trim captures bounded batches of sample proofs under the writer gate and decodes
+immutable parts with the gate released. Catalog ownership keeps those parts pinned. Publication
+rechecks the ownership term and skips buffers changed by concurrent writes. Disk replica refresh
+releases an empty sample arena immediately. Once cumulative trimmed bytes
 reach half the remaining head bytes, survivors move into a fresh arena and buffer map before old
 pages return to the recycler. This also runs after partial proof errors, so one retained OOO row
 cannot pin every past generation. Writer/state ownership protects the swap; read plans own copies.
@@ -2068,7 +2071,9 @@ per-reason reject breakdown. The accepted frames are encoded from the staged bat
 to an overflow series replicates under that series, and every series in them carries its identity
 record: a replica that joined or restarted since the series' last write does not hold it, and would
 drop samples without it. A payload that fails to decode or to log applies nothing, not its valid
-prefix.
+prefix. When the writer gate is busy, a bounded pool decodes primary payloads concurrently and
+resolves their historical series in batches. The lock still orders admission, WAL and head
+publication. An idle writer decodes directly without keeping a second copy of the batch.
 
 **The replica trim watermark is per series, never one figure across the head.** A series absent from
 every part keeps its whole head, and a series present keeps every sample past *its own* newest flushed
@@ -2095,6 +2100,11 @@ parts recorded, since a re-rolled representative no longer shows what it covered
 reads timestamps only, so it can land lower — never higher — than the sidecar, which keeps a replica's
 head rather than trimming what is not durable. Part `minTime`/`maxTime` still bound the stored
 timestamps, since pruning must cover the representatives.
+
+Disk-indexed replica trim proves exact timestamp, value and scale-factor equality before dropping
+head samples. Within one refresh, it walks sorted IDs when their scratch fits, retaining a bounded
+set of column readers, parsed directories, SIDX pages and decoded granules. Concurrent refreshes
+share the active trim. A caller that observes a newer catalog runs another refresh.
 
 **A reloaded index reuses the part handles the engine already holds** (`loadPartsLocked`) when the
 handle already carries everything its entry records — time bounds, block identity, claim, level — and
@@ -2127,6 +2137,12 @@ without it a restarted node recovers only flushed parts and then answers as a ri
 everything written since its last flush as absent. `ApplyReplicated` does **not** log: a secondary
 neither flushes nor checkpoints, so its log would grow without bound: its head is memory-resident,
 recovered by catching up rather than by replay.
+
+Disk-backed metric replicas decode ordinary-size batches in bounded preparation
+slots outside the writer gate. Application preloads distinct descriptor IDs
+together against the current catalog and makes the batch visible after staging.
+Oversized batches and requests without a preparation slot use ordered replay.
+A sample with no descriptor in the batch or the current head fails the batch.
 
 `Engine.TryFetch` uses the same plan and iterator as `Fetch`, with nonblocking decode admission.
 A new owner respects the FIFO queue and returns `fetch.ErrDecodeBusy` rather than waiting or
@@ -2310,8 +2326,11 @@ sweeping objects that another owner may still publish. Refresh trims only sample
 parts. Descriptor compaction checks the tenure that selected its inputs before replacing roots.
 Clustered sample parts write paged coverage in SIDX order. The shared S3 writer can
 encode it from the coverage timestamps already buffered for the part.
-Replicated frames and clustered WAL records remain self-contained. Private part mirroring, EC and
-engine Reset reject shared-series dependencies. Existing inline sample catalogs require migration.
+Replicated frames and clustered WAL records remain self-contained. A private replica mirrors
+descriptor roots with the catalog, and the repair commit publishes reopened roots and sample
+parts together. Recovery uses the local catalog's WAL watermark even when a missing descriptor
+temporarily fences the shard. Engine Reset rejects shared-series dependencies. Existing inline
+sample catalogs require migration.
 
 Descriptor compaction stops before finalizing the last permitted output when a further
 unique identity would require as many roots as the input set. The exact input digests and

@@ -7,13 +7,17 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-const headSlotBits = 8
-const headSlotSize = 1 << headSlotBits
+const (
+	headSlotBits = 8
+	headSlotSize = 1 << headSlotBits
+)
 
 type headWatermarkPage struct {
-	values [headSlotSize]int64
-	seen   [headSlotSize / 64]uint64
-	used   int
+	values     [headSlotSize]int64
+	seen       [headSlotSize / 64]uint64
+	walLogged  [headSlotSize / 64]uint64
+	walSegment int
+	used       int
 }
 
 type headSlots struct {
@@ -72,6 +76,7 @@ func (s *headSlots) release(ref uint32) {
 		page := s.pages[p]
 		i := ref & (headSlotSize - 1)
 		mask := uint64(1) << (i & 63)
+		page.walLogged[i>>6] &^= mask
 		if page.seen[i>>6]&mask != 0 {
 			page.values[i] = 0
 			page.seen[i>>6] &^= mask
@@ -83,6 +88,25 @@ func (s *headSlots) release(ref uint32) {
 		}
 	}
 	s.free = append(s.free, ref)
+}
+
+func (s *headSlots) hasWALDescriptor(ref uint32, segment int) bool {
+	p := int(ref >> headSlotBits)
+	if p >= len(s.pages) || s.pages[p] == nil || s.pages[p].walSegment != segment {
+		return false
+	}
+	i := ref & (headSlotSize - 1)
+	return s.pages[p].walLogged[i>>6]&(uint64(1)<<(i&63)) != 0
+}
+
+func (s *headSlots) markWALDescriptor(ref uint32, segment int) {
+	page := s.pages[ref>>headSlotBits]
+	if page.walSegment != segment {
+		page.walSegment = segment
+		clear(page.walLogged[:])
+	}
+	i := ref & (headSlotSize - 1)
+	page.walLogged[i>>6] |= uint64(1) << (i & 63)
 }
 
 func (s *headSlots) sizeBytes() int64 {

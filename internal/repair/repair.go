@@ -39,8 +39,9 @@ type Target struct {
 type Result struct {
 	Target
 
-	Entry   bucketindex.Entry
-	Outcome bucketindex.WantOutcome
+	Entry       bucketindex.Entry
+	Outcome     bucketindex.WantOutcome
+	SeriesRoots []bucketindex.SeriesRoot
 	// Held marks a part this node's own backend still held, opened without a peer.
 	Held bool
 }
@@ -223,7 +224,7 @@ func (p Pass) fetch(ctx context.Context, targets []Target, stats *bucketindex.Re
 			r = results[i]
 		}
 
-		out[i] = attempt{Result: Result{Target: *t, Entry: r.Entry, Outcome: r.Outcome}, err: r.Err}
+		out[i] = attempt{Result: Result{Target: *t, Entry: r.Entry, Outcome: r.Outcome, SeriesRoots: r.SeriesRoots}, err: r.Err}
 
 		lg := zctx.From(ctx).With(zap.String("prefix", p.Prefix), zap.String("want", t.Want.Prefix))
 

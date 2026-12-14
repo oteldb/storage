@@ -234,7 +234,7 @@ func (e *Engine) prepareDiskPart(ctx context.Context, p *part) (bool, error) {
 		if err := e.prepareSharedPart(ctx, p); err != nil {
 			return false, err
 		}
-		return true, p.validateSharedSeriesIDs(ctx)
+		return true, nil
 	}
 	idx, err := p.seriesIndex(ctx)
 	if err != nil {

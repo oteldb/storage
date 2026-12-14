@@ -186,31 +186,37 @@ func (e *Engine) prepareSeriesRoots(
 	roots := make([]*seriesRootHandle, 0, len(merged))
 	var opened []*seriestable.Run
 	for _, binding := range merged {
-		var found *seriesRootHandle
 		if e.seriesTable != nil {
-			for _, h := range e.seriesTable.roots {
-				if h.binding == binding {
-					found = h
-					break
-				}
+			i := slices.IndexFunc(e.seriesTable.roots, func(h *seriesRootHandle) bool { return h.binding == binding })
+			if i >= 0 {
+				roots = append(roots, e.seriesTable.roots[i])
+				continue
 			}
 		}
-		if found == nil {
-			run, openErr := seriestable.OpenWithIDCache(ctx, e.cfg.Backend, binding.Prefix, e.seriesIDs, binding.ManifestDigest)
-			if openErr != nil {
-				for _, r := range opened {
-					_ = r.Close()
-				}
-				return nil, errors.Wrap(openErr, "open shared series root")
+		run, err := e.openSeriesRoot(ctx, binding)
+		if err != nil {
+			for _, r := range opened {
+				_ = r.Close()
 			}
-			opened = append(opened, run)
-			found = &seriesRootHandle{binding: binding, run: run}
+			return nil, errors.Wrap(err, "open shared series root")
 		}
-		roots = append(roots, found)
+		opened = append(opened, run)
+		roots = append(roots, &seriesRootHandle{binding: binding, run: run})
 	}
 	next := newSeriesSnapshot(roots)
 	next.retired = len(retired)
 	return next, nil
+}
+
+func (e *Engine) openSeriesRoot(ctx context.Context, binding bucketindex.SeriesRoot) (*seriestable.Run, error) {
+	run, err := seriestable.OpenWithIDCache(ctx, e.cfg.Backend, binding.Prefix, e.seriesIDs, binding.ManifestDigest)
+	if !e.cfg.PrivateSeriesBackend || e.cfg.RepairSeriesRoot == nil || !unavailableSeriesRoot(err) {
+		return run, err
+	}
+	if repairErr := e.cfg.RepairSeriesRoot(ctx, binding); repairErr != nil {
+		return nil, errors.Join(err, repairErr)
+	}
+	return seriestable.OpenWithIDCache(ctx, e.cfg.Backend, binding.Prefix, e.seriesIDs, binding.ManifestDigest)
 }
 
 func (e *Engine) installSeriesRootsLocked(
@@ -242,9 +248,9 @@ func (e *Engine) validateSeparateSeries() error {
 		return errors.New("engine: separate series requires disk-series chunks")
 	}
 	if e.cfg.Term != nil || e.cfg.WriterID != "" {
-		if !e.cfg.SharedSeriesBackend || e.cfg.Term == nil || e.cfg.WriterID == "" ||
-			backend.IsNodeLocal(e.cfg.Backend) || e.cfg.Backend.IsEphemeral() || e.cfg.PackedWAL {
-			return errors.New("engine: clustered separate series requires a shared durable backend and self-contained WAL records")
+		if e.cfg.SharedSeriesBackend == e.cfg.PrivateSeriesBackend || e.cfg.Term == nil || e.cfg.WriterID == "" ||
+			e.cfg.SharedSeriesBackend && backend.IsNodeLocal(e.cfg.Backend) || e.cfg.Backend.IsEphemeral() || e.cfg.PackedWAL {
+			return errors.New("engine: clustered separate series requires a supported durable backend and self-contained WAL records")
 		}
 	}
 	return nil

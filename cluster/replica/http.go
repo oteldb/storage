@@ -10,12 +10,14 @@ import (
 	"github.com/go-faster/errors"
 
 	"github.com/oteldb/storage/internal/obs"
+	"github.com/oteldb/storage/internal/replbatch"
 )
 
 const (
 	// ReplicatePath is the HTTP path the replication server serves and the transport posts to.
-	ReplicatePath = "/internal/replicate"
-	httpScheme    = "http"
+	ReplicatePath  = "/internal/replicate"
+	httpScheme     = "http"
+	batchTagHeader = "X-Oteldb-Replica-Batch"
 )
 
 // httpTransport sends replicated writes to peers over HTTP POST.
@@ -43,6 +45,9 @@ func (t *httpTransport) Send(ctx context.Context, addr string, payload []byte) e
 	}
 
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if tag, ok := replbatch.FromContext(ctx); ok {
+		req.Header.Set(batchTagHeader, tag.Encode())
+	}
 	obs.InjectHTTP(ctx, req.Header) // carry the trace into the replication RPC
 
 	resp, err := t.client.Do(req)
@@ -73,6 +78,11 @@ func (r *Replicator) Handler() http.Handler {
 			return
 		}
 
+		tag, err := replbatch.Parse(req.Header.Get(batchTagHeader))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		payload, err := io.ReadAll(req.Body)
 		if err != nil {
 			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
@@ -80,7 +90,7 @@ func (r *Replicator) Handler() http.Handler {
 			return
 		}
 
-		ctx := obs.ExtractHTTP(req.Context(), req.Header) // join the caller's trace
+		ctx := replbatch.WithTag(obs.ExtractHTTP(req.Context(), req.Header), tag)
 		if err := r.apply(ctx, payload); err != nil {
 			http.Error(w, "apply: "+err.Error(), http.StatusInternalServerError)
 

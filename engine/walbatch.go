@@ -44,8 +44,10 @@ type walBatch struct {
 	first time.Time
 
 	descriptors []byte // Canonical descriptors for first samples referring to the catalog.
+	localFrames []byte // Primary WAL frames with same-segment descriptors omitted.
 	frames      bytes.Buffer
 	fw          *wal.Writer
+	walSegment  int
 }
 
 type walSeriesAcc struct {
@@ -272,9 +274,7 @@ func (b *walBatch) encodingView(h *head, everySeries bool) series.View {
 // series record when the series starts a buffer — or always, with everySeries, for frames read by a
 // replica whose head may not hold the identity the primary's does.
 func (b *walBatch) encode(view series.View, everySeries, packed bool) error {
-	b.frames.Reset()
-	b.descriptors = b.descriptors[:0]
-	b.loggedReferences, b.loggedPackedBlocks = 0, 0
+	b.resetFrameBuffers()
 
 	for k := 0; k < len(b.order); {
 		end := k + 1
@@ -348,6 +348,10 @@ func (b *walBatch) encodeSeries(view series.View, everySeries bool, id signal.Se
 	if err := b.encodeSeriesIdentity(view, everySeries, id, a); err != nil {
 		return err
 	}
+	return b.encodeSeriesSamples(id, a)
+}
+
+func (b *walBatch) encodeSeriesSamples(id signal.SeriesID, a *walSeriesAcc) error {
 	if a.sampled {
 		return b.fw.WriteSamplesSF(id, a.ts, a.values, a.sf)
 	}
@@ -413,7 +417,11 @@ func (b *walBatch) apply(h *head) {
 		}
 
 		h.grow(int64(len(a.ts)) * SampleBytes)
-		h.slots.set(h.stateRefs[ref], a.admissionNewest())
+		slot := h.stateRefs[ref]
+		h.slots.set(slot, a.admissionNewest())
+		if b.walSegment != 0 {
+			h.slots.markWALDescriptor(slot, b.walSegment)
+		}
 		h.newest = max(h.newest, a.newest)
 	}
 
@@ -445,6 +453,10 @@ func (b *walBatch) registerIdentity(h *head, id signal.SeriesID, a *walSeriesAcc
 func (b *walBatch) reset() {
 	b.lookupErr = nil
 	b.descriptors = b.descriptors[:0]
+	b.walSegment = 0
+	if cap(b.localFrames) > maxPreparedFrameBytes {
+		b.localFrames = nil
+	}
 	clear(b.attrs[:cap(b.attrs)])
 	if cap(b.attrs) > maxWALIdentityAttributes {
 		b.attrs = nil

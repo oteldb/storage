@@ -443,6 +443,8 @@ type part struct {
 	metadataBounded                 bool
 	diskIDsMu                       sync.Mutex
 	diskIDsChecked                  bool
+	sharedProofMu                   sync.Mutex
+	sharedProofLineage              uint64
 	idBloom                         atomic.Pointer[partIDBloom]
 	diskWatermarkMu                 sync.Mutex
 	diskWatermark                   *watermark.Reader

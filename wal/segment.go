@@ -135,6 +135,15 @@ func createFS(fsys vfs.FS, maxBytes int) (*SegmentWriter, error) {
 // the first write opens one). A cheap in-memory read for introspection; not safe for concurrent use.
 func (sw *SegmentWriter) Seq() int { return sw.seq }
 
+// CurrentAppendSegment returns the sequence that the next nonempty write will
+// append to, or zero when it must open, rotate or repair a segment first.
+func (sw *SegmentWriter) CurrentAppendSegment() int {
+	if sw.closed || sw.f == nil || sw.size >= sw.maxBytes || sw.tornName != "" {
+		return 0
+	}
+	return sw.seq
+}
+
 // Size returns the byte size of the current open segment (0 when none is open). A cheap in-memory
 // read for introspection; not safe for concurrent use.
 func (sw *SegmentWriter) Size() int { return sw.size }

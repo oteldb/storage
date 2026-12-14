@@ -17,6 +17,7 @@ import (
 	"github.com/go-faster/errors"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
 	"github.com/oteldb/storage/backend/bucketindex"
@@ -27,6 +28,7 @@ import (
 	"github.com/oteldb/storage/cluster/replica"
 	"github.com/oteldb/storage/engine"
 	"github.com/oteldb/storage/internal/parallel"
+	"github.com/oteldb/storage/internal/replbatch"
 	"github.com/oteldb/storage/internal/retry"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/recordengine"
@@ -1539,6 +1541,7 @@ func (s *Storage) applyReplicated(ctx context.Context, payload []byte) error {
 		if err := eng.ApplyReplicated(walBytes); err != nil {
 			return errors.Wrapf(err, "apply replicated metrics for tenant %q", tenant)
 		}
+		traceReplicaBatch(ctx)
 
 		return nil
 	}
@@ -1553,6 +1556,20 @@ func (s *Storage) applyReplicated(ctx context.Context, payload []byte) error {
 	}
 
 	return nil
+}
+
+func traceReplicaBatch(ctx context.Context) {
+	span := trace.SpanFromContext(ctx)
+	if !span.IsRecording() {
+		return
+	}
+	if tag, ok := replbatch.FromContext(ctx); ok {
+		span.SetAttributes(
+			attribute.String("storage.replica.batch_stream", tag.Stream.String()),
+			attribute.Int64("storage.replica.batch_term", int64(tag.Term)),
+			attribute.Int64("storage.replica.batch_sequence", int64(tag.Sequence)),
+		)
+	}
 }
 
 // close tears down the cluster runtime: deregister (revoke lease), stop the server, close the
@@ -1745,13 +1762,14 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 		admitted   int64
 		overflowed int64
 		err        error
+		tag        replbatch.Tag
 	)
 
 	if sig == signal.Metric {
 		var eng *engine.Engine
 		if eng, err = s.metricEngineFor(ctx, signal.TenantID(tenant)); err == nil {
 			var res engine.AppendResult
-			accepted, res, err = eng.ApplyPrimary(walBytes, engine.AppendLimits{
+			accepted, res, tag, err = eng.ApplyPrimaryTagged(ctx, walBytes, engine.AppendLimits{
 				MaxSeries: limits.MaxSeries, MaxInFlightBytes: limits.MaxInFlightBytes,
 				MinTimestamp: floor.timestamp, EnforceMinTimestamp: floor.enabled,
 			})
@@ -1811,7 +1829,8 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 	// The primary already holds one durable copy; it needs RF/2 more from secondaries, bounded
 	// by how many are actually available (availability over strict durability when nodes are down).
 	needAcks := min(rf/2, len(targets))
-	if err := s.cluster.replicator.ReplicateQuorum(ctx, targets, cluster.EncodeWrite(sig, tenant, accepted), needAcks); err != nil {
+	payload := cluster.EncodeWrite(sig, tenant, accepted)
+	if err := s.cluster.replicator.ReplicateQuorum(replbatch.WithTag(ctx, tag), targets, payload, needAcks); err != nil {
 		return rej, errors.Wrapf(err, "replicate tenant %q", tenant)
 	}
 

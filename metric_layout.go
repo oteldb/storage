@@ -12,8 +12,13 @@ import (
 )
 
 func (o *Options) canOverlapMetricFlush() bool {
-	return o.Backend != nil && !o.Backend.IsEphemeral() && o.Cluster == nil && !o.ReadOnly &&
-		(o.walEnabled() || o.WALSync == WALNone)
+	if o.Backend == nil || o.Backend.IsEphemeral() || o.ReadOnly {
+		return false
+	}
+	if o.Cluster != nil {
+		return o.Cluster.PrivateBackend && o.walEnabled()
+	}
+	return o.walEnabled() || o.WALSync == WALNone
 }
 
 func (o *Options) metricResidentHeadBytes() int64 {
@@ -32,7 +37,8 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 		return
 	}
 	cfg.MetricSeriesChunks = cfg.MetricSeriesChunks || !cfg.Backend.IsEphemeral()
-	if !cfg.DiskSeries || !o.canOverlapMetricFlush() {
+	if !cfg.DiskSeries || !o.canOverlapMetricFlush() ||
+		o.Cluster != nil && (!cfg.PrivateSeriesBackend || o.metricPressureGenerations() != 2) {
 		cfg.PressureGenerations, cfg.HeadRotationBytes = 0, 0
 		return
 	}
@@ -40,21 +46,18 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 	cfg.PressureGenerations = o.metricPressureGenerations()
 	if cfg.PressureGenerations == 2 {
 		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, o.metricResidentHeadBytes()/2)
-		cfg.PackedWAL = cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
+		cfg.PackedWAL = o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
 	}
 }
 
 // selectMetricSeriesLayout keeps the catalog's existing layout. A fresh
-// standalone backend or shared cluster with bounded reads uses separate metadata.
+// durable backend with bounded reads uses separate metadata.
 func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backend, prefix string) (disk, separate bool, err error) {
 	if be.IsEphemeral() {
 		return false, false, nil
 	}
 	_, sizes := s.opts.Backend.(backend.NativeSizer)
 	disk = sizes && backend.RangesNatively(ctx, be, prefix+"/smax")
-	if s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend {
-		return disk, false, nil
-	}
 	key := prefix + "/" + bucketindex.Object
 	catalog, version, err := bucketindex.LoadVersioned(ctx, be, key)
 	if err != nil {
@@ -62,7 +65,7 @@ func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backe
 	}
 	if catalog.MetricFeatures&bucketindex.MetricFeatureSharedSeries != 0 {
 		if !disk || s.opts.Cluster == nil && !s.opts.ReadOnly {
-			return false, false, errOptionInvalid("clustered separate series requires a shared backend with bounded reads, or read-only access")
+			return false, false, errOptionInvalid("clustered separate series requires bounded reads and cluster or read-only access")
 		}
 		return true, true, nil
 	}

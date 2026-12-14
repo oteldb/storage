@@ -338,11 +338,11 @@ func (e *Engine) nextIndexLocked(ctx context.Context, parts []*part, epoch uint6
 		Epochs:                slices.Clone(e.epochs),
 		Generation:            e.generation,
 		SeriesRoots:           e.seriesTable.bindings(),
-		CompactMetricMetadata: e.compactMetricMetadata || (e.cfg.SeparateSeries && e.fixedHeadRotation()),
+		CompactMetricMetadata: e.compactMetricMetadata || (e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()),
 		RetiredSeriesRoots:    slices.Clone(e.seriesRetired),
 		MetricFeatures:        e.metricFeatures,
 	}
-	if e.cfg.SeparateSeries && e.cfg.SharedSeriesBackend && e.cfg.Term != nil {
+	if e.cfg.SeparateSeries && e.cfg.Term != nil {
 		ix.MetricFeatures |= bucketindex.MetricFeatureSharedSeries
 	}
 	if e.cfg.PackedWAL && e.cfg.WAL != nil && e.cfg.SeparateSeries && e.fixedHeadRotation() {
@@ -531,6 +531,13 @@ func (e *Engine) LoadParts(ctx context.Context) error {
 // rather than now. Reads over it disclaim meanwhile ([Engine.WantOverlaps]).
 func (e *Engine) LoadPartsUnclaimed(ctx context.Context) error {
 	if e.cfg.SeparateSeries {
+		if e.cfg.PrivateSeriesBackend {
+			e.identityMu.RLock()
+			defer e.identityMu.RUnlock()
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.loadPartsLocked(ctx, loadPrivateRecovery)
+		}
 		if !e.cfg.SharedSeriesBackend {
 			return errors.New("engine: separate series does not support unclaimed loads")
 		}
@@ -572,6 +579,8 @@ const (
 	loadUnclaimed
 	// loadOwner sweeps orphans and commits the want at once.
 	loadOwner
+	// loadPrivateRecovery restores the local WAL position while unavailable descriptors fence the shard.
+	loadPrivateRecovery
 )
 
 // livePart resolves the handle for ent, taking it out of open (the previous load's part set) when
@@ -654,7 +663,7 @@ func (e *Engine) loadReferencedPart(
 	p, err := e.livePart(ctx, ent, open, roots)
 	if err == nil && e.cfg.DiskSeries {
 		_, err = e.prepareDiskPart(ctx, p)
-		if err != nil && e.cfg.SeparateSeries {
+		if err != nil && e.cfg.SeparateSeries && !e.cfg.PrivateSeriesBackend {
 			err = errors.Join(errSharedSeriesReference, err)
 		}
 	}
@@ -697,7 +706,7 @@ func (e *Engine) readIndexLocked(ctx context.Context) (*indexLoad, []string, err
 	}
 	roots, err := e.prepareSeriesRoots(ctx, ix.SeriesRoots, ix.RetiredSeriesRoots)
 	if err != nil {
-		return nil, nil, err
+		return &indexLoad{ix: ix}, nil, err
 	}
 
 	l := &indexLoad{
@@ -933,7 +942,7 @@ func (e *Engine) ReloadFenced(ctx context.Context) error {
 // adopted changes nothing but the fence: every commit is refused until a load succeeds. Caller holds
 // e.mu.
 func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
-	sweep := mode != loadReplica
+	sweep := mode == loadOwner || mode == loadUnclaimed
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
 	}
@@ -952,6 +961,11 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		e.loadErr = err
 		e.corruptLoads = nextCorruptLoads(e.corruptLoads, corrupt)
 		e.cfg.Obs.Corruption.FencedLoad(ctx, metricSignal, fenceReason(err))
+		if mode == loadPrivateRecovery && l != nil && unavailableSeriesRoot(err) {
+			e.flushedEpoch = l.ix.WriterEpoch(e.cfg.WriterID)
+			e.setRecoveryWALEpoch()
+			return nil
+		}
 
 		return err
 	}
@@ -960,13 +974,7 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 
 	// New head records belong to the generation past the recovered watermark; replay (which the
 	// facade runs next) then skips everything the loaded parts already hold.
-	if e.cfg.WAL != nil {
-		epoch := e.flushedEpoch + 1
-		if e.flushing != nil {
-			epoch = max(epoch, e.cfg.WAL.Epoch())
-		}
-		e.cfg.WAL.SetEpoch(epoch)
-	}
+	e.setRecoveryWALEpoch()
 
 	if sweep && e.activeBuilds.Load() == 0 {
 		if err := e.sweepOrphansLocked(ctx); err != nil {
@@ -1007,6 +1015,18 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 	return nil
 }
 
+func (e *Engine) setRecoveryWALEpoch() {
+	if e.cfg.WAL == nil {
+		return
+	}
+	epoch := e.flushedEpoch + 1
+	if e.flushing != nil || e.cfg.PrivateSeriesBackend && e.twoPressureGenerations() {
+		// A displaced owner may have rolled sealed generations back into its head.
+		epoch = max(epoch, e.cfg.WAL.Epoch())
+	}
+	e.cfg.WAL.SetEpoch(epoch)
+}
+
 // RefreshReplica brings a replica node's view up to date with the shared object store: it
 // reconstructs the flushed parts from the bucket index and trims its head to the
 // still-unflushed window — samples a primary has already flushed (covered by a part) are
@@ -1015,14 +1035,13 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 // lacks is not an error: it leaves the part set and is counted as a pending want ([Stats.WantedParts],
 // [Engine.WantOverlaps]) until a refresh finds it again or this node commits as an owner.
 func (e *Engine) RefreshReplica(ctx context.Context) error {
-	if e.cfg.SeparateSeries && !e.cfg.SharedSeriesBackend {
+	if e.cfg.SeparateSeries && !e.cfg.SharedSeriesBackend && !e.cfg.PrivateSeriesBackend {
 		return errors.New("engine: separate series does not support replica refresh")
 	}
-	e.identityMu.RLock()
-	defer e.identityMu.RUnlock()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	return e.coalesceReplicaRefresh(ctx)
+}
 
+func (e *Engine) refreshReplicaLocked(ctx context.Context) error {
 	if err := e.loadPartsLocked(ctx, loadReplica); err != nil {
 		return err
 	}
@@ -1031,7 +1050,6 @@ func (e *Engine) RefreshReplica(ctx context.Context) error {
 		return nil
 	}
 
-	covered := make(map[signal.SeriesID]int64)
 	if e.cfg.DiskSeries {
 		if err := e.trimDiskReplicaLocked(ctx); err != nil {
 			return err
@@ -1049,6 +1067,7 @@ func (e *Engine) RefreshReplica(ctx context.Context) error {
 	// set: a series absent from every part keeps its whole head (a late-registered series whose
 	// timestamps overlap already-flushed data — ordinary backfill — would otherwise lose its only
 	// replicated copies), and one present keeps everything past what is durable *for it*.
+	covered := make(map[signal.SeriesID]int64)
 	for _, p := range e.parts {
 		err := p.forEachSeriesMaxTime(ctx, func(id signal.SeriesID, t int64) {
 			if prev, ok := covered[id]; !ok || t > prev {

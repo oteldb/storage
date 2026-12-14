@@ -279,8 +279,12 @@ func (m *Merge) Plan(ctx context.Context, sig, outcome string,
 		name  string
 		value int64
 	}{
-		{"input_resident", resident}, {"open_transient", open}, {"series_scratch", scratch},
-		{"metadata", metadata}, {"output_floor", floor}, {"allowance", allowance},
+		{"input_resident", resident},
+		{"open_transient", open},
+		{"series_scratch", scratch},
+		{"metadata", metadata},
+		{"output_floor", floor},
+		{"allowance", allowance},
 	} {
 		m.planBytes.Record(ctx, component.value, opts, metric.WithAttributes(attribute.String("component", component.name)))
 	}
@@ -587,6 +591,7 @@ func newBackend(m metric.Meter) (*Backend, error) {
 // writer carries none) and are called at append/fsync/rotation granularity, never per sample.
 type WAL struct {
 	references   metric.Int64Counter
+	omitted      metric.Int64Counter
 	packedBlocks metric.Int64Counter
 	written      metric.Int64Counter
 	appends      metric.Int64Counter
@@ -597,6 +602,13 @@ type WAL struct {
 	bytes        metric.Int64Gauge
 	syncFails    metric.Int64Counter
 	failing      metric.Int64Gauge
+}
+
+// DescriptorsOmitted accounts for primary WAL descriptors recoverable in the same segment.
+func (w *WAL) DescriptorsOmitted(ctx context.Context, n int) {
+	if n > 0 {
+		w.omitted.Add(ctx, int64(n))
+	}
 }
 
 // References accounts for first-sample series references to published descriptors.
@@ -643,6 +655,7 @@ func newWAL(m metric.Meter) (*WAL, error) {
 	b := &imb{m: m}
 	w := &WAL{
 		references:   b.counter("storage.wal.descriptor_references", "WAL series references to durable metric descriptors", "{frame}"),
+		omitted:      b.counter("storage.wal.descriptors_omitted", "descriptors omitted from the primary WAL within a segment", "{frame}"),
 		packedBlocks: b.counter("storage.wal.packed_blocks", "WAL frames carrying packed singleton references", "{frame}"),
 		written:      b.counter("storage.wal.written", "bytes written to WAL files before checkpointing", "By"),
 		appends:      b.counter("storage.wal.appends", "WAL record-batch appends", "{append}"),
