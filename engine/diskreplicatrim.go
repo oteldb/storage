@@ -35,12 +35,15 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err e
 	h := e.head
 	// The buffered minimum stays conservative after trimming. Keep the cleanup
 	// path if the head also holds identities without sample buffers.
-	if h.bufferedKnown && h.series.Len() == len(h.samples) {
+	if h.bufferedKnown && !h.hasUnprovedEmptyIdentities() {
 		latest := minInt64
 		for _, part := range parts {
 			latest = max(latest, part.maxTime)
 		}
 		if h.bufferedMin > latest {
+			if e.replicaIdentityCleanupDueLocked() {
+				e.compactDiskHeadLocked()
+			}
 			return false, nil
 		}
 	}

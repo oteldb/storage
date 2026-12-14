@@ -3,18 +3,76 @@ package engine
 import (
 	"slices"
 
+	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/signal"
 )
 
+// replicaRetiredIdentities marks head ordinals with coverage in a readable part.
+type replicaRetiredIdentities struct {
+	bits  []uint64
+	count int
+}
+
+func (r *replicaRetiredIdentities) has(ref uint32) bool {
+	word := int(ref / 64)
+	return word < len(r.bits) && r.bits[word]&(1<<(ref%64)) != 0
+}
+
+func (r *replicaRetiredIdentities) add(ref uint32) {
+	word := int(ref / 64)
+	if n := word + 1 - len(r.bits); n > 0 {
+		r.bits = slices.Grow(r.bits, n)[:word+1]
+	}
+	r.bits[word] |= 1 << (ref % 64)
+	r.count++
+}
+
+func (r *replicaRetiredIdentities) revive(ref uint32) {
+	if !r.has(ref) {
+		return
+	}
+	r.bits[ref/64] &^= 1 << (ref % 64)
+	r.count--
+	if r.count == 0 {
+		*r = replicaRetiredIdentities{}
+	}
+}
+
+func (h *head) hasUnprovedEmptyIdentities() bool {
+	return h.series.Len() != len(h.samples)+h.replicaRetired.count
+}
+
+func (e *Engine) replicaIdentityCleanupDueLocked() bool {
+	h := e.head
+	dead := h.replicaRetired.count
+	if dead == 0 {
+		return false
+	}
+	total := h.series.Len()
+	if h.bytes == 0 || dead >= total-dead || e.residentHeadOverBudgetLocked() {
+		return true
+	}
+	// Interned symbols and postings are shared by many identities. Use their
+	// average cost to trigger cleanup, while admission charges the full index.
+	estimatedDead := buildbudget.Mul(h.ownedIdentityBytes(), int64(dead)) / int64(total)
+	return estimatedDead >= min(32<<20, max(e.cfg.ResidentHeadBytes/16, 1))
+}
+
 // finishDiskReplicaTrimLocked reclaims drained samples even when a later proof failed.
 // Writer/state ownership excludes appenders; head read plans already own their copies.
-func (e *Engine) finishDiskReplicaTrimLocked(before int64) {
+func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool) {
 	h := e.head
 	h.recountBytes()
 	h.replicaTrimmedBytes += max(before-h.bytes, 0)
+	deferIdentities := !forceIdentities && h.bytes > 0 && e.cfg.Term != nil && e.term() == 0
 	for id, buf := range h.samples {
 		if len(buf.ts) == 0 {
 			delete(h.samples, id)
+			if deferIdentities {
+				ref, _ := h.series.Ref(id)
+				h.replicaRetired.add(ref)
+				h.buffers.set(h.stateRefs[ref], nil)
+			}
 		}
 	}
 	if h.bytes == 0 {
@@ -27,7 +85,9 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64) {
 	} else if h.replicaTrimmedBytes >= max(h.bytes/2, SampleBytes) {
 		h.repackReplicaSamples()
 	}
-	e.compactDiskHeadLocked()
+	if !deferIdentities || e.replicaIdentityCleanupDueLocked() {
+		e.compactDiskHeadLocked()
+	}
 }
 
 func (h *head) repackReplicaSamples() {

@@ -30,7 +30,7 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 	view := h.series.View()
 	// Exact trim removes only IDs already in durable parts. If cleanup also
 	// removes a head-only descriptor without samples, recount the membership.
-	rebuild = view.Len() != len(h.samples)
+	rebuild = h.hasUnprovedEmptyIdentities()
 	count, idAt := view.Len(), view.ID
 	if len(h.samples) <= maxReplicaTrimOrderIDs {
 		ids := slices.AppendSeq(make([]signal.SeriesID, 0, len(h.samples)), maps.Keys(h.samples))
@@ -44,8 +44,8 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 	}
 	defer func() {
 		if e.head == h {
-			rebuild = rebuild || h.series.Len() != len(h.samples)
-			e.finishDiskReplicaTrimLocked(h.bytes)
+			rebuild = rebuild || h.hasUnprovedEmptyIdentities()
+			e.finishDiskReplicaTrimLocked(h.bytes, rebuild || err != nil)
 		}
 	}()
 	var readers replicaTrimReaders
@@ -93,7 +93,14 @@ func captureReplicaTrimBatch(h *head, rows []replicaSampleProof, work []replicaT
 	for i := start; i < end; i++ {
 		id := idAt(i)
 		buf := h.samples[id]
-		if buf == nil || len(buf.ts) == 0 {
+		if buf == nil {
+			if ref, ok := h.series.Ref(id); ok && h.replicaRetired.has(ref) {
+				continue
+			}
+			empty = true
+			continue
+		}
+		if len(buf.ts) == 0 {
 			empty = true
 			continue
 		}

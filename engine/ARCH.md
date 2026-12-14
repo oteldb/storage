@@ -359,6 +359,12 @@ reach half the remaining head bytes, survivors move into a fresh arena and buffe
 pages return to the recycler. This also runs after partial proof errors, so one retained OOO row
 cannot pin every past generation. Writer/state ownership protects the swap; read plans own copies.
 
+Followers retain covered identities across partial trims, hiding the retired ordinals from head
+postings and reusing a descriptor if its series resumes. Cleanup runs when the head drains, half
+the registry is retired, estimated dead metadata reaches the smaller of 32 MiB and one-sixteenth
+of the resident head target, or the head hits pressure. Promotion and loss or replacement of
+readable parts discard retired entries before recounting membership. Admission includes retained metadata.
+
 Pruning builds the surviving registry-to-slot mapping off-lock. Tail registrations and revived
 series retain their slots at installation; only dead slots are cleared and recycled. Updates
 made while rebuilding therefore keep their watermarks, and a reused slot inherits no old bound.

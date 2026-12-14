@@ -7,8 +7,10 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-const headSlotBits = 8
-const headSlotSize = 1 << headSlotBits
+const (
+	headSlotBits = 8
+	headSlotSize = 1 << headSlotBits
+)
 
 type headWatermarkPage struct {
 	values [headSlotSize]int64
@@ -163,6 +165,9 @@ func (h *head) seriesState(id signal.SeriesID) headSeriesState {
 }
 
 func (h *head) setBuffer(id signal.SeriesID, ref uint32, buf *sampleBuf) {
+	if h.replicaRetired.count != 0 {
+		h.replicaRetired.revive(ref)
+	}
 	h.samples[id] = buf
 	h.buffers.set(h.stateRefs[ref], buf)
 }

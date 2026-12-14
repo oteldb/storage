@@ -369,6 +369,7 @@ func (e *Engine) compactDiskHeadLocked() {
 	h.nonStringLabels, h.stateRefs, h.slots = next.nonStringLabels, next.stateRefs, next.slots
 	h.valueScratch = next.valueScratch
 	h.descriptorProofs = descriptorProofs{}
+	h.replicaRetired = replicaRetiredIdentities{}
 	h.resetBuffers()
 	e.identityOrder.reset()
 }

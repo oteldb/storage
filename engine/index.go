@@ -646,6 +646,8 @@ type indexLoad struct {
 	dropped bool
 	// carried reports that parts holds flushed parts whose commit never landed.
 	carried bool
+	// replaced reports that a previous handle could no longer be reused.
+	replaced bool
 }
 
 // corruptLoadsBeforeWant is how many consecutive loads must find a part corrupt before the next one
@@ -791,6 +793,7 @@ func (e *Engine) readIndexLocked(ctx context.Context) (*indexLoad, []string, err
 
 		if p != previous {
 			opened = append(opened, p)
+			l.replaced = l.replaced || previous != nil
 		}
 		l.parts = append(l.parts, p)
 		// Only the parts that opened: a lost one left out is what keeps the next commit from also
@@ -970,6 +973,12 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		return err
 	}
 
+	// Retired head ordinals rely on the same numeric coverage staying readable.
+	// Discard them before counting membership in a catalog that may drop it.
+	if e.head.replicaRetired.count != 0 && (mode != loadReplica || e.term() != 0 ||
+		l.dropped || l.replaced || len(e.foreignParts) != 0) {
+		e.compactDiskHeadLocked()
+	}
 	seriesHistory := e.replicaLoadCacheLocked(mode, l)
 	e.adoptLoadLocked(l)
 

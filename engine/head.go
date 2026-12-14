@@ -49,6 +49,7 @@ type head struct {
 	buffers              headBuffers
 	memory, frozenMemory sampleArena
 	replicaTrimmedBytes  int64
+	replicaRetired       replicaRetiredIdentities
 
 	bytes         int64 // active buffered sample bytes (SampleBytes each)
 	detachedBytes int64 // resident samples held by the single in-flight flush
@@ -149,6 +150,7 @@ func (h *head) residentIdentityBytes() int64 {
 func (h *head) ownedIdentityBytes() int64 {
 	n := h.buildRetained + h.sym.SizeBytes() + h.series.SizeBytes() + h.post.SizeBytes() +
 		memsize.Slice(h.stateRefs) + memsize.Slice(h.encodedRefs) + memsize.Slice(h.descriptorProofs.bits) +
+		memsize.Slice(h.replicaRetired.bits) +
 		h.slots.sizeBytes() + memsize.Slice(h.valueScratch)
 	if h.nonStringLabels != nil {
 		n += memsize.Map(h.nonStringLabels)
@@ -636,6 +638,9 @@ func (h *head) resolveLocal(matchers []fetch.Matcher) []signal.SeriesID {
 	view := h.series.View()
 	var identity signal.Series
 	for _, ref := range h.encodedRefs {
+		if h.replicaRetired.has(ref) {
+			continue
+		}
 		if len(matchers) != 0 {
 			raw := view.EncodedDescriptor(int(ref))
 			if _, err := signal.DecodeSeriesInto(&identity, raw); err != nil {
@@ -700,6 +705,11 @@ func (h *head) resolvePostings(matchers []fetch.Matcher) []signal.SeriesID {
 }
 
 func (h *head) canonicalIDs(refs []signal.SeriesID) []signal.SeriesID {
+	if h.replicaRetired.count != 0 {
+		refs = slices.DeleteFunc(refs, func(ref signal.SeriesID) bool {
+			return h.replicaRetired.has(uint32(ref.Lo))
+		})
+	}
 	for i := range refs {
 		refs[i] = h.series.ID(uint32(refs[i].Lo))
 	}
