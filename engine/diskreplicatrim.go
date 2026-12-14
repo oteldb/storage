@@ -79,9 +79,15 @@ func proveReplicaTrim(ctx context.Context, parts []*part, id signal.SeriesID, pr
 
 func trimProvenReplicaSamples(buf *sampleBuf, proofs []replicaSampleProof) {
 	n := 0
+	ordered := ascendingInt64(buf.ts)
+	at := 0
 	for i, ts := range buf.ts {
-		at, found := slices.BinarySearchFunc(proofs, ts, func(p replicaSampleProof, t int64) int { return cmp.Compare(p.timestamp, t) })
-		if found && proofs[at].seen && !proofs[at].ambiguous {
+		if ordered {
+			at = advanceReplicaProof(proofs, at, ts)
+		} else {
+			at = searchReplicaProof(proofs, ts)
+		}
+		if at < len(proofs) && proofs[at].timestamp == ts && proofs[at].seen && !proofs[at].ambiguous {
 			continue
 		}
 		buf.ts[n], buf.values[n] = ts, buf.values[i]
@@ -187,11 +193,28 @@ func (r *replicaTrimReader) proveBlock(b int, rng rowRange, proofs []replicaSamp
 		}
 		r.block = b
 	}
-	for row := max(rng.start, lo); row < min(rng.end, hi); row++ {
-		offset := row - lo
+	start, end := max(rng.start, lo)-lo, min(rng.end, hi)-lo
+	if start >= end {
+		return nil
+	}
+	ordered := r.decoders[0] != nil && end-start > 1 && ascendingInt64(scratch.ts[start:end])
+	at := 0
+	if ordered {
+		// Seek to this block instead of walking proofs belonging to earlier blocks.
+		at = searchReplicaProof(proofs, scratch.ts[start])
+	}
+	for offset := start; offset < end; offset++ {
 		ts := r.desc[0].ConstInt64
 		if r.decoders[0] != nil {
 			ts = scratch.ts[offset]
+		}
+		if ordered {
+			at = advanceReplicaProof(proofs, at, ts)
+		} else {
+			at = searchReplicaProof(proofs, ts)
+		}
+		if at == len(proofs) || proofs[at].timestamp != ts {
+			continue
 		}
 		value := r.desc[1].ConstFloat64
 		if r.decoders[1] != nil {
@@ -201,17 +224,31 @@ func (r *replicaTrimReader) proveBlock(b int, rng rowRange, proofs []replicaSamp
 		if r.decoders[2] != nil {
 			sf = scratch.sf[offset]
 		}
-		noteReplicaSample(proofs, ts, value, sf)
+		markReplicaProof(&proofs[at], value, sf)
 	}
 	return nil
 }
 
 func noteReplicaSample(proofs []replicaSampleProof, ts int64, value, sf float64) {
-	at, found := slices.BinarySearchFunc(proofs, ts, func(p replicaSampleProof, t int64) int { return cmp.Compare(p.timestamp, t) })
-	if !found {
-		return
+	at := searchReplicaProof(proofs, ts)
+	if at < len(proofs) && proofs[at].timestamp == ts {
+		markReplicaProof(&proofs[at], value, sf)
 	}
-	proof := &proofs[at]
+}
+
+func searchReplicaProof(proofs []replicaSampleProof, ts int64) int {
+	at, _ := slices.BinarySearchFunc(proofs, ts, func(p replicaSampleProof, t int64) int { return cmp.Compare(p.timestamp, t) })
+	return at
+}
+
+func advanceReplicaProof(proofs []replicaSampleProof, at int, ts int64) int {
+	for at < len(proofs) && proofs[at].timestamp < ts {
+		at++
+	}
+	return at
+}
+
+func markReplicaProof(proof *replicaSampleProof, value, sf float64) {
 	if proof.value != math.Float64bits(value) || proof.sf != math.Float64bits(sf) {
 		proof.ambiguous = true
 		return

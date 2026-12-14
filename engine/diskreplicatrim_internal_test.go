@@ -129,6 +129,47 @@ func TestDiskReplicaRefreshRequiresUnambiguousPersistedSamples(t *testing.T) {
 	}
 }
 
+func TestTrimProvenReplicaSamplesOrder(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name        string
+		ts          []int64
+		wantTS      []int64
+		wantValues  []float64
+		wantWeights []float64
+	}{
+		{
+			"ordered",
+			[]int64{0, 1, 1, 2, 3, 5},
+			[]int64{0, 2, 3, 5},
+			[]float64{10, 40, 50, 60},
+			[]float64{1, 4, 5, 6},
+		},
+		{
+			"out of order",
+			[]int64{3, 1, 5, 1, 2, 0},
+			[]int64{3, 5, 2, 0},
+			[]float64{10, 30, 50, 60},
+			[]float64{1, 3, 5, 6},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			buf := sampleBuf{ts: tt.ts, values: []float64{10, 20, 30, 40, 50, 60}, sf: []float64{1, 2, 3, 4, 5, 6}}
+			proofs := []replicaSampleProof{
+				{timestamp: 1, seen: true},
+				{timestamp: 2, seen: true, ambiguous: true},
+				{timestamp: 3},
+				{timestamp: 4, seen: true},
+			}
+			trimProvenReplicaSamples(&buf, proofs)
+			require.Equal(t, tt.wantTS, buf.ts)
+			require.Equal(t, tt.wantValues, buf.values)
+			require.Equal(t, tt.wantWeights, buf.sf)
+		})
+	}
+}
+
 func TestDiskReplicaRetainsUnsupportedCoverageProofs(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"rolled part", "oversized series"} {
