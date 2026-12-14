@@ -55,7 +55,7 @@ func (e *Engine) replicaIdentityCleanupDueLocked() bool {
 	// Interned symbols and postings are shared by many identities. Use their
 	// average cost to trigger cleanup, while admission charges the full index.
 	estimatedDead := buildbudget.Mul(h.ownedIdentityBytes(), int64(dead)) / int64(total)
-	return estimatedDead >= min(32<<20, max(e.cfg.ResidentHeadBytes/16, 1))
+	return estimatedDead >= min(32<<20, max(e.residentHeadTarget()/16, 1))
 }
 
 // finishDiskReplicaTrimLocked reclaims drained samples even when a later proof failed.
@@ -98,7 +98,7 @@ func (h *head) repackReplicaSamples() {
 		next.initColumns(copyBuf, len(buf.ts))
 		copyBuf.ts = append(copyBuf.ts, buf.ts...)
 		copyBuf.values = append(copyBuf.values, buf.values...)
-		copyBuf.sf = slices.Clone(buf.sf)
+		copyBuf.setWeights(slices.Clone(buf.weights()))
 		samples[id] = copyBuf
 	}
 	old := h.memory

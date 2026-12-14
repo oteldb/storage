@@ -262,7 +262,7 @@ func TestDiskReplicaArenaRepackPreservesBitsAndOrder(t *testing.T) {
 	require.Equal(t, times, after.ts)
 	for i := range values {
 		require.Equal(t, math.Float64bits(values[i]), math.Float64bits(after.values[i]))
-		require.Equal(t, math.Float64bits(weights[i]), math.Float64bits(after.sf[i]))
+		require.Equal(t, math.Float64bits(weights[i]), math.Float64bits(after.weights()[i]))
 	}
 	newest, seen := e.head.watermark(s.Hash())
 	require.True(t, seen)

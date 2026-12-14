@@ -101,22 +101,28 @@ func (h *head) identityMaterializationBytes(id signal.SeriesID) int64 {
 	return 0
 }
 
-func (h *head) identityCount() int {
+func (h *head) identityCount(omitRetired bool) int {
 	n := h.series.Len()
+	if omitRetired {
+		n -= h.replicaRetired.count
+	}
 	if h.frozen != nil {
-		n += h.frozen.identityCount()
+		n += h.frozen.identityCount(omitRetired)
 	}
 	return n
 }
 
-func (h *head) identityIDs() []signal.SeriesID {
-	ids := make([]signal.SeriesID, 0, h.identityCount())
+func (h *head) identityIDs(omitRetired bool) []signal.SeriesID {
+	ids := make([]signal.SeriesID, 0, h.identityCount(omitRetired))
 	view := h.series.View()
 	for i := range view.Len() {
-		ids = append(ids, view.ID(i))
+		// An unchanged readable catalog already contributes the covered IDs.
+		if !omitRetired || !h.replicaRetired.has(uint32(i)) {
+			ids = append(ids, view.ID(i))
+		}
 	}
 	if h.frozen != nil {
-		ids = append(ids, h.frozen.identityIDs()...)
+		ids = append(ids, h.frozen.identityIDs(omitRetired)...)
 	}
 	slices.SortFunc(ids, signal.SeriesID.Compare)
 	return slices.Compact(ids)

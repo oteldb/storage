@@ -399,7 +399,7 @@ func (b *headPartBuilder) flushRun() error {
 	}
 	for _, entry := range b.entries {
 		buf := entry.buf
-		ts, values, sf := buf.ts, buf.values, buf.sf
+		ts, values, sf := buf.ts, buf.values, buf.weights()
 		if !entry.ordered {
 			ts, values, sf = sortedWindow(buf, minInt64, maxInt64, nil)
 		}

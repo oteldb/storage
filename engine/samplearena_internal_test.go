@@ -35,9 +35,9 @@ func TestSampleArenaBuffersDoNotOverlap(t *testing.T) {
 		for j := range 4 {
 			require.EqualValues(t, i*4+j, b.ts[j])
 			require.Equal(t, uint64(i*4+j), math.Float64bits(b.values[j]))
-			require.Equal(t, math.Float64bits(1), math.Float64bits(b.sf[j]))
+			require.Equal(t, math.Float64bits(1), math.Float64bits(b.weights()[j]))
 		}
-		require.Equal(t, math.Float64bits(2), math.Float64bits(b.sf[4]))
+		require.Equal(t, math.Float64bits(2), math.Float64bits(b.weights()[4]))
 	}
 }
 
@@ -139,7 +139,7 @@ func TestSampleArenaRecyclerBound(t *testing.T) {
 	}
 	for range (sampleFreeHeaderPages + 3) * sampleHeaderPageSize {
 		b := a.buffer()
-		b.sf = []float64{2}
+		b.setWeights([]float64{2})
 	}
 	a.release()
 	require.Nil(t, a.headers)

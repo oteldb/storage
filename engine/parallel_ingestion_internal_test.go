@@ -58,8 +58,8 @@ func TestColdBatchPublishesHeadersAtomically(t *testing.T) {
 		r := <-done
 		require.NoError(t, r.err)
 		require.Equal(t, 2, r.result.Accepted)
-		require.Equal(t, []float64{2}, e.head.samples[a.Hash()].sf)
-		require.Nil(t, e.head.samples[b.Hash()].sf)
+		require.Equal(t, []float64{2}, e.head.samples[a.Hash()].weights())
+		require.Nil(t, e.head.samples[b.Hash()].weights())
 	})
 }
 

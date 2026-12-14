@@ -248,3 +248,24 @@ func (c *diskSeriesCache) sizeBytes() int64 {
 	}
 	return c.bytes.Load()
 }
+
+// takeEmptyBuckets transfers bucket capacity after all keys and proofs have expired.
+func (c *diskSeriesCache) takeEmptyBuckets(old *diskSeriesCache) {
+	if c == nil || old == nil || len(c.shards) != len(old.shards) || c.maxBuckets != old.maxBuckets {
+		return
+	}
+	for i := range c.shards {
+		prev, next := &old.shards[i], &c.shards[i]
+		prev.mu.Lock()
+		next.buckets, prev.buckets = prev.buckets, nil
+		prev.count = 0
+		bytes := memsize.Slice(next.buckets)
+		old.bytes.Add(-bytes)
+		prev.mu.Unlock()
+		for j := range next.buckets {
+			b := &next.buckets[j]
+			b.used, b.next, b.lineage, b.published = 0, 0, 0, 0
+		}
+		c.bytes.Add(bytes)
+	}
+}

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"math"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,18 +25,18 @@ func TestBuildFlushColumns(t *testing.T) {
 		{name: "empty buffers", samples: map[signal.SeriesID]*sampleBuf{a: {}}},
 		{name: "ordered", samples: map[signal.SeriesID]*sampleBuf{a: {ts: []int64{1, 2, 3}, values: []float64{10, 20, 30}}},
 			ids: []signal.SeriesID{a, a, a}, ts: []int64{1, 2, 3}, values: []float64{10, 20, 30}},
-		{name: "out of order", samples: map[signal.SeriesID]*sampleBuf{a: {ts: []int64{3, 1, 2}, values: []float64{30, 10, 20}, sf: []float64{3, 1, 2}}},
+		{name: "out of order", samples: map[signal.SeriesID]*sampleBuf{a: {ts: []int64{3, 1, 2}, values: []float64{30, 10, 20}, sf: new([]float64{3, 1, 2})}},
 			ids: []signal.SeriesID{a, a, a}, ts: []int64{1, 2, 3}, values: []float64{10, 20, 30}, weights: []float64{1, 2, 3}},
 		{name: "duplicate timestamps", samples: map[signal.SeriesID]*sampleBuf{a: {ts: []int64{2, 1, 1}, values: []float64{20, 11, 12}}},
 			ids: []signal.SeriesID{a, a, a}, ts: []int64{1, 1, 2}, values: []float64{11, 12, 20}},
 		{name: "series order and late weights", samples: map[signal.SeriesID]*sampleBuf{
-			b: {ts: []int64{3, 4}, values: []float64{30, 40}, sf: []float64{1, 5}},
+			b: {ts: []int64{3, 4}, values: []float64{30, 40}, sf: new([]float64{1, 5})},
 			a: {ts: []int64{1, 2}, values: []float64{10, 20}}},
 			ids: []signal.SeriesID{a, a, b, b}, ts: []int64{1, 2, 3, 4}, values: []float64{10, 20, 30, 40}, weights: []float64{1, 1, 1, 5}},
 		{name: "unweighted suffix", samples: map[signal.SeriesID]*sampleBuf{
-			a: {ts: []int64{1}, values: []float64{10}, sf: []float64{2}}, b: {ts: []int64{2}, values: []float64{20}}},
+			a: {ts: []int64{1}, values: []float64{10}, sf: new([]float64{2})}, b: {ts: []int64{2}, values: []float64{20}}},
 			ids: []signal.SeriesID{a, b}, ts: []int64{1, 2}, values: []float64{10, 20}, weights: []float64{2, 1}},
-		{name: "explicit unit weights", samples: map[signal.SeriesID]*sampleBuf{a: {ts: []int64{1, 2}, values: []float64{10, 20}, sf: []float64{1, 1}}},
+		{name: "explicit unit weights", samples: map[signal.SeriesID]*sampleBuf{a: {ts: []int64{1, 2}, values: []float64{10, 20}, sf: new([]float64{1, 1})}},
 			ids: []signal.SeriesID{a, a}, ts: []int64{1, 2}, values: []float64{10, 20}},
 		{name: "shared source buffers", samples: map[signal.SeriesID]*sampleBuf{a: shared, b: shared},
 			ids: []signal.SeriesID{a, a, b, b}, ts: []int64{1, 2, 1, 2}, values: []float64{10, 20, 10, 20}},
@@ -48,7 +47,7 @@ func TestBuildFlushColumns(t *testing.T) {
 			t.Parallel()
 			before := make(map[signal.SeriesID]sampleBuf, len(tt.samples))
 			for id, buf := range tt.samples {
-				before[id] = sampleBuf{ts: slices.Clone(buf.ts), values: slices.Clone(buf.values), sf: slices.Clone(buf.sf)}
+				before[id] = buf.clone()
 			}
 			got := buildFlushColumns(tt.samples)
 			if len(tt.ids) == 0 {

@@ -99,6 +99,9 @@ type Storage struct {
 	buildPool   *memlimit.Pool
 	flushMemory int64
 
+	metricHeadBudget  int64
+	metricHeadEngines atomic.Int64
+
 	admitMu sync.Mutex                           // guards admit
 	admit   map[signal.TenantID]*tenantAdmission // per-tenant admission state (rate valve + counters)
 	now     func() int64                         // unix-nano clock for admission and metric merge cutoffs; overridable in tests
@@ -173,6 +176,9 @@ func Open(ctx context.Context, o Options, opts ...Option) (*Storage, error) {
 		s.decodeBudget = engine.NewDecodeBudget(o.DecodeMemoryBytes)
 	}
 
+	if o.Cluster != nil && !o.ReadOnly && !o.Backend.IsEphemeral() && o.MetricResidentHeadBytes == 0 {
+		s.metricHeadBudget = memlimit.MetricHeadBudget()
+	}
 	s.maxQueryBytes = readbudget.ProcessShare(o.MaxQueryBytes)
 	s.recordReadAdmission = newRecordReadAdmission(o.MaxRecordReadBytes, s.maxQueryBytes)
 	s.recordDecodeCache = block.NewScanCache(o.RecordDecodeCacheBytes)
@@ -261,6 +267,7 @@ func Open(ctx context.Context, o Options, opts ...Option) (*Storage, error) {
 	s.obs.Logger(ctx).Info("storage opened",
 		zap.Bool("clustered", o.Cluster != nil),
 		zap.Bool("ephemeral", o.Durability == DurabilityEphemeral),
+		zap.Int64("metric_head_budget_bytes", s.metricHeadBudget),
 		zap.Duration("flush_interval", time.Duration(o.FlushInterval)))
 
 	return s, nil
@@ -1383,10 +1390,18 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 	}
 	cfg.RelaxRawMergeDuplicateOrder = fileBacked && s.opts.Cluster == nil &&
 		s.opts.MetricCompactionDuplicatePolicy != MetricCompactionDuplicateLastWriteWins
+	autoHead := cfg.DiskSeries && s.metricHeadBudget > 0
+	if autoHead {
+		s.metricHeadEngines.Add(1)
+		cfg.ResidentHeadTarget = s.metricHeadTarget
+	}
 	s.opts.applyMetricIngestionDefaults(&cfg)
 	e := engine.New(cfg)
 	if loadPrivate {
 		if err := e.LoadPartsUnclaimed(ctx); err != nil {
+			if autoHead {
+				s.metricHeadEngines.Add(-1)
+			}
 			//nolint:contextcheck // Releasing this WAL handle performs no context-dependent work.
 			return nil, errors.Join(err, e.CloseWAL())
 		}
@@ -1397,6 +1412,13 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 	s.tenants[tid] = e
 
 	return e, nil
+}
+
+// metricHeadTarget leaves space for every possible local shard of the first tenant.
+func (s *Storage) metricHeadTarget() int64 {
+	shards := int64(cluster.ShardCount(s.opts.Cluster.ShardsPerTenant))
+	engines := max(shards, s.metricHeadEngines.Load())
+	return max(s.metricHeadBudget/engines, 1)
 }
 
 // walFor returns a per-engine durable WAL writer rooted at [Options.WALDir]/prefix, or a nil writer

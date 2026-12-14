@@ -64,7 +64,7 @@ func TestHeadSlotsDetachReattachAndPrune(t *testing.T) {
 	state = h.seriesState(live.Hash())
 	require.Same(t, h.samples[live.Hash()], state.buffer)
 	require.Equal(t, []int64{0, 1}, state.buffer.ts)
-	require.Equal(t, []float64{1, 3}, state.buffer.sf)
+	require.Equal(t, []float64{1, 3}, state.buffer.weights())
 	require.EqualValues(t, 1, state.newest)
 
 	snap := h.series.View()

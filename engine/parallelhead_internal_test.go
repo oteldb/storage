@@ -106,8 +106,8 @@ func TestParallelBatchVisibility(t *testing.T) {
 	for _, s := range series {
 		require.Equal(t, []int64{1, 2}, headTS(e.head, s))
 	}
-	require.Equal(t, []float64{1, 2}, e.head.samples[ids[0]].sf)
-	require.Nil(t, e.head.samples[ids[1]].sf)
+	require.Equal(t, []float64{1, 2}, e.head.samples[ids[0]].weights())
+	require.Nil(t, e.head.samples[ids[1]].weights())
 }
 
 func TestParallelWALFailureAndFreshIdentity(t *testing.T) {

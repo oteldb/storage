@@ -78,6 +78,15 @@ func MergeShare(configured int64, concurrency int) int64 {
 	return budget / int64(max(concurrency, 1))
 }
 
+// MetricHeadBudget is the clustered metric head pressure budget for this process.
+func MetricHeadBudget() int64 {
+	limit := Bytes()
+	if bound := detected(); bound > 0 {
+		limit = min(limit, bound)
+	}
+	return limit / 3
+}
+
 // QueryShare is how many bytes one query may read before it is refused, derived from the process
 // budget the same way [MergeShare] derives the merge allowance.
 //

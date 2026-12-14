@@ -2,7 +2,6 @@ package engine
 
 import (
 	"math"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,7 +33,7 @@ func TestStreamedHeadMatchesFlatRows(t *testing.T) {
 			buf.appendSample(ts, float64(row), weight)
 		}
 		samples[s.Hash()] = buf
-		before[s.Hash()] = sampleBuf{ts: slices.Clone(buf.ts), values: slices.Clone(buf.values), sf: slices.Clone(buf.sf)}
+		before[s.Hash()] = buf.clone()
 	}
 	type row struct {
 		ts            int64

@@ -250,7 +250,8 @@ type Options struct {
 	// MetricPackedWAL packs singleton references to confirmed descriptors in the local WAL.
 	// Requires a standalone separate-series engine with fixed pressure rotation and a WAL.
 	MetricPackedWAL bool
-	// MetricResidentHeadBytes is the disk-index mode's resident-head pressure target. Zero uses 128 MiB.
+	// MetricResidentHeadBytes overrides the disk-index resident head target per engine.
+	// Zero uses a share of the node budget in a cluster and 128 MiB otherwise.
 	// One atomic append may exceed the target; pressure flushes happen before subsequent writes.
 	MetricResidentHeadBytes int64
 	// MetricHeadRotationBytes sets a separate active head target for two frozen generations.

@@ -45,7 +45,11 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 	cfg.AsyncPressureFlush = true
 	cfg.PressureGenerations = o.metricPressureGenerations()
 	if cfg.PressureGenerations == 2 {
-		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, o.metricResidentHeadBytes()/2)
+		head := o.metricResidentHeadBytes()
+		if cfg.ResidentHeadTarget != nil {
+			head = cfg.ResidentHeadTarget()
+		}
+		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, max(head/2, 1))
 		cfg.PackedWAL = o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
 	}
 }

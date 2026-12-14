@@ -71,7 +71,8 @@ func (e *Engine) trimRecentBelow(cutoff int64) {
 			continue
 		}
 
-		rbuf.ts, rbuf.values, rbuf.sf = ts, vals, sf
+		rbuf.ts, rbuf.values = ts, vals
+		rbuf.setWeights(sf)
 
 		if ts[0] < e.recentMin {
 			e.recentMin = ts[0]
@@ -98,14 +99,14 @@ func trimBufBelow(rbuf *sampleBuf, cutoff int64) (ts []int64, vals, sf []float64
 	case 0:
 		return nil, nil, nil
 	case len(rbuf.ts):
-		return rbuf.ts, rbuf.values, rbuf.sf
+		return rbuf.ts, rbuf.values, rbuf.weights()
 	}
 
 	ts = make([]int64, 0, keep)
 	vals = make([]float64, 0, keep)
 
-	hasSF := rbuf.sf != nil
-	if hasSF {
+	weights := rbuf.weights()
+	if weights != nil {
 		sf = make([]float64, 0, keep)
 	}
 
@@ -117,8 +118,8 @@ func trimBufBelow(rbuf *sampleBuf, cutoff int64) (ts []int64, vals, sf []float64
 		ts = append(ts, rbuf.ts[i])
 		vals = append(vals, rbuf.values[i])
 
-		if hasSF {
-			sf = append(sf, rbuf.sf[i])
+		if weights != nil {
+			sf = append(sf, weights[i])
 		}
 	}
 

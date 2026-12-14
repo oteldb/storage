@@ -121,7 +121,7 @@ func buildFlushColumns(samples map[signal.SeriesID]*sampleBuf) *flushColumns {
 		if len(buf.ts) > 0 {
 			ids = append(ids, id)
 			rows += len(buf.ts)
-			weighted = weighted || slices.ContainsFunc(buf.sf, func(w float64) bool { return w != 1 })
+			weighted = weighted || slices.ContainsFunc(buf.weights(), func(w float64) bool { return w != 1 })
 		}
 	}
 
@@ -144,7 +144,7 @@ func buildFlushColumns(samples map[signal.SeriesID]*sampleBuf) *flushColumns {
 	for _, id := range ids {
 		buf := samples[id]
 
-		ts, values, sf := buf.ts, buf.values, buf.sf
+		ts, values, sf := buf.ts, buf.values, buf.weights()
 		if !ascendingInt64(ts) {
 			ts, values, sf = sortedWindow(buf, minInt64, maxInt64, nil)
 		}

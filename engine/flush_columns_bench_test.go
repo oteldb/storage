@@ -23,7 +23,7 @@ func BenchmarkBuildFlushColumns(b *testing.B) {
 			for i := range tc.series {
 				buf := &sampleBuf{ts: make([]int64, tc.points), values: make([]float64, tc.points)}
 				if tc.weighted {
-					buf.sf = make([]float64, tc.points)
+					buf.setWeights(make([]float64, tc.points))
 				}
 				for j := range tc.points {
 					buf.ts[j] = int64(j)
@@ -32,7 +32,7 @@ func BenchmarkBuildFlushColumns(b *testing.B) {
 					}
 					buf.values[j] = float64(j)
 					if tc.weighted {
-						buf.sf[j] = float64(1 + j%2)
+						buf.weights()[j] = float64(1 + j%2)
 					}
 				}
 				samples[signal.SeriesID{Hi: uint64(i * 31), Lo: uint64(i)}] = buf

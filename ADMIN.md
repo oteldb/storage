@@ -114,8 +114,11 @@ with native ranged reads use shared descriptor runs. Existing and clustered cata
 respective persisted or part-local layouts.
 Descriptor builds use the shared build pool. With a small pool, a flush can wait for workspace
 held by a merge. `BuildMemoryBytes` controls the total workspace available for concurrent builds.
-Its `MetricResidentHeadBytes` target defaults to 128 MiB; a write flushes an over-target head before
-admission, while one atomic batch may exceed the target. `MetricSeriesCacheBytes` separately bounds
+The `MetricResidentHeadBytes` pressure target defaults to 128 MiB on a standalone node. A durable
+clustered store divides one third of the detected process memory budget by the greater of its
+configured shard count and its open disk-backed metric engines. An explicit target remains per
+engine. Writes apply pressure maintenance before admission. An atomic append can exceed its
+target. `MetricSeriesCacheBytes` separately bounds
 the historical ID/watermark cache per engine (512 MiB default, allocated on demand; negative disables).
 The `storage_cache_bytes`, `storage_cache_requests_total` and `storage_cache_evictions_total`
 instruments expose it as `cache="metric_series_history"`, with the tenant and shard labels.

@@ -80,7 +80,7 @@ func TestHeadRunSealsAtCapacityAndClearsPointers(t *testing.T) {
 		entries: make([]headRunEntry, 0, 1), partRefs: make([]uint32, 0, 1)}
 	require.NoError(t, b.reserve(b.target))
 	defer func() { b.release() }()
-	first := &sampleBuf{ts: []int64{2, 1}, values: []float64{20, 10}, sf: []float64{2, 3}}
+	first := &sampleBuf{ts: []int64{2, 1}, values: []float64{20, 10}, sf: new([]float64{2, 3})}
 	second := &sampleBuf{ts: []int64{3, 4}, values: []float64{30, 40}}
 	for i, buf := range []*sampleBuf{first, second} {
 		id := series[i].Hash()

@@ -131,8 +131,8 @@ identity owner and installs an empty active owner. New registrations use only th
 queries resolve both owners and deduplicate canonical IDs. Registry pointer changes invalidate
 in-flight lookup snapshots. Frozen descriptors supply flush encoding without active-index growth.
 Combined resident pressure charges both identity owners plus active/frozen samples and pending
-preparations; shared historical caches retain their independent budget. Target and queue depth stay
-unchanged. Before catalog publication, accepted frozen watermarks populate the historical cache in
+preparations. A clustered facade can provide a changing share of its node budget. Historical
+caches retain their independent budget. Before catalog publication, accepted frozen watermarks populate the historical cache in
 256-series state-lock windows, allowing unrelated writers between batches. Delayed historical reads
 cannot replace a newer active/frozen watermark. No per-sample cache write or active-registry rebuild
 is required; disabled caches skip this pass.

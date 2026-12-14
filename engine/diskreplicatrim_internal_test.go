@@ -123,7 +123,7 @@ func TestDiskReplicaRefreshRequiresUnambiguousPersistedSamples(t *testing.T) {
 			if tc.name == "weighted tail" {
 				buf := replica.head.samples[s.Hash()]
 				require.Equal(t, []int64{95}, buf.ts)
-				require.Equal(t, []float64{4}, buf.sf, "retaining an OOO tail preserves its aligned weight")
+				require.Equal(t, []float64{4}, buf.weights(), "retaining an OOO tail preserves its aligned weight")
 			}
 		})
 	}
@@ -155,7 +155,7 @@ func TestTrimProvenReplicaSamplesOrder(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			buf := sampleBuf{ts: tt.ts, values: []float64{10, 20, 30, 40, 50, 60}, sf: []float64{1, 2, 3, 4, 5, 6}}
+			buf := sampleBuf{ts: tt.ts, values: []float64{10, 20, 30, 40, 50, 60}, sf: new([]float64{1, 2, 3, 4, 5, 6})}
 			proofs := []replicaSampleProof{
 				{timestamp: 1, seen: true},
 				{timestamp: 2, seen: true, ambiguous: true},
@@ -165,7 +165,7 @@ func TestTrimProvenReplicaSamplesOrder(t *testing.T) {
 			trimProvenReplicaSamples(&buf, proofs)
 			require.Equal(t, tt.wantTS, buf.ts)
 			require.Equal(t, tt.wantValues, buf.values)
-			require.Equal(t, tt.wantWeights, buf.sf)
+			require.Equal(t, tt.wantWeights, buf.weights())
 		})
 	}
 }
@@ -414,7 +414,7 @@ func TestDiskReplicaRefreshRechecksBackfillAfterFutureOnlyHead(t *testing.T) {
 	require.NotNil(t, buf)
 	require.Equal(t, []int64{120, 130}, buf.ts)
 	require.Equal(t, []float64{3, 4}, buf.values)
-	require.Equal(t, []float64{4, 5}, buf.sf)
+	require.Equal(t, []float64{4, 5}, buf.weights())
 
 	replica.head.registerSeries(benchSeries(2))
 	require.Equal(t, 2, replica.SeriesCount())
