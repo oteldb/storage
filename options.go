@@ -263,7 +263,9 @@ type Options struct {
 
 	// FlushInterval is the periodic cadence for flushing heads and running compaction and
 	// retention. A durable store defaults to one minute when this is zero. Size-triggered
-	// flushes can happen earlier. A negative value leaves maintenance to [Admin].
+	// flushes can happen earlier. A periodic tick defers a metric head younger than half the
+	// interval to avoid draining a nearly empty head just after a size-triggered flush.
+	// A negative value leaves maintenance to [Admin].
 	// Ephemeral in-memory stores have no default flush interval.
 	FlushInterval int64 // nanoseconds
 
