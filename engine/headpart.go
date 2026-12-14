@@ -126,6 +126,11 @@ func (e *Engine) streamHeadSerial(
 	for _, buf := range samples {
 		expected += len(buf.ts)
 	}
+	if b.input != nil {
+		for _, buf := range b.input.following {
+			expected += len(buf.ts)
+		}
+	}
 	reserveOrder := func(bytes int64) error {
 		if needed := max(b.reservationFloor, buildbudget.Add(b.baseBytes(), bytes)); needed > b.reserved {
 			return b.reservePhase(needed, "order")
@@ -133,24 +138,27 @@ func (e *Engine) streamHeadSerial(
 		return nil
 	}
 	order, err := e.prepareDetachedOrder(ctx, samples, reserveOrder, input...)
-	if err == nil {
-		b.orderWorkspace = order.workspace
-		b.view = order.view
-		if err := b.reserveHeadShape(ctx, samples, order); err != nil {
-			return nil, 0, err
-		}
-		err = walkIdentityOrder(ctx, order.view, order.runs, func(id signal.SeriesID, ref uint32) error {
-			buf := samples[id]
-			if buf == nil || len(buf.ts) == 0 {
-				return nil
-			}
-			return b.add(ref, buf)
-		})
-	}
-	if err == nil {
-		err = b.flushRun()
-	}
 	if err != nil {
+		return nil, 0, err
+	}
+	b.orderWorkspace, b.view = order.workspace, order.view
+	if err := b.reserveHeadShape(ctx, samples, order); err != nil {
+		return nil, 0, err
+	}
+	if err := walkIdentityOrder(ctx, order.view, order.runs, func(id signal.SeriesID, ref uint32) error {
+		buf := samples[id]
+		if buf == nil || len(buf.ts) == 0 {
+			return nil
+		}
+		var followingRows int
+		if next := b.followingBuffer(id); next != nil {
+			followingRows = len(next.ts)
+		}
+		return b.addRun(ref, buf, followingRows)
+	}); err != nil {
+		return nil, 0, err
+	}
+	if err := b.flushRun(); err != nil {
 		return nil, 0, err
 	}
 	if b.rows != expected {
@@ -161,6 +169,13 @@ func (e *Engine) streamHeadSerial(
 	}
 	completed = true
 	return b.parts, b.rows, nil
+}
+
+func (b *headPartBuilder) followingBuffer(id signal.SeriesID) *sampleBuf {
+	if b.input == nil {
+		return nil
+	}
+	return b.input.following[id]
 }
 
 func (b *headPartBuilder) baseBytes() int64 {
@@ -297,6 +312,10 @@ func (b *headPartBuilder) tryMetadataGrowth(rounded, exact int64) bool {
 }
 
 func (b *headPartBuilder) add(ref uint32, buf *sampleBuf) error {
+	return b.addRun(ref, buf, 0)
+}
+
+func (b *headPartBuilder) addRun(ref uint32, buf *sampleBuf, followingRows int) error {
 	if len(b.entries) == cap(b.entries) {
 		if err := b.flushRun(); err != nil {
 			return err
@@ -336,9 +355,10 @@ func (b *headPartBuilder) add(ref uint32, buf *sampleBuf) error {
 			return err
 		}
 	}
-	estimate := buildbudget.Add(b.estimate(len(b.entries)+1, encoded, materialized, len(buf.ts), sorting), identityWorkspace)
+	rows := len(buf.ts) + followingRows
+	estimate := buildbudget.Add(b.estimate(len(b.entries)+1, encoded, materialized, rows, sorting), identityWorkspace)
 	maxRows := b.partRows()
-	if len(b.entries) > 0 && (estimate > b.target || maxRows > 0 && b.runRows+int64(len(buf.ts)) > int64(maxRows)) {
+	if len(b.entries) > 0 && (estimate > b.target || maxRows > 0 && b.runRows+int64(rows) > int64(maxRows)) {
 		if err := b.flushRun(); err != nil {
 			return err
 		}
@@ -347,7 +367,7 @@ func (b *headPartBuilder) add(ref uint32, buf *sampleBuf) error {
 		}
 	}
 	b.identities.Add(b.view, int(ref))
-	estimate = b.estimate(len(b.entries)+1, encoded, materialized, len(buf.ts), sorting)
+	estimate = b.estimate(len(b.entries)+1, encoded, materialized, rows, sorting)
 	if estimate > b.reserved {
 		if err := b.reserve(estimate); err != nil {
 			return err
@@ -356,10 +376,10 @@ func (b *headPartBuilder) add(ref uint32, buf *sampleBuf) error {
 	b.encoded = buildbudget.Add(b.encoded, encoded)
 	b.materialized = max(b.materialized, materialized)
 	b.sorting = max(b.sorting, sorting)
-	b.runRows = buildbudget.Add(b.runRows, int64(len(buf.ts)))
+	b.runRows = buildbudget.Add(b.runRows, int64(rows))
 	var work uint16
 	if b.plan != nil {
-		work = headEntryWork(encoded, materialized, sorting, identityWorkspace, int64(len(buf.ts)))
+		work = headEntryWork(encoded, materialized, sorting, identityWorkspace, int64(rows))
 	}
 	b.entries = append(b.entries, headRunEntry{buf: buf, ref: ref, ordered: ordered, work: work})
 	return nil
@@ -403,7 +423,7 @@ func (b *headPartBuilder) flushRun() error {
 		if !entry.ordered {
 			ts, values, sf = sortedWindow(buf, minInt64, maxInt64, nil)
 		}
-		if err := b.append(idToU128(b.view.ID(int(entry.ref))), entry.ref, ts, values, sf); err != nil {
+		if err := b.appendHeadRun(entry.ref, ts, values, sf); err != nil {
 			return err
 		}
 	}
@@ -426,7 +446,33 @@ func (b *headPartBuilder) flushRun() error {
 	return nil
 }
 
-func (b *headPartBuilder) append(id chunk.U128, ref uint32, ts []int64, values, sf []float64) error {
+func (b *headPartBuilder) appendHeadRun(ref uint32, ts []int64, values, sf []float64) error {
+	id := b.view.ID(int(ref))
+	key, following := idToU128(id), b.followingBuffer(id)
+	if following == nil {
+		return b.append(key, ref, ts, values, sf, true)
+	}
+	if len(ts) == 1 && len(following.ts) == 1 {
+		// Encode adjacent singleton generations in one group without allocating a joined run.
+		timestamps := [2]int64{ts[0], following.ts[0]}
+		points := [2]float64{values[0], following.values[0]}
+		var weights []float64
+		if sf != nil || following.sf != nil {
+			pair := [2]float64{1, bufSF(following, 0)}
+			if sf != nil {
+				pair[0] = sf[0]
+			}
+			weights = pair[:]
+		}
+		return b.append(key, ref, timestamps[:], points[:], weights, false)
+	}
+	if err := b.append(key, ref, ts, values, sf, false); err != nil {
+		return err
+	}
+	return b.append(key, ref, following.ts, following.values, following.sf, false)
+}
+
+func (b *headPartBuilder) append(id chunk.U128, ref uint32, ts []int64, values, sf []float64, singleRun bool) error {
 	chunkRows := b.e.cfg.MetricBlockRows
 	if chunkRows <= 0 {
 		chunkRows = DefaultMetricBlockRows
@@ -450,7 +496,7 @@ func (b *headPartBuilder) append(id chunk.U128, ref uint32, ts []int64, values, 
 			}
 			b.partRefs = append(b.partRefs, ref)
 		}
-		if err := b.writer.appendNumericRun(id, ts[lo:hi], values[lo:hi], weights, ts[hi-1], len(ts) == 1); err != nil {
+		if err := b.writer.appendNumericRun(id, ts[lo:hi], values[lo:hi], weights, ts[hi-1], singleRun && len(ts) == 1); err != nil {
 			return err
 		}
 		resident := buildbudget.Add(b.writer.residentBytes(), b.writer.w.FinishBytes())

@@ -1,0 +1,60 @@
+package engine
+
+import (
+	"context"
+	"time"
+
+	"github.com/oteldb/storage/backend"
+)
+
+func (e *Engine) tryBuildGenerationPairLocked(ctx context.Context, results chan<- generationResult) bool {
+	if len(e.pressureGenerations) != 2 || !e.cfg.SeparateSeries || !backend.StreamsWrites(e.cfg.Backend) {
+		return false
+	}
+	older, newer := e.pressureGenerations[0], e.pressureGenerations[1]
+	if older.building || older.ready || older.triedPair || newer.building || newer.ready ||
+		older.term != newer.term || newer.epoch <= older.epoch || newer.epoch-older.epoch != 1 ||
+		!newer.head.bufferedKnown || older.head.newest >= newer.head.bufferedMin ||
+		len(newer.head.samples) > len(older.head.samples) {
+		return false
+	}
+	older.building, newer.building, older.triedPair = true, true, true
+	go func() { results <- e.buildGenerationPair(ctx, older, newer) }()
+	return true
+}
+
+func (e *Engine) buildGenerationPair(ctx context.Context, older, newer *pressureGeneration) generationResult {
+	result := generationResult{generation: older, paired: newer}
+	// Reuse the older registry. A cold ID or unsorted tail falls back to
+	// independent builders without growing a union registry or copying rows.
+	for id, buf := range newer.head.samples {
+		if result.err = ctx.Err(); result.err != nil {
+			return result
+		}
+		first := older.head.samples[id]
+		if first == nil || len(first.ts) == 0 || !ascendingInt64(buf.ts) {
+			return result
+		}
+	}
+	start := time.Now()
+	active := e.pressure.generationBuilds.Add(1)
+	defer e.pressure.generationBuilds.Add(-1)
+	e.cfg.Obs.Flush.GenerationStarted(ctx, metricSignal, active > 1)
+	if e.pressure.beforeBuild != nil {
+		e.pressure.beforeBuild(older.epoch)
+	}
+	input := &headBuildInput{
+		names: older.names, index: older.head.series, frozen: older.head,
+		proofs: older.head.descriptorProofs, following: newer.head.samples,
+		retain: func(parts []*part) {
+			e.mu.LockState()
+			older.head.buildRetained = generationPartBytes(parts)
+			e.mu.UnlockState()
+		},
+	}
+	result.parts, result.rows, result.err = e.streamHeadSerial(ctx, older.head.samples, input)
+	if result.err == nil {
+		e.cfg.Obs.Flush.HeadPhase(ctx, "coalesce_frozen", time.Since(start))
+	}
+	return result
+}
