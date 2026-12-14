@@ -187,6 +187,9 @@ func (h *head) seriesState(id signal.SeriesID) headSeriesState {
 }
 
 func (h *head) setBuffer(id signal.SeriesID, ref uint32, buf *sampleBuf) {
+	if h.replicaRetired.count != 0 {
+		h.replicaRetired.revive(ref)
+	}
 	h.samples[id] = buf
 	h.buffers.set(h.stateRefs[ref], buf)
 }

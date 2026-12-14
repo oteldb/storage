@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/wal"
 )
@@ -20,6 +21,119 @@ func replicaArenaPages(arena sampleArena) (headers, numerics, rows int) {
 		numerics++
 	}
 	return headers, numerics, rows
+}
+
+func seedPartialReplicaTrim(t *testing.T) (owner, replica *Engine, series []signal.Series) {
+	t.Helper()
+	cfg := Config{Backend: backend.Memory(), Prefix: "replica-cleanup", DiskSeries: true}
+	owner = New(cfg)
+	cfg.Term = func() uint64 { return 0 }
+	replica = New(cfg)
+	t.Cleanup(func() {
+		owner.head.memory.release()
+		replica.head.memory.release()
+		require.NoError(t, owner.CloseWAL())
+		require.NoError(t, replica.CloseWAL())
+	})
+	for i := range 8 {
+		s := benchSeries(i)
+		series = append(series, s)
+		ts := int64(200)
+		if i < 2 {
+			ts = 100
+		}
+		payload := replicaSamplePayload(t, s, replicaTestSample{ts, 1, 1})
+		require.NoError(t, replica.ApplyReplicated(payload))
+		if i < 2 {
+			require.NoError(t, owner.ApplyReplicated(payload))
+		}
+	}
+	require.NoError(t, owner.Flush(t.Context()))
+	require.NoError(t, replica.RefreshReplica(t.Context()))
+	require.Equal(t, 6, replica.HeadSampleCount())
+	require.Equal(t, 2, replica.head.replicaRetired.count)
+	require.Len(t, replica.head.resolve(nil), 6, "retired identities are invisible in head postings")
+	require.Equal(t, 8, replica.SeriesCount(), "the disk parts still contain the retired series")
+	return owner, replica, series
+}
+
+func TestDiskReplicaBatchesIdentityCleanup(t *testing.T) {
+	t.Parallel()
+	owner, replica, series := seedPartialReplicaTrim(t)
+	id := series[0].Hash()
+	registry := replica.head.series
+	require.Nil(t, replica.head.seriesState(id).buffer, "the retired buffer cannot be reused")
+	future := replicaSamplePayload(t, series[0], replicaTestSample{300, 3, 1})
+	require.NoError(t, replica.ApplyReplicated(future))
+	require.Equal(t, 1, replica.head.replicaRetired.count)
+	require.Same(t, registry, replica.head.series)
+	require.Equal(t, []int64{300}, replica.head.samples[id].ts)
+	require.Contains(t, replica.head.resolve(nil), id, "reactivation makes the series visible")
+
+	for _, s := range series[2:6] {
+		require.NoError(t, owner.ApplyReplicated(replicaSamplePayload(t, s, replicaTestSample{200, 1, 1})))
+	}
+	require.NoError(t, owner.Flush(t.Context()))
+	require.NoError(t, replica.RefreshReplica(t.Context()))
+	require.NotSame(t, registry, replica.head.series, "the dead majority triggers cleanup")
+	require.Zero(t, replica.head.replicaRetired.count)
+	require.Equal(t, 3, replica.head.series.Len())
+	require.Equal(t, 3, replica.HeadSampleCount())
+	require.Equal(t, 8, replica.SeriesCount())
+}
+
+func TestDiskReplicaReclaimsDeferredIdentitiesUnderPressure(t *testing.T) {
+	t.Parallel()
+	_, replica, _ := seedPartialReplicaTrim(t)
+	replica.cfg.ResidentHeadBytes = replica.head.residentIdentityBytes() + replica.head.inFlightBytes() - 1
+	require.True(t, replica.residentHeadOverBudgetLocked())
+
+	payload := replicaSamplePayload(t, benchSeries(9), replicaTestSample{300, 1, 1})
+	require.NoError(t, replica.ApplyReplicated(payload))
+	require.Zero(t, replica.head.replicaRetired.count)
+	require.Equal(t, 7, replica.head.series.Len())
+	require.Equal(t, 7, replica.HeadSampleCount())
+}
+
+func TestDiskReplicaReclaimsDeferredIdentitiesAtMetadataBudget(t *testing.T) {
+	t.Parallel()
+	_, replica, _ := seedPartialReplicaTrim(t)
+	replica.cfg.ResidentHeadBytes = 2 * (replica.head.residentIdentityBytes() + replica.head.inFlightBytes())
+	require.False(t, replica.residentHeadOverBudgetLocked())
+
+	require.NoError(t, replica.RefreshReplica(t.Context()))
+	require.Zero(t, replica.head.replicaRetired.count)
+	require.Equal(t, 6, replica.head.series.Len())
+	require.Equal(t, 6, replica.HeadSampleCount())
+}
+
+func TestDiskReplicaReclaimsDeferredIdentitiesWhenPartIsRemoved(t *testing.T) {
+	t.Parallel()
+	owner, replica, series := seedPartialReplicaTrim(t)
+	ctx := t.Context()
+	ix, version, err := bucketindex.LoadVersioned(ctx, owner.cfg.Backend, owner.indexKey())
+	require.NoError(t, err)
+	require.Len(t, ix.Entries, 1)
+	ix.Entries = nil
+	_, err = ix.Save(ctx, owner.cfg.Backend, owner.indexKey(), version)
+	require.NoError(t, err)
+
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.Zero(t, replica.head.replicaRetired.count)
+	require.False(t, replica.head.series.Has(series[0].Hash()))
+	require.Equal(t, 6, replica.SeriesCount())
+}
+
+func TestDiskReplicaReclaimsDeferredIdentitiesOnPromotion(t *testing.T) {
+	t.Parallel()
+	_, replica, _ := seedPartialReplicaTrim(t)
+	replica.cfg.Term = func() uint64 { return 7 }
+
+	require.NoError(t, replica.Flush(t.Context()))
+	require.Zero(t, replica.head.replicaRetired.count)
+	require.Zero(t, replica.HeadSampleCount())
+	require.Equal(t, 8, replica.SeriesCount())
+	require.Len(t, replica.parts, 2, "promotion publishes the active tail alongside mirrored data")
 }
 
 func TestDiskReplicaRefreshReclaimsSampleArenas(t *testing.T) {
@@ -109,7 +223,7 @@ func TestDiskReplicaArenaCompactionAmortizesPartialDrains(t *testing.T) {
 		before := e.head.bytes
 		buf := e.head.samples[s.Hash()]
 		buf.ts, buf.values = buf.ts[:len(buf.ts)-10], buf.values[:len(buf.values)-10]
-		e.finishDiskReplicaTrimLocked(before)
+		e.finishDiskReplicaTrimLocked(before, false)
 		e.mu.Unlock()
 		if drain < 3 {
 			require.Same(t, original, e.head.memory.headers)

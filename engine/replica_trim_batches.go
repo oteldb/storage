@@ -22,12 +22,15 @@ type replicaTrimWork struct {
 }
 
 // trimReplicaBatchesLocked keeps the catalog pinned while exact proofs release the writer gate.
-func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) error {
+func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (rebuild bool, err error) {
 	h, term := e.head, e.term()
 	valid := func() bool {
 		return e.head == h && e.term() == term && e.flushing == nil && e.diskSeriesCompleteLocked()
 	}
 	view := h.series.View()
+	// Exact trim removes only IDs already in durable parts. If cleanup also
+	// removes a head-only descriptor without samples, recount the membership.
+	rebuild = h.hasUnprovedEmptyIdentities()
 	count, idAt := view.Len(), view.ID
 	if len(h.samples) <= maxReplicaTrimOrderIDs {
 		ids := slices.AppendSeq(make([]signal.SeriesID, 0, len(h.samples)), maps.Keys(h.samples))
@@ -35,13 +38,14 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) er
 			slices.SortFunc(ids, signal.SeriesID.Compare)
 			return ctx.Err()
 		}); err != nil {
-			return err
+			return false, err
 		}
 		count, idAt = len(ids), func(i int) signal.SeriesID { return ids[i] }
 	}
 	defer func() {
 		if e.head == h {
-			e.finishDiskReplicaTrimLocked(h.bytes)
+			rebuild = rebuild || h.hasUnprovedEmptyIdentities()
+			e.finishDiskReplicaTrimLocked(h.bytes, rebuild || err != nil)
 		}
 	}()
 	var readers replicaTrimReaders
@@ -49,7 +53,9 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) er
 	var rows []replicaSampleProof
 	work := make([]replicaTrimWork, 0, min(count, replicaTrimBatchSeries))
 	for next := 0; next < count && valid(); {
-		rows, work, next = captureReplicaTrimBatch(h, rows[:0], work[:0], next, count, idAt)
+		var empty bool
+		rows, work, next, empty = captureReplicaTrimBatch(h, rows[:0], work[:0], next, count, idAt)
+		rebuild = rebuild || empty
 		if len(work) == 0 {
 			break
 		}
@@ -74,30 +80,42 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) er
 		}
 		clear(work)
 		if err != nil {
-			return err
+			return rebuild || !valid(), err
 		}
 	}
-	return nil
+	return rebuild || !valid(), nil
 }
 
 func captureReplicaTrimBatch(h *head, rows []replicaSampleProof, work []replicaTrimWork, start, end int,
 	idAt func(int) signal.SeriesID,
-) ([]replicaSampleProof, []replicaTrimWork, int) {
+) ([]replicaSampleProof, []replicaTrimWork, int, bool) {
+	var empty bool
 	for i := start; i < end; i++ {
 		id := idAt(i)
 		buf := h.samples[id]
-		if buf == nil || len(buf.ts) == 0 || len(buf.ts) > maxReplicaTrimSamples {
+		if buf == nil {
+			if ref, ok := h.series.Ref(id); ok && h.replicaRetired.has(ref) {
+				continue
+			}
+			empty = true
+			continue
+		}
+		if len(buf.ts) == 0 {
+			empty = true
+			continue
+		}
+		if len(buf.ts) > maxReplicaTrimSamples {
 			continue
 		}
 		if len(rows)+len(buf.ts) > maxReplicaTrimSamples || len(work) == replicaTrimBatchSeries {
-			return rows, work, i
+			return rows, work, i, empty
 		}
 		offset := len(rows)
 		rows = slices.Grow(rows, len(buf.ts))[:offset+len(buf.ts)]
 		copyReplicaProofRows(rows[offset:], buf)
 		work = append(work, replicaTrimWork{id: id, buffer: buf, rowCount: len(buf.ts), offset: offset})
 	}
-	return rows, work, end
+	return rows, work, end, empty
 }
 
 func (h *head) applyReplicaTrimBatch(rows []replicaSampleProof, work []replicaTrimWork) {

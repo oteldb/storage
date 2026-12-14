@@ -27,11 +27,26 @@ type replicaSampleProof struct {
 
 // trimDiskReplicaLocked removes only unambiguous samples proved present in immutable parts.
 // The caller owns catalog, writer and state. Proofs release writer and state ownership in batches.
-func (e *Engine) trimDiskReplicaLocked(ctx context.Context) error {
+func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err error) {
 	if e.flushing != nil || !e.diskSeriesCompleteLocked() {
-		return nil
+		return false, nil
 	}
 	parts := e.readablePartsLocked()
+	h := e.head
+	// The buffered minimum stays conservative after trimming. Keep the cleanup
+	// path if the head also holds identities without sample buffers.
+	if h.bufferedKnown && !h.hasUnprovedEmptyIdentities() {
+		latest := minInt64
+		for _, part := range parts {
+			latest = max(latest, part.maxTime)
+		}
+		if h.bufferedMin > latest {
+			if e.replicaIdentityCleanupDueLocked() {
+				e.compactDiskHeadLocked()
+			}
+			return false, nil
+		}
+	}
 	for _, part := range parts {
 		part.acquire()
 	}

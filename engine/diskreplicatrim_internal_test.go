@@ -334,3 +334,90 @@ func TestDiskReplicaRefreshReusesColumnReads(t *testing.T) {
 	require.Zero(t, replica.HeadSampleCount())
 	require.LessOrEqual(t, be.Count(match)-before, 10, "a refresh keeps the column readers across series")
 }
+
+func TestDiskReplicaRefreshRetainsOnlyCurrentHistoricalCache(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	cfg := Config{Backend: backend.Memory(), Prefix: "replica-cache-history", DiskSeries: true, OOOWindow: 1}
+	owner, replica := New(cfg), New(cfg)
+	s := benchSeries(1)
+	payload := replicaSamplePayload(t, s, replicaTestSample{100, 1, 1})
+	require.NoError(t, owner.ApplyReplicated(payload))
+	require.NoError(t, owner.Flush(ctx))
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.NoError(t, replica.ApplyReplicated(payload))
+	cache := replica.head.disk.cache
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.Zero(t, replica.HeadSampleCount())
+	require.Equal(t, 1, replica.SeriesCount())
+	require.Same(t, cache, replica.head.disk.cache)
+	entry, ok := cache.get(s.Hash())
+	require.True(t, ok)
+	require.EqualValues(t, 100, entry.newest)
+	_, observed, ok := replica.HistoricalSeriesCacheStats()
+	require.True(t, ok)
+	require.Positive(t, observed.Hits)
+
+	require.NoError(t, owner.ApplyReplicated(replicaSamplePayload(t, s, replicaTestSample{200, 2, 1})))
+	require.NoError(t, owner.Flush(ctx))
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.NotSame(t, cache, replica.head.disk.cache)
+	_, after, ok := replica.HistoricalSeriesCacheStats()
+	require.True(t, ok)
+	require.GreaterOrEqual(t, after.Hits, observed.Hits)
+	accepted, err := replica.Append(s, 150, 3)
+	require.NoError(t, err)
+	require.False(t, accepted, "a newly published part invalidates an older cached watermark")
+}
+
+func TestDiskReplicaRefreshRecountsIdentityWithoutSamples(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	cfg := Config{Backend: backend.Memory(), Prefix: "replica-identity-only", DiskSeries: true}
+	owner, replica := New(cfg), New(cfg)
+	s := benchSeries(1)
+	payload := replicaSamplePayload(t, s, replicaTestSample{100, 1, 1})
+	require.NoError(t, owner.ApplyReplicated(payload))
+	require.NoError(t, owner.Flush(ctx))
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.NoError(t, replica.ApplyReplicated(payload))
+	replica.head.registerSeries(benchSeries(2))
+	require.Equal(t, 2, replica.SeriesCount())
+
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.Zero(t, replica.HeadSampleCount())
+	require.Equal(t, 1, replica.SeriesCount())
+}
+
+func TestDiskReplicaRefreshRechecksBackfillAfterFutureOnlyHead(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	cfg := Config{Backend: backend.Memory(), Prefix: "replica-future-head", DiskSeries: true}
+	owner, replica := New(cfg), New(cfg)
+	s := benchSeries(1)
+	covered := replicaSamplePayload(t, s, replicaTestSample{100, 1, 2}, replicaTestSample{110, 2, 3})
+	future := replicaSamplePayload(t, s, replicaTestSample{120, 3, 4}, replicaTestSample{130, 4, 5})
+	require.NoError(t, owner.ApplyReplicated(covered))
+	require.NoError(t, owner.Flush(ctx))
+
+	require.NoError(t, replica.ApplyReplicated(future))
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.Equal(t, 2, replica.HeadSampleCount())
+
+	require.NoError(t, replica.ApplyReplicated(covered))
+	require.Equal(t, 4, replica.HeadSampleCount())
+	require.NoError(t, replica.RefreshReplica(ctx))
+	buf := replica.head.samples[s.Hash()]
+	require.NotNil(t, buf)
+	require.Equal(t, []int64{120, 130}, buf.ts)
+	require.Equal(t, []float64{3, 4}, buf.values)
+	require.Equal(t, []float64{4, 5}, buf.sf)
+
+	replica.head.registerSeries(benchSeries(2))
+	require.Equal(t, 2, replica.SeriesCount())
+	require.NoError(t, replica.RefreshReplica(ctx))
+	require.Equal(t, 1, replica.SeriesCount(), "future-only trim still reclaims identity-only entries")
+}

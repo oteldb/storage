@@ -646,6 +646,8 @@ type indexLoad struct {
 	dropped bool
 	// carried reports that parts holds flushed parts whose commit never landed.
 	carried bool
+	// replaced reports that a previous handle could no longer be reused.
+	replaced bool
 }
 
 // corruptLoadsBeforeWant is how many consecutive loads must find a part corrupt before the next one
@@ -791,6 +793,7 @@ func (e *Engine) readIndexLocked(ctx context.Context) (*indexLoad, []string, err
 
 		if p != previous {
 			opened = append(opened, p)
+			l.replaced = l.replaced || previous != nil
 		}
 		l.parts = append(l.parts, p)
 		// Only the parts that opened: a lost one left out is what keeps the next commit from also
@@ -970,6 +973,13 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		return err
 	}
 
+	// Retired head ordinals rely on the same numeric coverage staying readable.
+	// Discard them before counting membership in a catalog that may drop it.
+	if e.head.replicaRetired.count != 0 && (mode != loadReplica || e.term() != 0 ||
+		l.dropped || l.replaced || len(e.foreignParts) != 0) {
+		e.compactDiskHeadLocked()
+	}
+	seriesHistory := e.replicaLoadCacheLocked(mode, l)
 	e.adoptLoadLocked(l)
 
 	// New head records belong to the generation past the recovered watermark; replay (which the
@@ -988,7 +998,7 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		return err
 	}
 	if e.cfg.DiskSeries {
-		if err := e.rebuildDiskStateLocked(ctx); err != nil {
+		if err := e.rebuildDiskStateUsing(ctx, seriesHistory); err != nil {
 			e.loadErr = err
 			return err
 		}
@@ -1027,6 +1037,17 @@ func (e *Engine) setRecoveryWALEpoch() {
 	e.cfg.WAL.SetEpoch(epoch)
 }
 
+// replicaLoadCacheLocked reuses watermarks only after probing the same local parts.
+func (e *Engine) replicaLoadCacheLocked(mode loadMode, l *indexLoad) *diskSeriesCache {
+	if mode != loadReplica || !e.cfg.DiskSeries || !e.diskSeriesCompleteLocked() ||
+		l.version != e.indexVersion || l.carried || len(l.lost) != 0 ||
+		len(l.ix.Wanted) != 0 || len(l.holes) != 0 || len(e.foreign) != 0 ||
+		!slices.Equal(e.parts, l.parts) {
+		return nil
+	}
+	return e.head.disk.cache
+}
+
 // RefreshReplica brings a replica node's view up to date with the shared object store: it
 // reconstructs the flushed parts from the bucket index and trims its head to the
 // still-unflushed window — samples a primary has already flushed (covered by a part) are
@@ -1051,16 +1072,11 @@ func (e *Engine) refreshReplicaLocked(ctx context.Context) error {
 	}
 
 	if e.cfg.DiskSeries {
-		if err := e.trimDiskReplicaLocked(ctx); err != nil {
-			return err
+		rebuild, err := e.trimDiskReplicaLocked(ctx)
+		if rebuild {
+			return errors.Join(err, e.rebuildDiskStateLocked(ctx))
 		}
-		for id, buf := range e.head.samples {
-			if len(buf.ts) == 0 {
-				delete(e.head.samples, id)
-			}
-		}
-		e.compactDiskHeadLocked()
-		return e.rebuildDiskStateLocked(ctx)
+		return err
 	}
 
 	// Each series is trimmed against its own newest flushed timestamp, not the newest in the part

@@ -351,10 +351,19 @@ A process-wide bounded recycler retains at most 512 numeric pages and 128 cleare
 Exact replica trim captures bounded batches of sample proofs under the writer gate and decodes
 immutable parts with the gate released. Catalog ownership keeps those parts pinned. Publication
 rechecks the ownership term and skips buffers changed by concurrent writes. Disk replica refresh
-releases an empty sample arena immediately. Once cumulative trimmed bytes
+reuses the historical cache after verifying the same catalog and readable part handles. Exact
+trim keeps the membership union because each removed series already has durable coverage.
+Cleanup of identity-only head entries or loss of the validated state still requires a recount.
+Disk replica refresh releases an empty sample arena immediately. Once cumulative trimmed bytes
 reach half the remaining head bytes, survivors move into a fresh arena and buffer map before old
 pages return to the recycler. This also runs after partial proof errors, so one retained OOO row
 cannot pin every past generation. Writer/state ownership protects the swap; read plans own copies.
+
+Followers retain covered identities across partial trims, hiding the retired ordinals from head
+postings and reusing a descriptor if its series resumes. Cleanup runs when the head drains, half
+the registry is retired, estimated dead metadata reaches the smaller of 32 MiB and one-sixteenth
+of the resident head target, or the head hits pressure. Promotion and loss or replacement of
+readable parts discard retired entries before recounting membership. Admission includes retained metadata.
 
 Pruning builds the surviving registry-to-slot mapping off-lock. Tail registrations and revived
 series retain their slots at installation; only dead slots are cleared and recycled. Updates

@@ -45,11 +45,27 @@ func newDiskHeadState() *diskHeadState {
 }
 
 func newDiskHeadStateWithCache(budget int64) *diskHeadState {
+	return newDiskHeadStateUsing(newDiskSeriesCache(budget))
+}
+
+func newDiskHeadStateUsing(cache *diskSeriesCache) *diskHeadState {
 	return &diskHeadState{
 		complete: true,
 		bloom:    newDiskHeadBloom(diskHeadBloomWords, diskHeadBloomMaxWords),
-		cache:    newDiskSeriesCache(budget),
+		cache:    cache,
 	}
+}
+
+func (e *Engine) newObservedDiskHeadState(previous *diskHeadState) *diskHeadState {
+	next := newDiskHeadStateWithCache(e.diskSeriesCacheBytes())
+	if next.cache != nil {
+		if previous != nil && previous.cache != nil && previous.cache.counters != nil {
+			next.cache.counters = previous.cache.counters
+		} else {
+			next.cache.counters = new([diskCacheShards]diskCacheCounters)
+		}
+	}
+	return next
 }
 
 type diskBloomSegment struct {
@@ -142,6 +158,10 @@ func (e *Engine) diskSeriesCountLocked() int64 { return e.head.cardinality() }
 // rebuildDiskStateLocked recounts the streaming union after a catalog lifecycle change.
 // The caller excludes writers and owns state; disk reads admit readers.
 func (e *Engine) rebuildDiskStateLocked(ctx context.Context) (err error) {
+	return e.rebuildDiskStateUsing(ctx, nil)
+}
+
+func (e *Engine) rebuildDiskStateUsing(ctx context.Context, cache *diskSeriesCache) (err error) {
 	if !e.cfg.DiskSeries {
 		return nil
 	}
@@ -154,7 +174,12 @@ func (e *Engine) rebuildDiskStateLocked(ctx context.Context) (err error) {
 		e.head.disk.complete = false
 		return nil
 	}
-	next := newDiskHeadStateWithCache(e.diskSeriesCacheBytes())
+	var next *diskHeadState
+	if cache != nil {
+		next = newDiskHeadStateUsing(cache)
+	} else {
+		next = e.newObservedDiskHeadState(e.head.disk)
+	}
 	headIDs := e.head.identityIDs()
 	parts := e.readablePartsLocked()
 	var watermarks []diskHeadEntry
@@ -344,6 +369,7 @@ func (e *Engine) compactDiskHeadLocked() {
 	h.nonStringLabels, h.stateRefs, h.slots = next.nonStringLabels, next.stateRefs, next.slots
 	h.valueScratch = next.valueScratch
 	h.descriptorProofs = descriptorProofs{}
+	h.replicaRetired = replicaRetiredIdentities{}
 	h.resetBuffers()
 	e.identityOrder.reset()
 }
