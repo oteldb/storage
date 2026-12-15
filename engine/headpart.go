@@ -469,7 +469,7 @@ func (b *headPartBuilder) appendHeadRun(ref uint32, ts []int64, values, sf []flo
 	if err := b.append(key, ref, ts, values, sf, false); err != nil {
 		return err
 	}
-	return b.append(key, ref, following.ts, following.values, following.sf, false)
+	return b.append(key, ref, following.ts, following.values, following.weights(), false)
 }
 
 func (b *headPartBuilder) append(id chunk.U128, ref uint32, ts []int64, values, sf []float64, singleRun bool) error {
