@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"hash/crc32"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,7 @@ import (
 	"github.com/oteldb/storage/backend/bucketindex"
 	backendfile "github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/query/fetch"
+	"github.com/oteldb/storage/signal"
 )
 
 func TestCompactSidxMixedParts(t *testing.T) {
@@ -194,6 +196,20 @@ func TestCompactSidxMultipleDictionaries(t *testing.T) {
 		require.True(t, found)
 		require.Equal(t, 1, rr.end-rr.start)
 	}
+	i := n/2 + 1
+	plan, err := reopened.planDiskQuery(ctx, fetch.Request{Start: 100, End: 200, Matchers: []fetch.Matcher{
+		{Name: []byte("instance"), Match: func(v signal.Value) bool { return string(v.Str()) == strconv.Itoa(i) }},
+	}}, true, false, false)
+	require.NoError(t, err)
+	id := benchSeries(i).Hash()
+	hint, ok := plan.compactHints[id]
+	require.True(t, ok)
+	require.NotZero(t, hint.digest)
+	rows, found, err := plan.lookupRange(ctx, last, id)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, 1, rows.end-rows.start)
+	plan.releaseParts()
 	reopened.cfg.MetricSeriesReferences = true
 	require.NoError(t, reopened.Merge(ctx, 0))
 	require.Len(t, reopened.parts, 1)

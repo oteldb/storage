@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"slices"
 
 	"github.com/go-faster/errors"
 
@@ -65,16 +66,29 @@ func (p *enginePlan) selectSharedDiskParts(ctx context.Context, r fetch.Request,
 		return err
 	}
 	defer p.selectionBudget.Release(64 << 10)
+	hasCompact := slices.ContainsFunc(p.liveParts, func(part *part) bool {
+		return part.index.paged != nil && part.index.paged.compact != nil
+	})
+	if hasCompact && p.reserveSelection(2*memsize.MapBase) == nil {
+		p.compactHints = make(map[signal.SeriesID]compactLookupHint)
+	}
 	// Every root is held by a pinned part for the whole plan lifetime.
-	err = snapshot.visit(ctx, r.Matchers, func(id signal.SeriesID, raw []byte) error {
+	err = snapshot.visitWithOrdinal(ctx, r.Matchers, func(id signal.SeriesID, raw []byte, hint compactLookupHint) error {
 		if _, exists := selected[id]; exists {
 			return nil
 		}
-		present, err := p.sharedNumericContains(ctx, id)
+		present, err := p.sharedNumericContains(ctx, id, hint)
 		if err != nil || !present {
 			return err
 		}
-		return p.addDiskSelection(selected, id, raw, withIdentity)
+		if err := p.addDiskSelection(selected, id, raw, withIdentity); err != nil {
+			return err
+		}
+		if p.compactHints != nil && len(p.compactHints) < indexPageEntries &&
+			p.reserveSelection(2*memsize.MapEntry[signal.SeriesID, compactLookupHint]()) == nil {
+			p.compactHints[id] = hint
+		}
+		return nil
 	})
 	if err != nil || !withMetadata {
 		return err
@@ -128,12 +142,12 @@ func (p *enginePlan) sharedQuerySnapshot() (*seriesSnapshot, error) {
 	return snapshot, nil
 }
 
-func (p *enginePlan) sharedNumericContains(ctx context.Context, id signal.SeriesID) (bool, error) {
+func (p *enginePlan) sharedNumericContains(ctx context.Context, id signal.SeriesID, hint compactLookupHint) (bool, error) {
 	for _, pt := range p.liveParts {
 		if pt.sharedSeries == nil {
 			continue
 		}
-		present, err := pt.index.has(pt.reader.ReaderContext(ctx), id)
+		_, present, err := pt.index.lookupWithCompactHint(pt.reader.ReaderContext(ctx), id, hint)
 		if err != nil || present {
 			return present, err
 		}

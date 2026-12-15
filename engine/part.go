@@ -95,6 +95,14 @@ func (idx partIndex) lookup(ctx context.Context, id signal.SeriesID) (rowRange, 
 	return idx.lookupPage(ctx, id, indexPageEntries)
 }
 
+func (idx partIndex) lookupWithCompactHint(ctx context.Context, id signal.SeriesID, hint compactLookupHint) (rowRange, bool, error) {
+	if p := idx.paged; p != nil && p.compact != nil && hint.digest != ([32]byte{}) {
+		_, rows, found, err := p.lookupPositionCursor(ctx, id, indexPageEntries, &sidxPositionCursor{hint: hint})
+		return rows, found, err
+	}
+	return idx.lookup(ctx, id)
+}
+
 func (idx partIndex) lookupPage(ctx context.Context, id signal.SeriesID, pageEntries int) (rowRange, bool, error) {
 	if p := idx.paged; p != nil {
 		return p.lookupPage(ctx, id, pageEntries)

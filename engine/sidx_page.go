@@ -119,6 +119,7 @@ type sidxPositionCursor struct {
 	index *pagedIndex
 	start int
 	data  []byte
+	hint  compactLookupHint
 }
 
 func (c *sidxPositionCursor) position(ctx context.Context, idx partIndex, id signal.SeriesID) (int, bool, error) {

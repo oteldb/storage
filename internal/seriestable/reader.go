@@ -195,6 +195,9 @@ func (it *Iterator) Next() bool {
 // ID returns the current canonical identity hash.
 func (it *Iterator) ID() signal.SeriesID { return it.id }
 
+// Ordinal returns the current descriptor's position in this immutable run.
+func (it *Iterator) Ordinal() uint32 { return uint32(it.refs.At().Lo) }
+
 // Raw returns a descriptor borrowed until the next Next or Close.
 func (it *Iterator) Raw() []byte { return it.raw }
 
