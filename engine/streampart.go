@@ -79,6 +79,7 @@ type partStreamWriter struct {
 	reserveSeriesMetadata func(int64) error
 	identityWriterBytes   int64
 	sidecarWriterBytes    int64
+	referencePlan         compactSidxPlan
 }
 
 // newPartStreamWriter starts an output part. comp and precisionBits are fixed for the whole part —
@@ -358,6 +359,9 @@ func (p *partStreamWriter) residentBytes() int64 {
 	if p.indexOnly {
 		total += memsize.Slice(p.runs)
 		total += int64(sidxPageCount(len(p.runs))) * sidxPageDirWidth
+		if p.e.cfg.MetricSeriesReferences {
+			total += int64(len(p.runs)) * compactSidxWriteBytes
+		}
 	}
 	if p.seriesBuilder != nil {
 		total += p.seriesBuilder.Bytes() + partIDBloomBytes(p.seriesBuilder.Count())
@@ -442,7 +446,13 @@ func (p *partStreamWriter) finishWithIdentities(ctx context.Context, identities 
 		return nil, err
 	}
 
-	if p.indexOnly && p.sidecarWriterBytes > 0 {
+	if err := p.planCompactSidx(ctx); err != nil {
+		return nil, err
+	}
+	if p.referencePlan.refs != nil {
+		defer p.referencePlan.handle.release()
+		p.w.RequireMetricReferences()
+	} else if p.indexOnly && p.sidecarWriterBytes > 0 {
 		p.sidxRows = planSidxRows(p.runs, p.rows)
 		if p.sidxRows.enabled() {
 			p.w.RequirePackedSeriesRows()

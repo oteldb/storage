@@ -221,6 +221,7 @@ type pagedIndex struct {
 	bounded     bool
 	singletons  bool
 	packedRows  sidxRowLayout
+	compact     *compactSidxReader
 
 	view atomic.Pointer[[]byte] // validated entries region; nil ⇒ load on next use
 }
@@ -233,6 +234,14 @@ func (p *pagedIndex) entries(ctx context.Context) ([]byte, error) {
 	}
 	if v := p.view.Load(); v != nil {
 		return *v, nil
+	}
+	if p.compact != nil {
+		entries, err := p.compactEntries(ctx)
+		if err != nil {
+			return nil, err
+		}
+		p.view.Store(&entries)
+		return entries, nil
 	}
 
 	data, err := backend.ReadView(ctx, p.be, p.key)

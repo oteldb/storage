@@ -32,6 +32,14 @@ func (p *partStreamWriter) sidecarWorkspace() (int64, bool) {
 }
 
 func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
+	if p.referencePlan.refs != nil {
+		crc, err := p.writeCompactSidx(ctx)
+		if err != nil {
+			return err
+		}
+		p.indexCRC, p.haveIndexCRC = crc, true
+		return p.writeSampleMetadata(ctx, nil)
+	}
 	if p.sidecarWriterBytes == 0 {
 		index := encodeSeriesIndexRuns(p.runs)
 		if err := backend.WriteDeferred(ctx, p.e.cfg.Backend, sidxKey(p.prefix), index); err != nil {

@@ -402,26 +402,14 @@ func (p *diskPartIDs) Next() bool {
 	p.pos++
 	width := p.index.entryWidth()
 	if p.data == nil || p.pos >= p.base+len(p.data)/width {
-		p.base = p.pos
-		n := min(indexPageEntries, p.index.n-p.pos)
-		offset := p.index.offset + int64(p.pos*width)
-		if layout := p.index.packedRows; layout.enabled() {
-			start, _, _, _ := layout.bounds(p.pos/sparseIndexPageEntries, p.index.total)
-			n = min(sparseIndexPageEntries, p.index.n-p.pos)
-			offset = p.index.offset + int64(len(layout.dir)) + int64(start)
-		}
-		p.data, p.err = backend.ReadAtAppend(p.ctx, p.index.be, p.data[:0], p.index.key, offset, int64(n*width))
-		if p.err != nil {
-			return false
-		}
-		if len(p.data) != n*width {
-			p.err = errors.Wrap(errSidxCorrupt, "short identity ID page")
+		if p.err = p.loadPage(width); p.err != nil {
 			return false
 		}
 	}
 	p.id = sidxIDAt(p.data, p.pos-p.base, width)
 	return true
 }
+
 func (p *diskPartIDs) Seek(id signal.SeriesID) bool {
 	if p.pos >= 0 && p.pos < p.index.n && p.id.Compare(id) >= 0 {
 		return p.err == nil
@@ -435,6 +423,30 @@ func (p *diskPartIDs) Seek(id signal.SeriesID) bool {
 }
 func (p *diskPartIDs) At() signal.SeriesID { return p.id }
 func (p *diskPartIDs) Err() error          { return p.err }
+
+func (p *diskPartIDs) loadPage(width int) error {
+	p.base = p.pos
+	n := min(indexPageEntries, p.index.n-p.pos)
+	var err error
+	if p.index.compact != nil {
+		p.data, err = p.index.readCompactPage(p.ctx, p.data[:0], p.pos, n)
+		return err
+	}
+	offset := p.index.offset + int64(p.pos*width)
+	if layout := p.index.packedRows; layout.enabled() {
+		start, _, _, _ := layout.bounds(p.pos/sparseIndexPageEntries, p.index.total)
+		n = min(sparseIndexPageEntries, p.index.n-p.pos)
+		offset = p.index.offset + int64(len(layout.dir)) + int64(start)
+	}
+	p.data, err = backend.ReadAtAppend(p.ctx, p.index.be, p.data[:0], p.index.key, offset, int64(n*width))
+	if err != nil {
+		return err
+	}
+	if len(p.data) != n*width {
+		return errors.Wrap(errSidxCorrupt, "short identity ID page")
+	}
+	return nil
+}
 
 // visitDiskMetadata probes sorted IDs with the batch's operation-local metadata reader.
 func (p *part) visitDiskMetadata(ctx context.Context, ids []signal.SeriesID, reader *seriesindex.MetadataReader,

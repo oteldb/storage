@@ -560,13 +560,19 @@ func openSamplePartIndex(
 }
 
 func openPrimarySeriesIndex(ctx context.Context, b backend.Backend, prefix string, r *block.PartReader) (partIndex, error) {
-	paged, err := loadPagedIndex(r.ReaderContext(ctx), b, prefix, r.RowCount())
+	paged, err := loadPrimaryPagedIndex(r.ReaderContext(ctx), b, prefix, r.Manifest())
 	if errors.Is(err, errSidxCorrupt) {
 		return partIndex{}, errors.Wrapf(block.ErrCorrupt, "primary series index: %v", err)
 	}
 	if err != nil {
 		return partIndex{}, err
 	}
+	keep := false
+	defer func() {
+		if !keep {
+			paged.closeCompact()
+		}
+	}()
 	if paged.packedRows.enabled() != r.Manifest().RequiresPackedSeriesRows() {
 		return partIndex{}, errors.Wrap(block.ErrCorrupt, "manifest and packed series index disagree")
 	}
@@ -579,6 +585,7 @@ func openPrimarySeriesIndex(ctx context.Context, b backend.Backend, prefix strin
 	if readerpool.Supported(b) {
 		paged.readContext = r.ReaderContext
 	}
+	keep = true
 	return partIndex{paged: paged}, nil
 }
 
@@ -1187,7 +1194,12 @@ func (p *part) closeReaders() {
 }
 
 func (p *part) releaseSharedSeries() {
-	p.sharedClose.Do(func() { p.sharedSeries.release() })
+	p.sharedClose.Do(func() {
+		p.sharedSeries.release()
+		if p.index.paged != nil {
+			p.index.paged.closeCompact()
+		}
+	})
 }
 
 func (e *Engine) closePartReadersLocked() {

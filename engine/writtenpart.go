@@ -43,6 +43,9 @@ func (p *partStreamWriter) sampleManifestDigest(ctx context.Context) ([32]byte, 
 func (p *partStreamWriter) openSamplePart(ctx context.Context) (*part, error) {
 	e, r := p.e, p.writtenReader
 	b := e.cfg.Backend
+	if h := p.referencePlan.handle; h != nil {
+		ctx = context.WithValue(ctx, compactSidxRootsKey{}, []*seriesRootHandle{h})
+	}
 	if r == nil {
 		return openPart(ctx, b, p.prefix, e.cfg.Obs.Corruption, e.readCompressors)
 	}
@@ -61,7 +64,7 @@ func (p *partStreamWriter) openSamplePart(ctx context.Context) (*part, error) {
 func (p *partStreamWriter) openWrittenSampleIndex(ctx context.Context, b backend.Backend, r *block.PartReader) (partIndex, error) {
 	key := sidxKey(p.prefix)
 	n := len(p.runs)
-	if !p.haveIndexCRC || n < indexPageEntries*2 || !backend.RangesNatively(ctx, b, key) {
+	if r.Manifest().RequiresMetricReferences() || !p.haveIndexCRC || n < indexPageEntries*2 || !backend.RangesNatively(ctx, b, key) {
 		return openSamplePartIndex(ctx, b, p.prefix, r, p.e.cfg.Obs.Corruption)
 	}
 

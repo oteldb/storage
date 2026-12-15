@@ -48,6 +48,7 @@ type partConfig struct {
 	sharedRows         bool
 	rawFloatGroupRows  int
 	primarySeriesIndex bool
+	metricReferences   bool
 	pagedCoverage      bool
 	scaledCoverage     bool
 	packedSeriesRows   bool
@@ -96,6 +97,9 @@ func WithPrimarySeriesIndex() PartOption {
 
 func (c *partConfig) manifestVersion(cols []ColumnDesc) uint32 {
 	if c.primarySeriesIndex {
+		if c.metricReferences {
+			return manifestVersionMetricReferences
+		}
 		if c.scaledCoverage {
 			return manifestVersionScaledCoverage
 		}

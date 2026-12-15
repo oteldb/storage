@@ -134,7 +134,13 @@ func (p *pagedIndex) positionPage(ctx context.Context, start, readN int, c *sidx
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := backend.ReadPageView(ctx, p.be, p.key, p.offset+int64(start*width), int64(readN*width))
+	var data []byte
+	var err error
+	if p.compact != nil {
+		data, err = p.readCompactPage(ctx, nil, start, readN)
+	} else {
+		data, err = backend.ReadPageView(ctx, p.be, p.key, p.offset+int64(start*width), int64(readN*width))
+	}
 	if err != nil {
 		return nil, err
 	}

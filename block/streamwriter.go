@@ -89,6 +89,9 @@ func (w *StreamWriter) RequireScaledCoverage() { w.scaledCoverage = true }
 // RequirePackedSeriesRows marks a primary SIDX that stores page-local row offsets.
 func (w *StreamWriter) RequirePackedSeriesRows() { w.packedSeriesRows = true }
 
+// RequireMetricReferences fences readers that predate dictionary-backed metric series indexes.
+func (w *StreamWriter) RequireMetricReferences() { w.metricReferences = true }
+
 // Abort releases every object a streaming writer has under way without publishing any of them. It
 // is idempotent, and a no-op on a writer that finished or never streamed, so `defer w.Abort()` is
 // the correct cleanup.

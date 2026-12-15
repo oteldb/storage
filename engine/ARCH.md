@@ -2284,7 +2284,10 @@ numeric parts carry SIDX, coverage watermarks and aggregate statistics, with a m
 Standalone descriptor publication can opt into `MetricSeriesReferences`. The catalog CAS
 assigns each unbound run a contiguous range in canonical ID order. A conflict retries above the
 winner's high-water mark. The range count must match the immutable descriptor run on reopen.
-The allocation changes catalog metadata only. Numeric parts and the WAL still carry canonical IDs.
+An indexed part uses compact SIDX if one committed descriptor dictionary covers its output and
+the binding saves space. The checksum binds the dictionary to the manifest. Lookups translate
+only the requested page. Compaction compares canonical IDs across both versions.
+Fresh identities and outputs spanning dictionaries keep full IDs; the WAL keeps its existing format.
 
 Flush planning checks descriptors by bounded series-ID ranges before launching parallel numeric
 builders. Native descriptor builders borrow the pinned series view and spill sorted postings from
