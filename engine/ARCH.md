@@ -2294,6 +2294,9 @@ only the requested page. Compaction compares canonical IDs across both versions.
 Fresh identities and outputs spanning dictionaries keep full IDs. A standalone engine with packed
 WAL enabled may also use 64-bit references for singleton blocks wholly covered by one cached
 descriptor run. The catalog capability must be committed before writing those frames.
+Clustered writers can send a compact replica batch for returning singleton series that share a
+committed dictionary. The receiver resolves and validates the whole batch before staging samples.
+The primary's WAL and the fallback replica payload remain self-contained.
 
 Flush planning checks descriptors by bounded series-ID ranges before launching parallel numeric
 builders. Native descriptor builders borrow the pinned series view and spill sorted postings from

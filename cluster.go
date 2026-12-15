@@ -432,7 +432,8 @@ func (s *Storage) startCluster(ctx context.Context, cfg *cluster.Config) error {
 		replica.WithSendTimeout(cfg.ReplicaSendTimeout))
 
 	mux := http.NewServeMux()
-	mux.Handle(replica.ReplicatePath, rp.Handler())               // secondary: trusting apply
+	mux.Handle(replica.ReplicatePath, rp.Handler()) // secondary: trusting apply
+	mux.Handle(replica.CompactReplicatePath, replica.CompactHandler(s.applyCompactReplicated))
 	mux.Handle(cluster.PrimaryWritePath, s.primaryWriteHandler()) // primary: OOO apply + replicate
 	// read fan-out across metric/log/trace/profile signals.
 	mux.Handle(cluster.ReadPath, cluster.NewIteratorReadHandler(s.serveFetchIterator, s.clusterOpts...))
@@ -1558,6 +1559,25 @@ func (s *Storage) applyReplicated(ctx context.Context, payload []byte) error {
 	return nil
 }
 
+func (s *Storage) applyCompactReplicated(ctx context.Context, payload []byte) error {
+	sig, tenant, data, err := cluster.DecodeWrite(payload)
+	if err != nil {
+		return err
+	}
+	if sig != signal.Metric {
+		return errors.New("compact replication requires metrics")
+	}
+	eng, err := s.metricEngineFor(ctx, signal.TenantID(tenant))
+	if err != nil {
+		return err
+	}
+	if err := eng.ApplyCompactReplicaWrite(ctx, data); err != nil {
+		return err
+	}
+	traceReplicaBatch(ctx)
+	return nil
+}
+
 func traceReplicaBatch(ctx context.Context) {
 	span := trace.SpanFromContext(ctx)
 	if !span.IsRecording() {
@@ -1820,6 +1840,10 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 	if sig == signal.Metric && rf == 1 {
 		return rej, nil
 	}
+	return rej, s.replicateAccepted(replbatch.WithTag(ctx, tag), sig, tenant, accepted, rf)
+}
+
+func (s *Storage) replicateAccepted(ctx context.Context, sig signal.Signal, tenant string, accepted []byte, rf int) error {
 	owners := s.ownerLookup(signal.TenantID(tenant))
 
 	var targets []replica.Target
@@ -1833,11 +1857,18 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 	// by how many are actually available (availability over strict durability when nodes are down).
 	needAcks := min(rf/2, len(targets))
 	payload := cluster.EncodeWrite(sig, tenant, accepted)
-	if err := s.cluster.replicator.ReplicateQuorum(replbatch.WithTag(ctx, tag), targets, payload, needAcks); err != nil {
-		return rej, errors.Wrapf(err, "replicate tenant %q", tenant)
+	var compact []byte
+	if sig == signal.Metric && s.opts.MetricSeriesReferences && len(targets) != 0 {
+		if eng, ok := s.lookupEngine(signal.TenantID(tenant)); ok {
+			if refs := eng.CompactReplicaWrite(accepted); len(refs) != 0 {
+				compact = cluster.EncodeWrite(sig, tenant, refs)
+			}
+		}
 	}
-
-	return rej, nil
+	if err := s.cluster.replicator.ReplicateQuorumWithCompact(ctx, targets, payload, compact, needAcks); err != nil {
+		return errors.Wrapf(err, "replicate tenant %q", tenant)
+	}
+	return nil
 }
 
 func applyPrimaryMetrics(ctx context.Context, eng *engine.Engine, data []byte, limits engine.AppendLimits, rf int) (
