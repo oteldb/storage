@@ -16,8 +16,9 @@ const (
 
 	// MetricFeatureSharedSeries records the layout before a clustered catalog publishes any samples.
 	MetricFeatureSharedSeries MetricFeature = 1 << iota
+	metricFeatureRefHighWater
 
-	knownMetricFeatures = MetricFeaturePackedWAL | MetricFeatureSharedSeries
+	knownMetricFeatures = MetricFeaturePackedWAL | MetricFeatureSharedSeries | metricFeatureRefHighWater
 )
 
 // HasSeparateSeries reports whether this catalog uses shared metric descriptors.
@@ -31,7 +32,14 @@ func appendMetricFeatures(dst []byte, ix *Index) []byte {
 	if ix.CompactMetricMetadata {
 		flags |= metricFeatureCompactMetadata
 	}
-	return binary.AppendUvarint(dst, uint64(flags))
+	if ix.MetricRefHighWater != 0 {
+		flags |= metricFeatureRefHighWater
+	}
+	dst = binary.AppendUvarint(dst, uint64(flags))
+	if flags&metricFeatureRefHighWater != 0 {
+		dst = binary.AppendUvarint(dst, uint64(ix.MetricRefHighWater))
+	}
+	return dst
 }
 
 func decodeMetricFeatures(ix *Index, buf []byte) ([]byte, error) {
@@ -40,12 +48,19 @@ func decodeMetricFeatures(ix *Index, buf []byte) ([]byte, error) {
 		return nil, errors.Wrap(ErrCorrupt, "invalid metric feature flags")
 	}
 	ix.CompactMetricMetadata = MetricFeature(flags)&metricFeatureCompactMetadata != 0
-	ix.MetricFeatures = MetricFeature(flags) &^ metricFeatureCompactMetadata
+	ix.MetricFeatures = MetricFeature(flags) &^ (metricFeatureCompactMetadata | metricFeatureRefHighWater)
+	if MetricFeature(flags)&metricFeatureRefHighWater != 0 {
+		mark, remaining, valid := readUvarint(rest)
+		if !valid || mark == 0 {
+			return nil, errors.Wrap(ErrCorrupt, "invalid metric series reference high-water mark")
+		}
+		ix.MetricRefHighWater, rest = MetricSeriesRef(mark), remaining
+	}
 	return rest, nil
 }
 
 func validateMetricFeatures(ix *Index) error {
-	if ix.MetricFeatures&^knownMetricFeatures != 0 {
+	if ix.MetricFeatures&^(knownMetricFeatures&^metricFeatureRefHighWater) != 0 {
 		return errors.Wrap(ErrCorrupt, "unsupported metric feature flags")
 	}
 	if ix.MetricFeatures&MetricFeatureSharedSeries != 0 && (ix.CompactMetricMetadata || ix.MetricFeatures&MetricFeaturePackedWAL != 0) {
@@ -53,6 +68,9 @@ func validateMetricFeatures(ix *Index) error {
 	}
 	if ix.MetricFeatures&MetricFeaturePackedWAL != 0 && !ix.CompactMetricMetadata {
 		return errors.Wrap(ErrCorrupt, "packed WAL requires compact metric metadata")
+	}
+	if ix.MetricRefHighWater != 0 && !ix.HasSeparateSeries() {
+		return errors.Wrap(ErrCorrupt, "metric series references require shared descriptors")
 	}
 	return nil
 }

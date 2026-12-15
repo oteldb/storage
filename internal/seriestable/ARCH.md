@@ -21,3 +21,11 @@ bypass the generic ID-key table; descriptors retain page CRC/hash checks. Pendin
 before allocation and published only after validation. Readers pin arrays once and binary-search without per-ID locks; pinned arrays remain charged and
 cannot be evicted during an operation. LRU eviction leaves the bounded disk fallback
 available, and run closure removes its retained IDs after active readers drain.
+
+## Metric references
+
+The reference reader binds a 64-bit allocation to the digest and count of a single immutable
+descriptor run. Forward lookups match the canonical 128-bit ID. Reverse lookups use the run's ID
+cache or a bounded window over its validated fixed-width ID column, without reading descriptor
+pages. A value from one dictionary has meaning only within that dictionary. Sample parts still use
+canonical IDs.

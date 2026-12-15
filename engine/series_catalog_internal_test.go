@@ -29,6 +29,33 @@ func separateCatalogEngine(be backend.Backend) *Engine {
 	return New(Config{Backend: be, Prefix: "series-catalog", DiskSeries: true, MetricSeriesChunks: true, SeparateSeries: true})
 }
 
+func TestSeriesCatalogPreservesMetricRefReservation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	be := backend.Memory()
+	e := separateCatalogEngine(be)
+	root := catalogRoot(t, be, "series-catalog/s-root", 1)
+	ix := bucketindex.Index{SeriesRoots: []bucketindex.SeriesRoot{root}}
+	_, err := ix.ReserveMetricSeriesRefs(1 << 40)
+	require.NoError(t, err)
+	version, err := ix.Save(ctx, be, e.indexKey(), backend.VersionAbsent)
+	require.NoError(t, err)
+	require.NoError(t, e.LoadParts(ctx))
+	_, err = ix.ReserveMetricSeriesRefs(17)
+	require.NoError(t, err)
+	ix.Generation = ix.Generation.Next(0)
+	_, err = ix.Save(ctx, be, e.indexKey(), version)
+	require.NoError(t, err)
+	_, err = e.Append(benchSeries(1), 100, 1)
+	require.NoError(t, err)
+	require.NoError(t, e.Flush(ctx))
+	stored, err := bucketindex.Load(ctx, be, e.indexKey())
+	require.NoError(t, err)
+	require.Equal(t, ix.MetricRefHighWater, stored.MetricRefHighWater)
+	require.Len(t, stored.Entries, 1)
+	require.NoError(t, e.Close(ctx))
+}
+
 func TestSeriesCatalogRequiresOptInBeforeMutation(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"load", "unclaimed", "replica", "reset"} {

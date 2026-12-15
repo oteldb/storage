@@ -214,6 +214,7 @@ func FuzzDecode(f *testing.F) {
 	f.Add(fullIndex().AppendBinary(nil))
 	f.Add((&bucketindex.Index{SeriesRoots: []bucketindex.SeriesRoot{seriesRoot("b", 2)}, RetiredSeriesRoots: []bucketindex.SeriesRoot{seriesRoot("a", 1)}}).AppendBinary(nil))
 	f.Add((&bucketindex.Index{SeriesRoots: []bucketindex.SeriesRoot{seriesRoot("a", 1), seriesRoot("b", 2)}}).AppendBinary(nil))
+	f.Add((&bucketindex.Index{MetricFeatures: bucketindex.MetricFeatureSharedSeries, MetricRefHighWater: 1 << 40}).AppendBinary(nil))
 	f.Add([]byte{
 		'B', 'I', 7, 1, 1, 'a', 2, 4, 1, 1, 1, 1, 2, 1, 2, 1, 3, 1, 5, 2, 0,
 		2, 0, 1, 6, 1, 0, 7, 0, 1, 2, 0, 4, 0, 3, 3, 4, 5, 1, 1, 'r', 6, 7, 1, 1, 'w', 8, 9, 10,
@@ -240,5 +241,6 @@ func FuzzDecode(f *testing.F) {
 		assert.Equal(t, ix.Catalog, again.Catalog)
 		assert.Equal(t, ix.SeriesRoots, again.SeriesRoots)
 		assert.Equal(t, ix.RetiredSeriesRoots, again.RetiredSeriesRoots)
+		assert.Equal(t, ix.MetricRefHighWater, again.MetricRefHighWater)
 	})
 }

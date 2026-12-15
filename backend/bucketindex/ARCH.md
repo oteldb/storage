@@ -13,6 +13,12 @@ engine enables packed WAL only after the capability is confirmed by publication 
 Unrecognized flags fail closed.
 Malformed paths, missing bindings, duplicate prefixes and conflicting bindings fail closed.
 
+A v12 capability bit carries the optional metric reference allocation high-water mark. A range
+is usable only after its owner publishes the updated mark by CAS. Rebase and private mirror
+installation preserve the greatest observed mark even when the catalog contains no sample parts.
+Readers that do not recognize the capability reject the catalog. A reference also needs an
+immutable dictionary binding, so a mark alone can never identify a series.
+
 Use `MergeSeriesRoots` during adoption/rebase and include pending roots in every retry.
 The helper returns owned storage and preserves all inputs. `AddSeriesRoot` also refuses
 replacement with a different digest; `Save` validates the canonical list before its CAS.

@@ -111,6 +111,8 @@ type Index struct {
 	CompactMetricMetadata bool
 	// MetricFeatures records features that require catalog-aware readers.
 	MetricFeatures MetricFeature
+	// MetricRefHighWater is the greatest metric series reference reserved in this catalog.
+	MetricRefHighWater MetricSeriesRef
 	// RetiredSeriesRoots prevents stale catalog rebases from resurrecting compacted runs.
 	RetiredSeriesRoots []SeriesRoot
 }
@@ -195,7 +197,7 @@ func (ix *Index) AppendBinary(dst []byte) []byte {
 	if ix.CompactMetricMetadata {
 		ver = 11
 	}
-	if ix.MetricFeatures != 0 {
+	if ix.MetricFeatures != 0 || ix.MetricRefHighWater != 0 {
 		ver = 12
 	}
 	dst = append(dst, magic0, magic1, ver)

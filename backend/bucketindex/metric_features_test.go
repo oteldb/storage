@@ -2,6 +2,7 @@ package bucketindex_test
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -47,4 +48,36 @@ func TestSharedSeriesFeatureSurvivesEmptyCatalog(t *testing.T) {
 	ix.CompactMetricMetadata = true
 	_, err = bucketindex.Decode(ix.AppendBinary(nil))
 	require.ErrorIs(t, err, bucketindex.ErrCorrupt)
+}
+
+func TestMetricRefHighWater(t *testing.T) {
+	t.Parallel()
+	var inline bucketindex.Index
+	_, err := inline.ReserveMetricSeriesRefs(1)
+	require.Error(t, err)
+	for _, ix := range []*bucketindex.Index{
+		{CompactMetricMetadata: true},
+		{MetricFeatures: bucketindex.MetricFeatureSharedSeries},
+	} {
+		first, err := ix.ReserveMetricSeriesRefs(1 << 40)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, first)
+		encoded := ix.AppendBinary(nil)
+		reloaded, err := bucketindex.Decode(encoded)
+		require.NoError(t, err)
+		require.Equal(t, ix, reloaded)
+		require.Equal(t, encoded, reloaded.AppendBinary(nil))
+		for i := 1; i <= 6; i++ {
+			_, err := bucketindex.Decode(encoded[:len(encoded)-i])
+			require.ErrorIs(t, err, bucketindex.ErrCorrupt)
+		}
+		first, err = reloaded.ReserveMetricSeriesRefs(3)
+		require.NoError(t, err)
+		require.EqualValues(t, (1<<40)+1, first)
+		_, err = reloaded.ReserveMetricSeriesRefs(0)
+		require.Error(t, err)
+		_, err = reloaded.ReserveMetricSeriesRefs(math.MaxUint64)
+		require.Error(t, err)
+		require.EqualValues(t, (1<<40)+3, reloaded.MetricRefHighWater)
+	}
 }

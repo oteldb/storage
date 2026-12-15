@@ -22,6 +22,8 @@ var ErrClosed = errors.New("seriestable: closed run")
 
 // Run retains immutable metadata only. The engine owns catalog and object reclamation.
 type Run struct {
+	idBackend         backend.Backend
+	idKey             string
 	maxCanonicalBytes int64
 	storedBytes       int64
 	idCache           *IDCache
@@ -93,8 +95,9 @@ func openRun(ctx context.Context, be backend.Backend, prefix string, cache *IDCa
 	if uint64(idx.Count()) != uint64(m.RowCount) || idx.ParentDigest() != p.ManifestDigest() {
 		return nil, errors.Wrap(ErrCorrupt, "index manifest binding")
 	}
-	r := &Run{part: p, index: idx, idCache: cache, storedBytes: m.DiskBytes + indexBytes}
-	if err := r.validate(ctx, be, prefix+"/c/0", c, writtenMax); err != nil {
+	r := &Run{part: p, index: idx, idCache: cache, storedBytes: m.DiskBytes + indexBytes,
+		idBackend: be, idKey: prefix + "/c/0"}
+	if err := r.validate(ctx, be, r.idKey, c, writtenMax); err != nil {
 		return nil, err
 	}
 	return r, nil

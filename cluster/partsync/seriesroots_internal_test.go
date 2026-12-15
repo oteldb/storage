@@ -57,3 +57,20 @@ func TestDescriptorMirrorDoesNotOverwriteConcurrentCommit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, published.Generation, actual.Generation)
 }
+
+func TestDescriptorMirrorPreservesMetricRefHighWater(t *testing.T) {
+	t.Parallel()
+	local := &bucketindex.Index{MetricFeatures: bucketindex.MetricFeatureSharedSeries}
+	_, err := local.ReserveMetricSeriesRefs(100)
+	require.NoError(t, err)
+	remote := &bucketindex.Index{MetricFeatures: bucketindex.MetricFeatureSharedSeries}
+	_, err = remote.ReserveMetricSeriesRefs(10)
+	require.NoError(t, err)
+	merged, raw, err := mergeMirrorSeries(remote, remote.AppendBinary(nil), local)
+	require.NoError(t, err)
+	require.EqualValues(t, 100, merged.MetricRefHighWater)
+	decoded, err := bucketindex.Decode(raw)
+	require.NoError(t, err)
+	require.Equal(t, merged, decoded)
+	require.EqualValues(t, 10, remote.MetricRefHighWater)
+}
