@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"math"
 	"slices"
 
 	"github.com/go-faster/errors"
@@ -14,7 +15,10 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-const metricDictionaryFlag = 1
+const (
+	metricDictionaryFlag = 1
+	metricPostingsFlag   = 2
+)
 
 // MetricIdentity binds an assigned ID to its canonical descriptor.
 type MetricIdentity struct {
@@ -33,11 +37,23 @@ func WriteMetricDictionary(dst io.Writer, identities []MetricIdentity) error {
 	return writeMetricDictionary(dst, identities, signal.MetricFingerprint)
 }
 
+// WriteIndexedMetricDictionary adds typed-label postings to an assigned-ID dictionary.
+func WriteIndexedMetricDictionary(dst io.Writer, identities []MetricIdentity) error {
+	return writeMetricRun(dst, identities, signal.MetricFingerprint, true)
+}
+
 type metricAlias struct {
 	fingerprint, id signal.MetricSeriesID
 }
 
 func writeMetricDictionary(dst io.Writer, identities []MetricIdentity, fingerprint func([]byte) signal.MetricSeriesID) error {
+	return writeMetricRun(dst, identities, fingerprint, false)
+}
+
+func writeMetricRun(dst io.Writer, identities []MetricIdentity, fingerprint func([]byte) signal.MetricSeriesID, indexed bool) error {
+	if uint64(len(identities)) > math.MaxUint32 {
+		return errors.New("seriesindex: too many metric identities")
+	}
 	w := NewTableWriter(dst)
 	w.flags = metricDictionaryFlag
 	var aliases []metricAlias
@@ -62,8 +78,26 @@ func writeMetricDictionary(dst io.Writer, identities []MetricIdentity, fingerpri
 			return err
 		}
 	}
+	var b Builder
+	var names []string
+	if indexed {
+		w.flags |= metricPostingsFlag
+		w.seriesCount = uint32(len(identities))
+		if err := buildMetricPostings(&b, identities); err != nil {
+			return err
+		}
+		names = b.postingNames()
+		if err := writeMetricPresence(w, &b, names); err != nil {
+			return err
+		}
+	}
 	for _, entry := range identities {
 		if err := w.Append(appendMetricDictionaryKey(key[:0], 'i', entry.ID), entry.Descriptor); err != nil {
+			return err
+		}
+	}
+	if indexed {
+		if err := writeMetricLabels(w, &b, names, identities); err != nil {
 			return err
 		}
 	}
@@ -72,7 +106,7 @@ func writeMetricDictionary(dst io.Writer, identities []MetricIdentity, fingerpri
 
 // OpenMetricDictionary opens a run without retaining a per-series index in memory.
 func OpenMetricDictionary(ctx context.Context, be backend.Backend, key string) (*MetricDictionary, error) {
-	t, err := openTable(ctx, be, key, metricDictionaryFlag)
+	t, err := openTable(ctx, be, key, metricDictionaryFlag, metricDictionaryFlag|metricPostingsFlag)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +153,10 @@ func (r *MetricDictionaryReader) Lookup(descriptor []byte) (signal.MetricSeriesI
 func (r *MetricDictionaryReader) Visit(visit func(MetricIdentity) error) error {
 	for ok := r.ids.Seek([]byte{'i'}); ok; ok = r.ids.Next() {
 		key, descriptor := r.ids.Key(), r.ids.Value()
-		if len(key) != 9 || key[0] != 'i' || len(descriptor) == 0 {
+		if !bytes.HasPrefix(key, []byte{'i'}) {
+			break
+		}
+		if len(key) != 9 || len(descriptor) == 0 {
 			return errors.Wrap(ErrCorrupt, "metric dictionary entry")
 		}
 		id := signal.MetricSeriesID(binary.BigEndian.Uint64(key[1:]))

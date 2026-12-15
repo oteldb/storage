@@ -160,15 +160,16 @@ type Table struct {
 	pages, count, maxRaw uint32
 	seriesCount          uint32
 	parentDigest         [32]byte
+	flags                uint32
 	codec                *compress.Compressor
 }
 
 // OpenTable validates the fixed footer without loading a per-key directory.
 func OpenTable(ctx context.Context, b backend.Backend, key string) (*Table, error) {
-	return openTable(ctx, b, key, 0)
+	return openTable(ctx, b, key, 0, 0)
 }
 
-func openTable(ctx context.Context, b backend.Backend, key string, expectedFlags uint32) (*Table, error) {
+func openTable(ctx context.Context, b backend.Backend, key string, requiredFlags, allowedFlags uint32) (*Table, error) {
 	size, known, err := backend.NativeSizeOf(ctx, b, key)
 	if err != nil {
 		return nil, err
@@ -196,7 +197,8 @@ func openTable(ctx context.Context, b backend.Backend, key string, expectedFlags
 	if version := binary.BigEndian.Uint32(data[4:]); version != 1 {
 		return nil, errors.Wrapf(ErrUnsupportedVersion, "version %d", version)
 	}
-	if flags := binary.BigEndian.Uint32(data[64:]); flags != expectedFlags {
+	flags := binary.BigEndian.Uint32(data[64:])
+	if flags&requiredFlags != requiredFlags || flags&^allowedFlags != 0 {
 		return nil, errors.Wrapf(ErrUnsupportedVersion, "footer flags %x", flags)
 	}
 	dir := binary.BigEndian.Uint64(data[8:])
@@ -211,7 +213,7 @@ func openTable(ctx context.Context, b backend.Backend, key string, expectedFlags
 	}
 	return &Table{
 		b: b, key: key, dir: int64(dir), pages: pages, count: count, maxRaw: raw,
-		seriesCount: seriesCount, parentDigest: parentDigest,
+		seriesCount: seriesCount, parentDigest: parentDigest, flags: flags,
 		codec: compress.NewCompressor(compress.AlgorithmLZ4, compress.LevelDefault),
 	}, nil
 }
