@@ -1755,6 +1755,7 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 	policy := s.tenant.Resolve(tid)
 	limits := policy.Limits
 	floor := s.writeTimeFloor(policy.Retention, sig)
+	rf := s.rfFor(signal.TenantID(tenant))
 
 	var (
 		accepted   []byte
@@ -1769,10 +1770,10 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 		var eng *engine.Engine
 		if eng, err = s.metricEngineFor(ctx, signal.TenantID(tenant)); err == nil {
 			var res engine.AppendResult
-			accepted, res, tag, err = eng.ApplyPrimaryTagged(ctx, walBytes, engine.AppendLimits{
+			accepted, res, tag, err = applyPrimaryMetrics(ctx, eng, walBytes, engine.AppendLimits{
 				MaxSeries: limits.MaxSeries, MaxInFlightBytes: limits.MaxInFlightBytes,
 				MinTimestamp: floor.timestamp, EnforceMinTimestamp: floor.enabled,
-			})
+			}, rf)
 			rej = cluster.Reject{
 				Retention: res.RejectedRetention, OOO: res.RejectedOOO,
 				Cardinality: res.RejectedCardinality, InFlight: res.RejectedBytes,
@@ -1816,7 +1817,9 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 		admit.recordOverflowed(overflowed)
 	}
 
-	rf := s.rfFor(signal.TenantID(tenant))
+	if sig == signal.Metric && rf == 1 {
+		return rej, nil
+	}
 	owners := s.ownerLookup(signal.TenantID(tenant))
 
 	var targets []replica.Target
@@ -1835,6 +1838,16 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 	}
 
 	return rej, nil
+}
+
+func applyPrimaryMetrics(ctx context.Context, eng *engine.Engine, data []byte, limits engine.AppendLimits, rf int) (
+	[]byte, engine.AppendResult, replbatch.Tag, error,
+) {
+	if rf != 1 {
+		return eng.ApplyPrimaryTagged(ctx, data, limits)
+	}
+	res, err := eng.ApplyPrimaryLocal(ctx, data, limits)
+	return nil, res, replbatch.Tag{}, err
 }
 
 // primaryWriteHandler serves the primary-write endpoint: a peer routes a tenant's write here
