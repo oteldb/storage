@@ -113,6 +113,8 @@ type Index struct {
 	MetricFeatures MetricFeature
 	// MetricRefHighWater is the greatest metric series reference reserved in this catalog.
 	MetricRefHighWater MetricSeriesRef
+	// MetricSeriesRanges binds reserved references to descriptors in canonical ID order.
+	MetricSeriesRanges []MetricSeriesRange
 	// RetiredSeriesRoots prevents stale catalog rebases from resurrecting compacted runs.
 	RetiredSeriesRoots []SeriesRoot
 }
@@ -181,7 +183,7 @@ const (
 	// Reading is backward compatible; writing is not. [Decode] rejects any version above this one,
 	// so a node on pre-v5 code cannot read an index this one writes: every node that reads a given
 	// index must be upgraded together. See backend/ARCH.md for the blast radius per deployment.
-	version = 12
+	version = 13
 )
 
 // AppendBinary appends the versioned binary encoding of the index to dst (append-style for
@@ -199,6 +201,9 @@ func (ix *Index) AppendBinary(dst []byte) []byte {
 	}
 	if ix.MetricFeatures != 0 || ix.MetricRefHighWater != 0 {
 		ver = 12
+	}
+	if len(ix.MetricSeriesRanges) != 0 {
+		ver = 13
 	}
 	dst = append(dst, magic0, magic1, ver)
 	dst = binary.AppendUvarint(dst, uint64(len(ix.Entries)))
@@ -272,6 +277,9 @@ func (ix *Index) AppendBinary(dst []byte) []byte {
 	}
 	if ver >= 12 {
 		dst = appendMetricFeatures(dst, ix)
+	}
+	if ver >= 13 {
+		dst = appendMetricSeriesRanges(dst, ix.MetricSeriesRanges)
 	}
 	return dst
 }

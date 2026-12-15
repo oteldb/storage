@@ -23,6 +23,9 @@ func rejectSeriesCatalogBytes(raw []byte) error {
 }
 
 func validateClusterSeriesCatalog(ix *bucketindex.Index) error {
+	if len(ix.MetricSeriesRanges) != 0 {
+		return errSeparateSeries
+	}
 	if ix.HasSeparateSeries() && ix.MetricFeatures&bucketindex.MetricFeatureSharedSeries == 0 {
 		return errSeparateSeries
 	}
