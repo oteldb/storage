@@ -14,11 +14,12 @@ import (
 )
 
 type headBuildInput struct {
-	names  *partid.Sequence
-	index  *series.Index
-	frozen *head
-	proofs descriptorProofs
-	retain func([]*part)
+	names     *partid.Sequence
+	index     *series.Index
+	frozen    *head
+	following map[signal.SeriesID]*sampleBuf
+	proofs    descriptorProofs
+	retain    func([]*part)
 }
 
 type pressureGeneration struct {
@@ -33,10 +34,13 @@ type pressureGeneration struct {
 	parts           []*part
 	rows            int
 	building, ready bool
+	paired          *pressureGeneration
+	triedPair       bool
 }
 
 type generationResult struct {
 	generation *pressureGeneration
+	paired     *pressureGeneration
 	parts      []*part
 	rows       int
 	err        error
@@ -312,6 +316,9 @@ func (e *Engine) launchGenerationBuildsLocked(ctx context.Context, results chan<
 	if ctx.Err() != nil {
 		return 0
 	}
+	if e.tryBuildGenerationPairLocked(ctx, results) {
+		return 1
+	}
 	for _, g := range e.pressureGenerations {
 		if g.building || g.ready {
 			continue
@@ -366,29 +373,42 @@ func (e *Engine) finishGenerationBuild(r generationResult) {
 	defer e.mu.UnlockState()
 	g := r.generation
 	g.building = false
-	if r.err != nil {
+	if r.err != nil || r.paired != nil && r.parts == nil {
 		closePartReaders(r.parts)
 		g.head.buildRetained = 0
+		if r.paired != nil {
+			r.paired.building = false
+		}
 		return
 	}
+	g.paired = r.paired
 	g.parts, g.rows, g.ready = r.parts, r.rows, true
 }
 
 func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGeneration) (<-chan struct{}, error) {
-	rememberPublished := e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()
+	rememberPublished := g.paired == nil && e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()
+	last := g
+	count := 1
+	if g.paired != nil {
+		last, count = g.paired, 2
+	}
 	if !rememberPublished {
-		if err := e.rememberGenerationWatermarks(ctx, g.head); err != nil {
-			return nil, err
+		for _, generation := range e.pressureGenerations[:count] {
+			if err := e.rememberGenerationWatermarks(ctx, generation.head); err != nil {
+				return nil, err
+			}
 		}
 	}
-	var released sampleArena
+	var released [2]sampleArena
 	retired := false
 	var catalogAt time.Time
 	var refresh *retiredWatermarks
 	e.mu.Lock()
 	defer func() {
 		e.mu.Unlock()
-		released.release()
+		for i := range count {
+			released[i].release()
+		}
 		if retired {
 			e.notifyPressureProgress()
 			if !catalogAt.IsZero() {
@@ -410,7 +430,8 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 		next = appendPart(next, p)
 	}
 	e.sortPressureParts(next)
-	err := e.commitIndexLocked(ctx, next, max(g.epoch, e.flushedEpoch), g.term, nil)
+	epoch := max(last.epoch, e.flushedEpoch)
+	err := e.commitIndexLocked(ctx, next, epoch, g.term, nil)
 	if err == nil {
 		catalogAt = time.Now()
 		e.cfg.Obs.Flush.HeadPhase(ctx, "frozen_to_published", catalogAt.Sub(g.started))
@@ -427,7 +448,24 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 		}
 	}
 	// Keep ambiguous candidates queryable and retain WAL exactly as the single-generation path does.
-	e.parts, e.flushedEpoch = next, max(g.epoch, e.flushedEpoch)
+	e.parts, e.flushedEpoch = next, epoch
+	for i, generation := range e.pressureGenerations[:count] {
+		released[i] = e.retirePublishedGenerationLocked(generation)
+	}
+	clear(e.pressureGenerations[:count])
+	e.pressureGenerations = e.pressureGenerations[count:]
+	e.updateGenerationBuffersLocked()
+	retired = true
+	if err == nil {
+		err = e.checkpointLocked(last.sequence)
+	}
+	if refresh != nil {
+		return refresh.done, err
+	}
+	return nil, err
+}
+
+func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleArena {
 	if e.recentEnabled() {
 		e.populateRecent(g.head.samples)
 	}
@@ -438,21 +476,12 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 			break
 		}
 	}
-	e.pressureGenerations[0] = nil
-	e.pressureGenerations = e.pressureGenerations[1:]
-	e.updateGenerationBuffersLocked()
-	released, g.head.memory = g.head.memory, sampleArena{}
+	released := g.head.memory
+	g.head.memory = sampleArena{}
 	g.head.buildRetained = 0
 	g.head.samples, g.head.frozen = nil, nil
-	g.head, g.parts = nil, nil
-	retired = true
-	if err == nil {
-		err = e.checkpointLocked(g.sequence)
-	}
-	if refresh != nil {
-		return refresh.done, err
-	}
-	return nil, err
+	g.head, g.parts, g.paired = nil, nil, nil
+	return released
 }
 
 // A failed clustered build may outlive its ownership. Restore every unpublished

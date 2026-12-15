@@ -311,6 +311,10 @@ supports the streamed series-first and legacy symbols-first section order.
 Frozen metric sample bytes remain in `HeadBytes` and `MaxInFlightBytes` until publication. They are
 existing input, not additional build workspace; the build pool does not reserve those same bytes
 again. Completed output handles grow with the number of output parts until atomic publication.
+Two consecutive, unbuilt frozen generations can share one serial build on a streaming backend
+with separate descriptors. The newer head must have later timestamps and only reuse series in
+the older head. Per-series buffers stream in order under one workspace grant. A single fenced
+catalog publication retires both heads and checkpoints through the newer seal.
 
 The periodic/catch-up worker and a separate pressure-flush worker have bounded fan-out. A paused
 merge does not stop pressure wakes. Completed pressure passes wake merge catch-up. Close cancels
