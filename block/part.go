@@ -48,6 +48,7 @@ type partConfig struct {
 	sharedRows              bool
 	rawFloatGroupRows       int
 	primarySeriesIndex      bool
+	assignedMetricIDs       bool
 	metricReferences        bool
 	multiMetricDictionaries bool
 	pagedCoverage           bool
@@ -96,10 +97,19 @@ func WithPrimarySeriesIndex() PartOption {
 	return func(c *partConfig) { c.primarySeriesIndex = true }
 }
 
+// WithAssignedMetricIDs requires an index of stable 64-bit metric IDs.
+func WithAssignedMetricIDs() PartOption {
+	return func(c *partConfig) {
+		c.primarySeriesIndex, c.assignedMetricIDs = true, true
+	}
+}
+
 func (c *partConfig) manifestVersion(cols []ColumnDesc) uint32 {
 	switch {
 	case !c.primarySeriesIndex:
 		return writerVersion(cols)
+	case c.assignedMetricIDs:
+		return manifestVersionAssignedMetricIDs
 	case c.metricReferences && c.multiMetricDictionaries:
 		return manifestVersionMultipleMetricDictionaries
 	case c.metricReferences:

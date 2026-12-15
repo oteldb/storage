@@ -52,7 +52,7 @@ func (k Kind) valid() bool { return k <= KindInt128 }
 const (
 	manifestMagic uint32 = 0x4F54504D // "OTPM" (OTel Part Manifest)
 	// manifestVersion is the newest version this reader accepts.
-	manifestVersion uint32 = manifestVersionMultipleMetricDictionaries
+	manifestVersion uint32 = manifestVersionAssignedMetricIDs
 	// manifestVersionMin is the oldest version this reader accepts.
 	manifestVersionMin uint32 = 1
 	// manifestVersionChecked is the first version whose column objects carry checksums.
@@ -70,6 +70,7 @@ const (
 	manifestVersionScaledCoverage             uint32 = 7
 	manifestVersionMetricReferences           uint32 = 8
 	manifestVersionMultipleMetricDictionaries uint32 = 9
+	manifestVersionAssignedMetricIDs          uint32 = 10
 
 	// maxPartRows is the defensive ceiling on a decoded row count; a count above it is a corrupt
 	// manifest. It is not 1<<31: merges write metric parts past that (3.3 B rows seen), which then
@@ -291,7 +292,12 @@ type Manifest struct {
 // RequiresSeriesIndex reports whether a primary series index supplies the part's series row ranges.
 func (m Manifest) RequiresSeriesIndex() bool {
 	return m.Version == manifestVersionPrimarySeriesIndex || m.Version == manifestVersionPagedCoverage ||
-		m.Version == manifestVersionScaledCoverage || m.RequiresMetricReferences()
+		m.Version == manifestVersionScaledCoverage || m.RequiresMetricReferences() || m.RequiresAssignedMetricIDs()
+}
+
+// RequiresAssignedMetricIDs reports whether the primary index holds stable 64-bit metric IDs.
+func (m Manifest) RequiresAssignedMetricIDs() bool {
+	return m.Version == manifestVersionAssignedMetricIDs
 }
 
 // RequiresMetricReferences reports whether SIDX entries address an external descriptor dictionary.

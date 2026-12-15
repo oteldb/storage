@@ -2292,6 +2292,9 @@ An indexed part uses compact SIDX if committed descriptor dictionaries cover its
 the bindings save space. A multi-dictionary part requires disjoint reference ranges and keeps
 canonical row order. The checksum binds the dictionaries to the manifest. Lookups translate only
 the requested page. Compaction compares canonical IDs across formats.
+An assigned-ID sample index stores the stable ID directly in each entry. Its ordering
+permits binary search on the encoded page without consulting a descriptor dictionary.
+The part manifest distinguishes this index from dictionary-scoped references.
 Selective queries retain descriptor ordinals in the plan and use them directly when the sample
 part binds the same immutable dictionary. A different dictionary resolves the canonical ID again.
 Fresh identities and overlapping dictionary ranges can use full IDs. A standalone engine with packed
