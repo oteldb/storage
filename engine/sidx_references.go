@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/go-faster/errors"
@@ -348,6 +349,14 @@ func (p *pagedIndex) expandCompactEntries(ctx context.Context, dst, data []byte)
 }
 
 func (p *pagedIndex) readCompactPage(ctx context.Context, dst []byte, start, n int) ([]byte, error) {
+	raw, err := p.compactRawPage(ctx, start, n)
+	if err != nil {
+		return nil, err
+	}
+	return p.expandCompactEntries(ctx, dst, raw)
+}
+
+func (p *pagedIndex) compactRawPage(ctx context.Context, start, n int) ([]byte, error) {
 	width := int64(compactSidxWidth(p.singletons))
 	data, err := backend.ReadPageView(ctx, p.be, p.key, p.offset+int64(start)*width, int64(n)*width)
 	if err != nil {
@@ -356,7 +365,70 @@ func (p *pagedIndex) readCompactPage(ctx context.Context, dst []byte, start, n i
 	if int64(len(data)) != int64(n)*width {
 		return nil, errors.Wrap(errSidxCorrupt, "short metric reference index page")
 	}
-	return p.expandCompactEntries(ctx, dst, data)
+	return data, nil
+}
+
+func (p *pagedIndex) lookupCompactPosition(
+	ctx context.Context, id signal.SeriesID, pageEntries int, cursor *sidxPositionCursor,
+) (int, rowRange, bool, error) {
+	dictionary, err := p.openCompactDictionary(ctx)
+	if err != nil {
+		return 0, rowRange{}, false, err
+	}
+	ref, found, err := dictionary.ReferenceOf(id)
+	err = errors.Join(err, dictionary.Close())
+	if err != nil || !found {
+		return 0, rowRange{}, false, err
+	}
+	start, entries := 0, p.n
+	if len(p.fences) != 0 {
+		start = p.pageStart(id, pageEntries)
+		if start < 0 {
+			return 0, rowRange{}, false, nil
+		}
+		entries = min(pageEntries, p.n-start)
+	}
+	raw, err := p.compactPositionPage(ctx, start, entries, cursor)
+	if err != nil {
+		return 0, rowRange{}, false, err
+	}
+	width := compactSidxWidth(p.singletons)
+	refAt := func(i int) bucketindex.MetricSeriesRef {
+		return bucketindex.MetricSeriesRef(binary.BigEndian.Uint64(raw[i*width:]))
+	}
+	k := sort.Search(entries, func(i int) bool { return refAt(i) >= ref })
+	if k == entries || refAt(k) != ref {
+		return 0, rowRange{}, false, nil
+	}
+	if p.singletons {
+		return start + k, rowRange{start: start + k, end: start + k + 1}, true, nil
+	}
+	lo := int(binary.BigEndian.Uint32(raw[k*width+compactSidxRefBytes:]))
+	hi := p.total
+	if k+1 < len(raw)/width {
+		hi = int(binary.BigEndian.Uint32(raw[(k+1)*width+compactSidxRefBytes:]))
+	}
+	if lo < 0 || lo >= hi || hi > p.total {
+		return 0, rowRange{}, false, errors.Wrap(errSidxCorrupt, "metric reference page row bounds")
+	}
+	return start + k, rowRange{start: lo, end: hi}, true, nil
+}
+
+func (p *pagedIndex) compactPositionPage(ctx context.Context, start, n int, cursor *sidxPositionCursor) ([]byte, error) {
+	if !p.singletons {
+		n = min(n+1, p.n-start)
+	}
+	if cursor != nil && cursor.index == p && cursor.start == start && len(cursor.data) == n*compactSidxWidth(p.singletons) {
+		return cursor.data, nil
+	}
+	data, err := p.compactRawPage(ctx, start, n)
+	if err != nil {
+		return nil, err
+	}
+	if cursor != nil {
+		cursor.index, cursor.start, cursor.data = p, start, data
+	}
+	return data, nil
 }
 
 func (p *pagedIndex) compactEntries(ctx context.Context) ([]byte, error) {
