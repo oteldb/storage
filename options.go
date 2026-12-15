@@ -250,6 +250,8 @@ type Options struct {
 	// MetricPackedWAL packs singleton references to confirmed descriptors in the local WAL.
 	// Requires a standalone separate-series engine with fixed pressure rotation and a WAL.
 	MetricPackedWAL bool
+	// MetricSeriesReferences enables compact metric indexes on standalone or shared-backend separate-series catalogs.
+	MetricSeriesReferences bool
 	// MetricResidentHeadBytes overrides the disk-index resident head target per engine.
 	// Zero uses a share of the node budget in a cluster and 128 MiB otherwise.
 	// One atomic append may exceed the target; pressure flushes happen before subsequent writes.
@@ -675,6 +677,9 @@ func (o *Options) validateMetricLayout() error {
 	if o.MetricPackedWAL && (o.Cluster != nil || o.MetricHeadRotationBytes <= 0 ||
 		!o.MetricAsyncPressureFlush || !o.walEnabled()) {
 		return errOptionInvalid("MetricPackedWAL requires standalone separate series, fixed pressure rotation and an enabled WAL")
+	}
+	if o.MetricSeriesReferences && o.Cluster != nil && o.Cluster.PrivateBackend {
+		return errOptionInvalid("MetricSeriesReferences requires a single catalog")
 	}
 	if o.MetricAsyncPressureFlush && !o.canOverlapMetricFlush() {
 		return errOptionInvalid("MetricAsyncPressureFlush requires writable disk series with a WALDir, or standalone WALNone")

@@ -243,8 +243,8 @@ func (e *Engine) installSeriesSnapshotLocked(next *seriesSnapshot, retired []buc
 }
 
 func (e *Engine) validateSeparateSeries() error {
-	if e.cfg.MetricSeriesReferences && (!e.cfg.SeparateSeries || e.cfg.Term != nil || e.cfg.WriterID != "") {
-		return errors.New("engine: metric series references require standalone separate series")
+	if e.cfg.MetricSeriesReferences && (!e.cfg.SeparateSeries || e.cfg.PrivateSeriesBackend) {
+		return errors.New("engine: metric series references require standalone or shared-backend separate series")
 	}
 	if !e.cfg.SeparateSeries {
 		return nil

@@ -59,6 +59,19 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 	}
 }
 
+func (o *Options) validateMetricCatalog(disk, separate bool) error {
+	if o.MetricPackedWAL && !separate {
+		return errors.New("storage: MetricPackedWAL requires a separate-series catalog")
+	}
+	if o.MetricSeriesReferences && !separate {
+		return errors.New("storage: MetricSeriesReferences requires a separate-series catalog")
+	}
+	if o.MetricAsyncPressureFlush && !disk {
+		return errors.New("storage: MetricAsyncPressureFlush requires bounded metadata reads")
+	}
+	return nil
+}
+
 // selectMetricSeriesLayout keeps the catalog's existing layout. A fresh
 // durable backend with bounded reads uses separate metadata.
 func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backend, prefix string) (disk, separate bool, err error) {

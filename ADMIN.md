@@ -145,6 +145,11 @@ independently of the aggregate resident limit. An active generation above its ta
 rotation when both frozen slots are occupied. A fixed per-engine resident target requires a
 rotation target at most half its size. With automatic clustered sizing, the engine clips rotation
 to half its current resident share.
+
+`MetricSeriesReferences` enables compact metric indexes on separate-series stores with one
+catalog. Upgrade all readers before enabling it. Disabling it stops new compact writes while
+existing parts remain readable by the new reader.
+
 `engine.Stats.SeriesComplete` is false while historical metadata is unavailable; `Series` then
 preserves the last complete count. All live local admission and head publication wait for repair;
 accepted WAL and replica payloads still restore into the head, with checkpoints unchanged.

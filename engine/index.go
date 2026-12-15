@@ -692,8 +692,8 @@ func (e *Engine) validateSeriesCatalog(ix *bucketindex.Index) error {
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
 	}
-	if e.cfg.Term != nil && len(ix.MetricSeriesRanges) != 0 {
-		return errors.Wrap(bucketindex.ErrCorrupt, "metric reference ranges require standalone storage")
+	if e.cfg.PrivateSeriesBackend && len(ix.MetricSeriesRanges) != 0 {
+		return errors.Wrap(bucketindex.ErrCorrupt, "metric reference ranges require a single catalog")
 	}
 	if ix.HasSeparateSeries() {
 		if !e.cfg.SeparateSeries {

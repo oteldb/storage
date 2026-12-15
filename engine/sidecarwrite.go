@@ -32,6 +32,9 @@ func (p *partStreamWriter) sidecarWorkspace() (int64, bool) {
 }
 
 func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
+	if p.sidecarWriterBytes == 0 {
+		return p.writeBufferedSeriesSidecars(ctx)
+	}
 	if p.referencePlan.refs != nil {
 		crc, err := p.writeCompactSidx(ctx)
 		if err != nil {
@@ -39,20 +42,6 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 		}
 		p.indexCRC, p.haveIndexCRC = crc, true
 		return p.writeSampleMetadata(ctx, nil)
-	}
-	if p.sidecarWriterBytes == 0 {
-		index := encodeSeriesIndexRuns(p.runs)
-		if err := backend.WriteDeferred(ctx, p.e.cfg.Backend, sidxKey(p.prefix), index); err != nil {
-			return err
-		}
-		p.indexCRC, p.haveIndexCRC = [4]byte(index[len(index)-4:]), true
-		if err := p.writeBufferedCoverage(ctx); err != nil {
-			return err
-		}
-		if p.hasExactStats() {
-			return backend.WriteDeferred(ctx, p.e.cfg.Backend, statsKey(p.prefix), encodeSeriesStatsEntries(len(p.runs), p.runIDAt, p.stats))
-		}
-		return nil
 	}
 	if needed, known := p.sidecarWorkspace(); !known || needed > p.sidecarWriterBytes {
 		return errors.New("engine: sidecar writer workspace changed")
@@ -69,6 +58,31 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 	}
 	p.indexCRC, p.haveIndexCRC = crc, true
 	return p.writeSampleMetadata(ctx, scratch[:0])
+}
+
+func (p *partStreamWriter) writeBufferedSeriesSidecars(ctx context.Context) error {
+	var crc [4]byte
+	if p.referencePlan.refs != nil {
+		var err error
+		crc, err = p.writeCompactSidx(ctx)
+		if err != nil {
+			return err
+		}
+	} else {
+		index := encodeSeriesIndexRuns(p.runs)
+		if err := backend.WriteDeferred(ctx, p.e.cfg.Backend, sidxKey(p.prefix), index); err != nil {
+			return err
+		}
+		crc = [4]byte(index[len(index)-4:])
+	}
+	p.indexCRC, p.haveIndexCRC = crc, true
+	if err := p.writeBufferedCoverage(ctx); err != nil {
+		return err
+	}
+	if p.hasExactStats() {
+		return backend.WriteDeferred(ctx, p.e.cfg.Backend, statsKey(p.prefix), encodeSeriesStatsEntries(len(p.runs), p.runIDAt, p.stats))
+	}
+	return nil
 }
 
 func (p *partStreamWriter) writeSidxEntries(ctx context.Context, header []byte, width int) ([4]byte, error) {

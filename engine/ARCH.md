@@ -2281,9 +2281,10 @@ which fences the load without opening a repair hole.
 numeric parts carry SIDX, coverage watermarks and aggregate statistics, with a manifest-bound
 `series-ref` marker instead of identities/postings. Numeric compaction never rebuilds descriptors.
 
-Standalone descriptor publication can opt into `MetricSeriesReferences`. The catalog CAS
+Standalone and shared-backend descriptor publication can opt into `MetricSeriesReferences`. The catalog CAS
 assigns each unbound run a contiguous range in canonical ID order. A conflict retries above the
 winner's high-water mark. The range count must match the immutable descriptor run on reopen.
+The next owner loads the same catalog before its term CAS, preserving both assignments and the mark.
 An indexed part uses compact SIDX if one committed descriptor dictionary covers its output and
 the binding saves space. The checksum binds the dictionary to the manifest. Lookups translate
 only the requested page. Compaction compares canonical IDs across both versions.
