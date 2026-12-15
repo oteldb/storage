@@ -56,6 +56,12 @@ func TestMetricIngestionDefaults(t *testing.T) {
 			disk: true, chunks: true,
 		},
 		{
+			name: "cluster automatic resident target and explicit rotation",
+			run: Options{Backend: files, WALDir: "wal", Cluster: &cluster.Config{PrivateBackend: true},
+				MetricHeadRotationBytes: 192 << 20},
+			disk: true, shared: true, chunks: true, async: true, generations: 2, rotation: 192 << 20,
+		},
+		{
 			name: "read only", run: Options{Backend: files, ReadOnly: true, WALSync: WALNone},
 			disk: true, shared: true, chunks: true,
 		},
@@ -73,7 +79,8 @@ func TestMetricIngestionDefaults(t *testing.T) {
 			require.NoError(t, o.validateMetricLayout())
 			cfg := engine.Config{
 				Backend: o.Backend, DiskSeries: tc.disk, SeparateSeries: tc.shared,
-				HeadRotationBytes: o.MetricHeadRotationBytes, PressureGenerations: o.MetricPressureGenerations,
+				PrivateSeriesBackend: tc.shared && o.Cluster != nil && o.Cluster.PrivateBackend,
+				HeadRotationBytes:    o.MetricHeadRotationBytes, PressureGenerations: o.MetricPressureGenerations,
 			}
 			if o.walEnabled() {
 				cfg.WAL = new(wal.SegmentWriter)

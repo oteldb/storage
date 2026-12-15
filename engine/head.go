@@ -83,7 +83,7 @@ func (h *head) age() time.Duration {
 type sampleBuf struct {
 	ts     []int64
 	values []float64
-	sf     []float64 // lossy-sampling weights; nil ⇒ every weight is 1, else len == len(ts)
+	sf     *[]float64 // Allocated only for series with non-unit sampling weights.
 }
 
 // appendSample appends one (ts, value, sf). The sf slice stays nil — and the common path
@@ -95,15 +95,40 @@ func (b *sampleBuf) appendSample(ts int64, value, sf float64) {
 
 	switch {
 	case b.sf != nil:
-		b.sf = append(b.sf, sf)
+		*b.sf = append(*b.sf, sf)
 	case sf != 1:
-		b.sf = make([]float64, len(b.ts)-1, len(b.ts))
-		for i := range b.sf {
-			b.sf[i] = 1
+		weights := make([]float64, len(b.ts))
+		for i := range weights[:len(weights)-1] {
+			weights[i] = 1
 		}
-
-		b.sf = append(b.sf, sf)
+		weights[len(weights)-1] = sf
+		b.sf = &weights
 	}
+}
+
+func (b *sampleBuf) weights() []float64 {
+	if b.sf == nil {
+		return nil
+	}
+	return *b.sf
+}
+
+// setWeights takes ownership of the slice header.
+func (b *sampleBuf) setWeights(weights []float64) {
+	switch {
+	case weights == nil:
+		b.sf = nil
+	case b.sf == nil:
+		b.sf = new(weights)
+	default:
+		*b.sf = weights
+	}
+}
+
+func (b *sampleBuf) clone() sampleBuf {
+	out := sampleBuf{ts: slices.Clone(b.ts), values: slices.Clone(b.values)}
+	out.setWeights(slices.Clone(b.weights()))
+	return out
 }
 
 func newHead() *head {
@@ -535,7 +560,7 @@ func (h *head) replaySamples(id signal.SeriesID, ts []int64, values []float64) {
 	// slice aligned if it was already materialized.
 	if buf.sf != nil {
 		for range ts {
-			buf.sf = append(buf.sf, 1)
+			*buf.sf = append(*buf.sf, 1)
 		}
 	}
 
@@ -880,9 +905,9 @@ func reuseDetachedSamples(detached, active map[signal.SeriesID]*sampleBuf) map[s
 }
 
 func cloneLiveSamples(live *sampleBuf) *sampleBuf {
-	out := &sampleBuf{ts: slices.Clone(live.ts), values: slices.Clone(live.values), sf: slices.Clone(live.sf)}
+	out := live.clone()
 	*live = sampleBuf{}
-	return out
+	return &out
 }
 
 func appendLiveSamples(older, live *sampleBuf) {
@@ -958,7 +983,7 @@ func bufSF(buf *sampleBuf, i int) float64 {
 		return 1
 	}
 
-	return buf.sf[i]
+	return (*buf.sf)[i]
 }
 
 // ascendingInt64 reports whether s is non-decreasing — the common case for a head buffer ingested

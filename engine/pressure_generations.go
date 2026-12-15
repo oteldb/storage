@@ -46,8 +46,15 @@ func (e *Engine) twoPressureGenerations() bool {
 	return e.cfg.PressureGenerations == 2 && e.pressurePipelineEnabled()
 }
 
+func (e *Engine) residentHeadTarget() int64 {
+	if e.cfg.ResidentHeadTarget != nil {
+		return e.cfg.ResidentHeadTarget()
+	}
+	return e.cfg.ResidentHeadBytes
+}
+
 func (e *Engine) pressureRotationBytes() int64 {
-	limit := e.cfg.ResidentHeadBytes / 2
+	limit := max(e.residentHeadTarget()/2, 1)
 	if e.fixedHeadRotation() {
 		return min(limit, e.cfg.HeadRotationBytes)
 	}
@@ -56,7 +63,7 @@ func (e *Engine) pressureRotationBytes() int64 {
 
 // headPressureLocked caps both aggregate ownership and the active generation.
 func (e *Engine) headPressureLocked(used int64) bool {
-	if used >= e.cfg.ResidentHeadBytes {
+	if used >= e.residentHeadTarget() {
 		return true
 	}
 	return e.head.bytes > 0 && e.fixedHeadRotation() && (e.cfg.Term == nil || e.term() != 0) &&
@@ -499,7 +506,7 @@ func (e *Engine) generationRotationNeededLocked(force, pressureMode bool) bool {
 		return false
 	}
 	used := e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.pendingPressureBytes()
-	return secondPressureRotationNeeded(active, used, e.cfg.ResidentHeadBytes)
+	return secondPressureRotationNeeded(active, used, e.residentHeadTarget())
 }
 
 func secondPressureRotationNeeded(active, used, limit int64) bool {

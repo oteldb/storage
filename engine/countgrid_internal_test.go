@@ -227,9 +227,9 @@ func FuzzCountGridAgainstRows(f *testing.F) {
 			require.NoError(t, err)
 			buf := e.head.samples[series[id].Hash()]
 			if buf.sf == nil {
-				buf.sf = make([]float64, len(buf.ts))
+				buf.setWeights(make([]float64, len(buf.ts)))
 			}
-			buf.sf[len(buf.ts)-1] = 3
+			buf.weights()[len(buf.ts)-1] = 3
 			if i%8 == 7 {
 				require.NoError(t, e.Flush(t.Context()))
 			}

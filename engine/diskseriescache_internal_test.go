@@ -242,3 +242,30 @@ func TestDiskSeriesCachePruneForgetsExpiredSeries(t *testing.T) {
 	require.Equal(t, 1, result.Accepted)
 	require.EqualValues(t, 1, e.Stats().Series)
 }
+
+func TestDiskSeriesCacheReusesEmptyBuckets(t *testing.T) {
+	t.Parallel()
+
+	old := newDiskSeriesCache(1 << 20)
+	next := newDiskSeriesCache(1 << 20)
+	initial := next.sizeBytes()
+	id := benchSeries(1).Hash()
+	old.remember(id, 100, 2)
+	require.Greater(t, old.sizeBytes(), initial)
+	allocated := old.sizeBytes()
+
+	next.takeEmptyBuckets(old)
+	require.Equal(t, initial, old.sizeBytes())
+	require.Equal(t, allocated, next.sizeBytes())
+	_, found := old.get(id)
+	require.False(t, found)
+	_, found = next.get(id)
+	require.False(t, found)
+
+	next.remember(id, 50, 1)
+	entry, found := next.get(id)
+	require.True(t, found)
+	require.EqualValues(t, 50, entry.newest)
+	require.EqualValues(t, 1, entry.descriptorLineage)
+	require.Equal(t, allocated, next.sizeBytes())
+}

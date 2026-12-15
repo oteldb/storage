@@ -93,6 +93,7 @@ func proveReplicaTrim(ctx context.Context, parts []*part, id signal.SeriesID, pr
 }
 
 func trimProvenReplicaSamples(buf *sampleBuf, proofs []replicaSampleProof) {
+	weights := buf.weights()
 	n := 0
 	ordered := ascendingInt64(buf.ts)
 	at := 0
@@ -107,13 +108,13 @@ func trimProvenReplicaSamples(buf *sampleBuf, proofs []replicaSampleProof) {
 		}
 		buf.ts[n], buf.values[n] = ts, buf.values[i]
 		if buf.sf != nil {
-			buf.sf[n] = buf.sf[i]
+			weights[n] = weights[i]
 		}
 		n++
 	}
 	buf.ts, buf.values = buf.ts[:n], buf.values[:n]
 	if buf.sf != nil {
-		buf.sf = buf.sf[:n]
+		*buf.sf = weights[:n]
 	}
 }
 

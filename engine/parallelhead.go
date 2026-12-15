@@ -244,7 +244,7 @@ func (p *preparedBatch) parallelWorkFits(view series.View) bool {
 		if needed > cap(old.values) {
 			work = buildbudget.Add(work, buildbudget.Mul(int64(needed), 16))
 		}
-		if (old.sf != nil || a.sampled) && needed > cap(old.sf) {
+		if (old.sf != nil || a.sampled) && needed > cap(old.weights()) {
 			work = buildbudget.Add(work, buildbudget.Mul(int64(needed), 16))
 		}
 		if a.register {
@@ -313,14 +313,17 @@ func (p *preparedBatch) prepareTails() {
 		}
 		next.ts = append(next.ts, a.ts...)
 		next.values = append(next.values, a.values...)
-		if next.sf != nil {
-			next.sf = append(next.sf, a.sf...)
+		if weights := next.weights(); weights != nil {
+			weights = append(weights, a.sf...)
+			// Publish a new header together with the other prepared columns.
+			next.sf = &weights
 		} else if a.sampled {
-			next.sf = make([]float64, prior+len(a.ts))
+			weights := make([]float64, prior+len(a.ts))
 			for j := range prior {
-				next.sf[j] = 1
+				weights[j] = 1
 			}
-			copy(next.sf[prior:], a.sf)
+			copy(weights[prior:], a.sf)
+			next.sf = &weights
 		}
 		p.next[i] = next
 		if a.buffer == nil {

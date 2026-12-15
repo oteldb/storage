@@ -998,7 +998,11 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		return err
 	}
 	if e.cfg.DiskSeries {
-		if err := e.rebuildDiskStateUsing(ctx, seriesHistory); err != nil {
+		// A catalog successor must recheck membership and watermarks. Reuse empty
+		// buckets only when no background watermark writer can touch the old cache.
+		reuseBuckets := mode == loadReplica && e.cfg.Term != nil && e.term() == 0 &&
+			e.head.retiring.Load() == nil && e.flushing == nil
+		if err := e.rebuildDiskState(ctx, seriesHistory, reuseBuckets); err != nil {
 			e.loadErr = err
 			return err
 		}

@@ -158,10 +158,10 @@ func (e *Engine) diskSeriesCountLocked() int64 { return e.head.cardinality() }
 // rebuildDiskStateLocked recounts the streaming union after a catalog lifecycle change.
 // The caller excludes writers and owns state; disk reads admit readers.
 func (e *Engine) rebuildDiskStateLocked(ctx context.Context) (err error) {
-	return e.rebuildDiskStateUsing(ctx, nil)
+	return e.rebuildDiskState(ctx, nil, false)
 }
 
-func (e *Engine) rebuildDiskStateUsing(ctx context.Context, cache *diskSeriesCache) (err error) {
+func (e *Engine) rebuildDiskState(ctx context.Context, cache *diskSeriesCache, reuseBuckets bool) (err error) {
 	if !e.cfg.DiskSeries {
 		return nil
 	}
@@ -180,7 +180,7 @@ func (e *Engine) rebuildDiskStateUsing(ctx context.Context, cache *diskSeriesCac
 	} else {
 		next = e.newObservedDiskHeadState(e.head.disk)
 	}
-	headIDs := e.head.identityIDs()
+	headIDs := e.head.identityIDs(cache != nil)
 	parts := e.readablePartsLocked()
 	var watermarks []diskHeadEntry
 	if err := e.mu.WithReaders(func() error {
@@ -208,6 +208,9 @@ func (e *Engine) rebuildDiskStateUsing(ctx context.Context, cache *diskSeriesCac
 		return nil
 	}); err != nil {
 		return err
+	}
+	if cache == nil && reuseBuckets && len(watermarks) != 0 {
+		next.cache.takeEmptyBuckets(e.head.disk.cache)
 	}
 	for i, entry := range watermarks {
 		if !entry.exists {
@@ -435,7 +438,7 @@ func (e *Engine) relieveResidentHeadPressure() error {
 }
 
 func (e *Engine) replayResidentGuard(samples int) error {
-	if e.cfg.DiskSeries && e.head.residentIdentityBytes()+e.head.inFlightBytes()+int64(samples)*SampleBytes > e.cfg.ResidentHeadBytes {
+	if e.cfg.DiskSeries && e.head.residentIdentityBytes()+e.head.inFlightBytes()+int64(samples)*SampleBytes > e.residentHeadTarget() {
 		return errors.New("WAL replay exceeds resident head budget; journal preserved; increase ResidentHeadBytes to recover")
 	}
 	return nil

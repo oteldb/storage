@@ -42,7 +42,7 @@ func TestReplicaApplyRejectsSamplesWithoutDescriptor(t *testing.T) {
 			buf := e.head.samples[known.Hash()]
 			require.Equal(t, []int64{10, 13}, buf.ts)
 			require.Equal(t, []float64{1, 4}, buf.values)
-			require.Equal(t, []float64{1, 2.5}, buf.sf)
+			require.Equal(t, []float64{1, 2.5}, buf.weights())
 		})
 	}
 }

@@ -190,6 +190,8 @@ type Config struct {
 	// ResidentHeadBytes flushes disk-indexed heads under memory pressure. Zero uses 128 MiB.
 	// One atomic caller batch may exceed the target and flushes before the next write.
 	ResidentHeadBytes int64
+	// ResidentHeadTarget supplies a positive, concurrency-safe target for a shared node budget.
+	ResidentHeadTarget func() int64
 	// HeadRotationBytes sets the active generation target in the standalone two-generation pipeline.
 	// Zero derives the target from ResidentHeadBytes.
 	HeadRotationBytes int64

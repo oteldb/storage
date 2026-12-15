@@ -21,6 +21,11 @@ func (o *Options) canOverlapMetricFlush() bool {
 	return o.walEnabled() || o.WALSync == WALNone
 }
 
+func (o *Options) automaticMetricHead() bool {
+	return o.Cluster != nil && !o.ReadOnly && o.Backend != nil &&
+		!o.Backend.IsEphemeral() && o.MetricResidentHeadBytes == 0
+}
+
 func (o *Options) metricResidentHeadBytes() int64 {
 	return cmp.Or(o.MetricResidentHeadBytes, 128<<20)
 }
@@ -45,7 +50,11 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 	cfg.AsyncPressureFlush = true
 	cfg.PressureGenerations = o.metricPressureGenerations()
 	if cfg.PressureGenerations == 2 {
-		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, o.metricResidentHeadBytes()/2)
+		head := o.metricResidentHeadBytes()
+		if cfg.ResidentHeadTarget != nil {
+			head = cfg.ResidentHeadTarget()
+		}
+		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, max(head/2, 1))
 		cfg.PackedWAL = o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
 	}
 }

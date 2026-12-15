@@ -197,7 +197,7 @@ func snapshotHead(h *head) headState {
 	}
 
 	for id, buf := range h.samples {
-		st.Samples[id] = sampleBuf{ts: slices.Clone(buf.ts), values: slices.Clone(buf.values), sf: slices.Clone(buf.sf)}
+		st.Samples[id] = buf.clone()
 	}
 
 	entries := h.series.Snapshot()
