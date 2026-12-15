@@ -780,13 +780,13 @@ func livePartSet(peerIndex, localIndex *bucketindex.Index, supersedes bool) map[
 		live[peerIndex.Entries[i].Prefix] = struct{}{}
 	}
 
-	for _, root := range peerIndex.SeriesRoots {
+	for _, root := range peerIndex.SeriesDependencies() {
 		live[root.Prefix] = struct{}{}
 	}
 	if supersedes {
 		return live
 	}
-	for _, root := range localIndex.SeriesRoots {
+	for _, root := range localIndex.SeriesDependencies() {
 		live[root.Prefix] = struct{}{}
 	}
 

@@ -2285,6 +2285,9 @@ Standalone and shared-backend descriptor publication can opt into `MetricSeriesR
 assigns each unbound run a contiguous range in canonical ID order. A conflict retries above the
 winner's high-water mark. The range count must match the immutable descriptor run on reopen.
 The next owner loads the same catalog before its term CAS, preserving both assignments and the mark.
+Private owners allocate only for newly published roots. Each range is scoped to its tenure so a
+stale promotion can reuse numeric coordinates safely. Mirroring and repair preserve each root's
+original allocation and keep its dictionary readable through retirement.
 An indexed part uses compact SIDX if one committed descriptor dictionary covers its output and
 the binding saves space. The checksum binds the dictionary to the manifest. Lookups translate
 only the requested page. Compaction compares canonical IDs across both versions.

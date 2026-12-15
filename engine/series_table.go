@@ -21,6 +21,7 @@ type seriesRootHandle struct {
 	run     *seriestable.Run
 	refs    atomic.Int32
 	token   atomic.Uint64
+	durable bool // Catalog ownership protects assignments to published roots.
 }
 
 func (h *seriesRootHandle) acquire() { h.refs.Add(1) }
@@ -201,7 +202,7 @@ func (e *Engine) prepareSeriesRoots(
 			return nil, errors.Wrap(err, "open shared series root")
 		}
 		opened = append(opened, run)
-		roots = append(roots, &seriesRootHandle{binding: binding, run: run})
+		roots = append(roots, &seriesRootHandle{binding: binding, run: run, durable: true})
 	}
 	next := newSeriesSnapshot(roots)
 	next.retired = len(retired)
@@ -243,8 +244,8 @@ func (e *Engine) installSeriesSnapshotLocked(next *seriesSnapshot, retired []buc
 }
 
 func (e *Engine) validateSeparateSeries() error {
-	if e.cfg.MetricSeriesReferences && (!e.cfg.SeparateSeries || e.cfg.PrivateSeriesBackend) {
-		return errors.New("engine: metric series references require standalone or shared-backend separate series")
+	if e.cfg.MetricSeriesReferences && !e.cfg.SeparateSeries {
+		return errors.New("engine: metric series references require separate series")
 	}
 	if !e.cfg.SeparateSeries {
 		return nil

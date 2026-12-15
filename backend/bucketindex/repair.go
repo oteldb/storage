@@ -23,6 +23,8 @@ type FetchResult struct {
 	Entry Entry
 	// SeriesRoots are synced descriptor dependencies to commit with the part.
 	SeriesRoots []SeriesRoot
+	// ReferenceCatalog supplies the immutable reference bindings used by repaired parts.
+	ReferenceCatalog *Index
 	// Outcome qualifies a fetch that brought nothing back.
 	Outcome WantOutcome
 	// Err is a transient failure; the want is retried on the next merge.

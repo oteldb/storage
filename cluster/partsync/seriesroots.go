@@ -23,7 +23,7 @@ func rejectSeriesCatalogBytes(raw []byte) error {
 }
 
 func validateClusterSeriesCatalog(ix *bucketindex.Index) error {
-	if len(ix.MetricSeriesRanges) != 0 {
+	if len(ix.MetricSeriesRanges) != 0 && ix.MetricSeriesRanges[0].Term == 0 {
 		return errSeparateSeries
 	}
 	if ix.HasSeparateSeries() && ix.MetricFeatures&bucketindex.MetricFeatureSharedSeries == 0 {
@@ -74,13 +74,18 @@ func mergeMirrorSeries(installed *bucketindex.Index, raw []byte, local *bucketin
 		return nil, nil, err
 	}
 	mark := max(installed.MetricRefHighWater, local.MetricRefHighWater)
+	ranges, err := bucketindex.MergeMetricSeriesRanges(installed.MetricSeriesRanges, local.MetricSeriesRanges)
+	if err != nil {
+		return nil, nil, err
+	}
 	if slices.Equal(active, installed.SeriesRoots) && slices.Equal(retired, installed.RetiredSeriesRoots) &&
-		mark == installed.MetricRefHighWater {
+		mark == installed.MetricRefHighWater && slices.Equal(ranges, installed.MetricSeriesRanges) {
 		return installed, raw, nil
 	}
 	merged := *installed
 	merged.SeriesRoots, merged.RetiredSeriesRoots = active, retired
 	merged.MetricRefHighWater = mark
+	merged.MetricSeriesRanges = ranges
 	return &merged, merged.AppendBinary(nil), nil
 }
 
@@ -88,14 +93,15 @@ func syncAdoptedSeries(ctx context.Context, b backend.Backend, enginePrefix stri
 	if installed.HasSeparateSeries() && len(installed.Entries) != 0 && len(installed.SeriesRoots) == 0 {
 		return errors.Wrap(bucketindex.ErrCorrupt, "sample catalog has no descriptor roots")
 	}
-	if _, err := bucketindex.MergeSeriesRoots(installed.SeriesRoots, local.SeriesRoots); err != nil {
+	installedRoots, localRoots := installed.SeriesDependencies(), local.SeriesDependencies()
+	if _, err := bucketindex.MergeSeriesRoots(installedRoots, localRoots); err != nil {
 		return err
 	}
-	existing := make(map[string]struct{}, len(local.SeriesRoots))
-	for _, root := range local.SeriesRoots {
+	existing := make(map[string]struct{}, len(localRoots))
+	for _, root := range localRoots {
 		existing[root.Prefix] = struct{}{}
 	}
-	for _, root := range installed.SeriesRoots {
+	for _, root := range installedRoots {
 		if err := validateRootScope(enginePrefix, root); err != nil {
 			return err
 		}

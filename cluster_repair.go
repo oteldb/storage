@@ -75,7 +75,10 @@ func (r *partRepairer) FetchWants(ctx context.Context, wants []bucketindex.Want)
 		case res.Err != nil:
 			out[i] = bucketindex.FetchResult{Outcome: bucketindex.WantIncomplete, Err: res.Err}
 		case res.OK:
-			out[i] = bucketindex.FetchResult{Entry: res.Entry, SeriesRoots: res.SeriesRoots, Outcome: bucketindex.WantSatisfied}
+			out[i] = bucketindex.FetchResult{
+				Entry: res.Entry, SeriesRoots: res.SeriesRoots, ReferenceCatalog: res.ReferenceCatalog,
+				Outcome: bucketindex.WantSatisfied,
+			}
 		default:
 			out[i] = bucketindex.FetchResult{Outcome: absent}
 		}

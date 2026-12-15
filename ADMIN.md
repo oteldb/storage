@@ -146,8 +146,8 @@ rotation when both frozen slots are occupied. A fixed per-engine resident target
 rotation target at most half its size. With automatic clustered sizing, the engine clips rotation
 to half its current resident share.
 
-`MetricSeriesReferences` enables compact metric indexes on separate-series stores with one
-catalog. Upgrade all readers before enabling it. Disabling it stops new compact writes while
+`MetricSeriesReferences` enables compact metric indexes on separate-series stores.
+Upgrade all readers before enabling it. Disabling it stops new compact writes while
 existing parts remain readable by the new reader.
 
 `engine.Stats.SeriesComplete` is false while historical metadata is unavailable; `Series` then

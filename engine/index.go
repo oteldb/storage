@@ -132,6 +132,12 @@ func (e *Engine) commitOnceLocked(ctx context.Context, parts []*part, epoch uint
 	e.metricFeatures = ix.MetricFeatures
 	e.metricRefHighWater = ix.MetricRefHighWater
 	e.metricSeriesRanges = ix.MetricSeriesRanges
+	e.pendingMetricRanges, e.pendingMetricRefMark = nil, 0
+	if e.cfg.PrivateSeriesBackend && e.seriesTable != nil {
+		for _, root := range e.seriesTable.roots {
+			root.durable = true
+		}
+	}
 	// Only a commit that landed discharges a want: the obligation is dropped from the engine's own
 	// list here, never while building an index that may not be written.
 	e.wants = ix.Wanted
@@ -695,8 +701,9 @@ func (e *Engine) validateSeriesCatalog(ix *bucketindex.Index) error {
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
 	}
-	if e.cfg.PrivateSeriesBackend && len(ix.MetricSeriesRanges) != 0 {
-		return errors.Wrap(bucketindex.ErrCorrupt, "metric reference ranges require a single catalog")
+	if e.cfg.Term != nil && len(ix.MetricSeriesRanges) != 0 &&
+		e.cfg.PrivateSeriesBackend != (ix.MetricSeriesRanges[0].Term != 0) {
+		return errors.Wrap(bucketindex.ErrCorrupt, "metric reference range ownership scope")
 	}
 	if ix.HasSeparateSeries() {
 		if !e.cfg.SeparateSeries {

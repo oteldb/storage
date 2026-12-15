@@ -68,3 +68,25 @@ func TestMetricSeriesRangeCatalogRejectsInvalidBindings(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateMetricRangesReuseNumbersAcrossTerms(t *testing.T) {
+	t.Parallel()
+
+	ix := metricSeriesRangeIndex()
+	ix.MetricFeatures = bucketindex.MetricFeatureSharedSeries
+	ix.MetricRefHighWater = 7
+	ix.MetricSeriesRanges[0].First, ix.MetricSeriesRanges[0].Term = 1, 3
+	ix.MetricSeriesRanges[1].Term = 2
+	raw := ix.AppendBinary(nil)
+	require.EqualValues(t, 14, raw[2])
+	decoded, err := bucketindex.Decode(raw)
+	require.NoError(t, err)
+	require.Equal(t, ix, decoded)
+	require.Len(t, ix.SeriesDependencies(), 2)
+
+	ix.MetricSeriesRanges[1].Term = 3
+	_, err = bucketindex.Decode(ix.AppendBinary(nil))
+	require.ErrorIs(t, err, bucketindex.ErrCorrupt)
+	_, err = bucketindex.MergeMetricSeriesRanges(ix.MetricSeriesRanges, decoded.MetricSeriesRanges)
+	require.ErrorIs(t, err, bucketindex.ErrCorrupt)
+}

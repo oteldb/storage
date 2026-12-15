@@ -210,7 +210,7 @@ type Config struct {
 	SeriesTemplates *series.AttributeTemplates
 	// SeparateSeries stores immutable identity/postings deltas separately from numeric parts.
 	SeparateSeries bool
-	// MetricSeriesReferences assigns 64-bit ranges on standalone or shared-backend separate-series engines.
+	// MetricSeriesReferences assigns 64-bit ranges on separate-series engines.
 	MetricSeriesReferences bool
 	// SharedSeriesBackend permits separate series with fenced ownership on a shared durable backend.
 	SharedSeriesBackend bool
@@ -264,6 +264,8 @@ type Engine struct {
 	metricFeatures        bucketindex.MetricFeature
 	metricRefHighWater    bucketindex.MetricSeriesRef
 	metricSeriesRanges    []bucketindex.MetricSeriesRange
+	pendingMetricRanges   []bucketindex.MetricSeriesRange
+	pendingMetricRefMark  bucketindex.MetricSeriesRef
 	seriesBuildMu         sync.Mutex
 	seriesNoGain          descriptorMergeHistory // Owned by mergeRun.
 	seriesRetired         []bucketindex.SeriesRoot

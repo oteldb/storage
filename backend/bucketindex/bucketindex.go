@@ -183,7 +183,7 @@ const (
 	// Reading is backward compatible; writing is not. [Decode] rejects any version above this one,
 	// so a node on pre-v5 code cannot read an index this one writes: every node that reads a given
 	// index must be upgraded together. See backend/ARCH.md for the blast radius per deployment.
-	version = 13
+	version = 14
 )
 
 // AppendBinary appends the versioned binary encoding of the index to dst (append-style for
@@ -204,6 +204,9 @@ func (ix *Index) AppendBinary(dst []byte) []byte {
 	}
 	if len(ix.MetricSeriesRanges) != 0 {
 		ver = 13
+		if slices.ContainsFunc(ix.MetricSeriesRanges, func(r MetricSeriesRange) bool { return r.Term != 0 }) {
+			ver = 14
+		}
 	}
 	dst = append(dst, magic0, magic1, ver)
 	dst = binary.AppendUvarint(dst, uint64(len(ix.Entries)))
@@ -279,7 +282,7 @@ func (ix *Index) AppendBinary(dst []byte) []byte {
 		dst = appendMetricFeatures(dst, ix)
 	}
 	if ver >= 13 {
-		dst = appendMetricSeriesRanges(dst, ix.MetricSeriesRanges)
+		dst = appendMetricSeriesRanges(dst, ix.MetricSeriesRanges, ver >= 14)
 	}
 	return dst
 }
