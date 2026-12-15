@@ -60,7 +60,7 @@ func BenchmarkReplicaRefreshHotPath(b *testing.B) {
 						pprof.Do(b.Context(), labels, func(ctx context.Context) {
 							if mode.trim {
 								replica.mu.Lock()
-								err = replica.trimDiskReplicaLocked(ctx)
+								_, err = replica.trimDiskReplicaLocked(ctx)
 								replica.mu.Unlock()
 								return
 							}
