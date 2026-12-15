@@ -181,14 +181,25 @@ func (h *head) seriesState(id signal.SeriesID) headSeriesState {
 		}
 		return headSeriesState{}
 	}
+	return h.knownSeriesState(ref)
+}
+
+func (h *head) knownSeriesState(ref uint32) headSeriesState {
 	slot := h.stateRefs[ref]
 	newest, seen := h.slots.get(slot)
-	return headSeriesState{buffer: h.buffers.get(slot), newest: newest, ref: ref, seen: seen, known: true}
+	state := headSeriesState{buffer: h.buffers.get(slot), newest: newest, ref: ref, seen: seen, known: true}
+	if h.sampleRefs != nil && state.buffer == nil && h.descriptorProofs.has(ref) {
+		state.descriptorLineage = h.descriptorProofs.lineage
+	}
+	return state
 }
 
 func (h *head) setBuffer(id signal.SeriesID, ref uint32, buf *sampleBuf) {
 	if h.replicaRetired.count != 0 {
 		h.replicaRetired.revive(ref)
+	}
+	if h.sampleRefs != nil {
+		h.sampleRefs = append(h.sampleRefs, ref)
 	}
 	h.samples[id] = buf
 	h.buffers.set(h.stateRefs[ref], buf)
@@ -226,11 +237,15 @@ func (h *head) noteTSRef(ref uint32, ts int64) {
 
 func (h *head) resetBuffers() {
 	h.buffers = headBuffers{}
+	h.sampleRefs = h.sampleRefs[:0]
 	if h.series == nil {
 		return
 	}
 	for id, buf := range h.samples {
 		if ref, ok := h.series.Ref(id); ok {
+			if h.sampleRefs != nil {
+				h.sampleRefs = append(h.sampleRefs, ref)
+			}
 			h.buffers.set(h.stateRefs[ref], buf)
 		}
 	}

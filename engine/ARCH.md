@@ -2297,6 +2297,19 @@ hands sample visibility to immutable parts and frees the frozen slot. One retiri
 remains charged while a shard-local worker warms historical watermarks. Admission consults it
 before the historical cache until the worker finishes and the coordinator can publish again.
 
+With a configured retained registry allowance, a standalone writer can freeze sample arenas and
+their ordinal lists while the active head keeps the registry, postings and watermarks. Builds use
+immutable views of the selected identities. Registry bytes count against resident admission and
+new registry growth counts toward rotation. At the registry cap, the normal whole-registry
+rotation retires the accumulated identities and leaves room for churn. A captured view's backing
+capacity is charged while frozen because live growth can replace its arrays.
+
+Writes can use an in-memory descriptor before its descriptor part is ready. WAL entries carry the
+descriptor until a confirmed catalog publication proves that the identity is associated with a
+recoverable root. Publication still requires both numeric and descriptor objects, then advances
+the WAL checkpoint. A retained registry only applies catalog proof bits while it owns the same
+ordinals and the descriptor lineage is current.
+
 A configured standalone rotation target bounds the active generation independently of
 the resident ceiling. Producers can fill the active generation while a frozen build owns
 the previous one. Prepared batches hold their generation leases through acknowledgement

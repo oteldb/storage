@@ -18,6 +18,7 @@ type headBuildInput struct {
 	index     *series.Index
 	frozen    *head
 	following map[signal.SeriesID]*sampleBuf
+	registry  *retainedGenerationRegistry
 	proofs    descriptorProofs
 	retain    func([]*part)
 }
@@ -30,6 +31,7 @@ type pressureGeneration struct {
 	atFront         time.Time
 	readyAt         time.Time
 	head            *head
+	registry        *retainedGenerationRegistry
 	epoch           uint64
 	sequence        int
 	term            uint64
@@ -74,7 +76,7 @@ func (e *Engine) headPressureLocked(used int64) bool {
 		return true
 	}
 	return e.head.bytes > 0 && e.fixedHeadRotation() && (e.cfg.Term == nil || e.term() != 0) &&
-		e.head.ownedIdentityBytes()+e.head.bytes >= e.pressureRotationBytes()
+		e.activeRotationReachedLocked()
 }
 
 func (e *Engine) fixedHeadRotation() bool {
@@ -112,19 +114,22 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 	}
 	h := e.head
 	frozen := newHeadWithContexts(e.cfg.SeriesContexts, e.cfg.SeriesTemplates)
-	h.swapGenerationIdentity(frozen)
+	registry := e.freezeGenerationRegistry(frozen)
 	frozen.samples, frozen.memory, frozen.buffers = h.samples, h.memory, h.buffers
 	frozen.bytes, frozen.since = h.bytes, h.since
 	frozen.bufferedMin, frozen.bufferedKnown, frozen.newest = h.bufferedMin, h.bufferedKnown, h.newest
 	frozen.frozen, h.frozen = h.frozen, frozen
 	h.samples, h.memory, h.buffers = make(map[signal.SeriesID]*sampleBuf), sampleArena{}, headBuffers{}
+	if h.sampleRefs != nil {
+		h.sampleRefs = []uint32{}
+	}
 	h.detachedBytes += h.bytes
 	h.bytes, h.since, h.bufferedKnown = 0, time.Time{}, false
 	h.detachedKnown = false
 	mergeNames := partid.NewSequence()
 	g := &pressureGeneration{
 		mergeNames: mergeNames, names: partid.NewSequence(), started: time.Now(),
-		head: frozen, epoch: epoch, sequence: sequence, term: term,
+		head: frozen, registry: registry, epoch: epoch, sequence: sequence, term: term,
 	}
 	floor, _ := g.names.Next()
 	g.prefixFloor = e.cfg.Prefix + "/" + floor.String()
@@ -408,20 +413,16 @@ func (e *Engine) finishGenerationBuild(r generationResult) {
 }
 
 func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGeneration) (*retiredWatermarks, error) {
-	rememberPublished := g.paired == nil && e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()
+	rememberPublished := g.registry == nil && g.paired == nil && e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()
 	last := g
 	count := 1
 	if g.paired != nil {
 		last, count = g.paired, 2
 	}
-	if !rememberPublished {
-		start := time.Now()
-		for _, generation := range e.pressureGenerations[:count] {
-			if err := e.rememberGenerationWatermarks(ctx, generation.head); err != nil {
-				return nil, err
-			}
+	if g.registry == nil && !rememberPublished {
+		if err := e.rememberPublishingWatermarks(ctx, e.pressureGenerations[:count]); err != nil {
+			return nil, err
 		}
-		e.cfg.Obs.Flush.HeadPhase(ctx, "publication_watermarks", time.Since(start))
 	}
 	var released [2]sampleArena
 	retired := false
@@ -468,6 +469,7 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 	if err == nil {
 		catalogAt = time.Now()
 		e.cfg.Obs.Flush.HeadPhase(ctx, "frozen_to_published", catalogAt.Sub(g.started))
+		e.confirmRetainedRegistry(g.registry)
 	}
 	if rememberPublished {
 		if err == nil && e.compactMetricMetadata {
@@ -495,6 +497,17 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 	return refresh, err
 }
 
+func (e *Engine) rememberPublishingWatermarks(ctx context.Context, generations []*pressureGeneration) error {
+	start := time.Now()
+	for _, generation := range generations {
+		if err := e.rememberGenerationWatermarks(ctx, generation.head); err != nil {
+			return err
+		}
+	}
+	e.cfg.Obs.Flush.HeadPhase(ctx, "publication_watermarks", time.Since(start))
+	return nil
+}
+
 func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleArena {
 	if e.recentEnabled() {
 		e.populateRecent(g.head.samples)
@@ -510,7 +523,7 @@ func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleAr
 	g.head.memory = sampleArena{}
 	g.head.buildRetained = 0
 	g.head.samples, g.head.frozen = nil, nil
-	g.head, g.parts, g.paired = nil, nil, nil
+	g.head, g.parts, g.paired, g.registry = nil, nil, nil, nil
 	return released
 }
 
@@ -540,7 +553,7 @@ func (e *Engine) releasePressureGenerationsLocked() {
 		closePartReaders(g.parts)
 		g.head.memory.release()
 		g.head.samples, g.head.frozen = nil, nil
-		g.head, g.parts = nil, nil
+		g.head, g.parts, g.registry = nil, nil, nil
 	}
 	clear(e.pressureGenerations)
 	e.pressureGenerations = nil
@@ -557,13 +570,13 @@ func (e *Engine) generationRotationNeededLocked(force, pressureMode bool) bool {
 	if !pressureMode {
 		return false
 	}
-	active := e.head.ownedIdentityBytes() + e.head.bytes
-	if active >= e.pressureRotationBytes() {
+	if e.activeRotationReachedLocked() {
 		return true
 	}
 	if e.fixedHeadRotation() || len(e.pressureGenerations) != 1 || e.pressureGenerations[0].ready {
 		return false
 	}
+	active := e.head.ownedIdentityBytes() + e.head.bytes
 	used := e.head.residentIdentityBytes() + e.head.inFlightBytes() + e.pendingPressureBytes()
 	return secondPressureRotationNeeded(active, used, e.residentHeadTarget())
 }
@@ -584,7 +597,14 @@ func (e *Engine) buildFrozenGeneration(ctx context.Context, g *pressureGeneratio
 			e.mu.UnlockState()
 		},
 	}
+	if r := g.registry; r != nil {
+		input.index, input.proofs, input.registry = r.index, r.proofs, r
+	}
 	parts, rows, err := e.streamHead(ctx, g.head.samples, input)
+	if err == nil && g.registry != nil {
+		g.registry.buildProof()
+		e.cfg.Obs.Flush.HeadPhase(ctx, "retained_registry_generation", 0)
+	}
 	return generationResult{generation: g, parts: parts, rows: rows, err: err}
 }
 

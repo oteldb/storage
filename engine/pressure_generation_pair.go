@@ -12,6 +12,10 @@ func (e *Engine) tryBuildGenerationPairLocked(ctx context.Context, results chan<
 		return false
 	}
 	older, newer := e.pressureGenerations[0], e.pressureGenerations[1]
+	// Paired builds use the frozen head's registry. A retained view needs its own build and publication proof.
+	if older.registry != nil || newer.registry != nil {
+		return false
+	}
 	if older.building || older.ready || older.triedPair || newer.building || newer.ready ||
 		older.term != newer.term || newer.epoch <= older.epoch || newer.epoch-older.epoch != 1 ||
 		!newer.head.bufferedKnown || older.head.newest >= newer.head.bufferedMin ||

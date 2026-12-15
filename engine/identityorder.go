@@ -177,11 +177,12 @@ type detachedIdentityOrder struct {
 	runs      [][]uint32
 	workspace int64
 	frozen    *head
+	stateRefs []uint32
 }
 
 func (o detachedIdentityOrder) sampleBuffer(samples map[signal.SeriesID]*sampleBuf, ref uint32) *sampleBuf {
 	if o.frozen != nil {
-		return o.frozen.buffers.get(o.frozen.stateRefs[ref])
+		return o.frozen.buffers.get(o.stateRefs[ref])
 	}
 	return samples[o.view.ID(int(ref))]
 }
@@ -193,17 +194,7 @@ func (e *Engine) prepareDetachedOrder(ctx context.Context, selected map[signal.S
 		return detachedIdentityOrder{}, err
 	}
 	if len(input) > 0 {
-		index := input[0].index
-		view := index.View()
-		var order identityOrder
-		if err := order.update(ctx, index, view, func(bytes int64) error {
-			return reserve(order.bytes.Load() + bytes)
-		}); err != nil {
-			return detachedIdentityOrder{}, err
-		}
-		return detachedIdentityOrder{
-			view: view, runs: order.runs, workspace: order.bytes.Load(), frozen: input[0].frozen,
-		}, ctx.Err()
+		return prepareGenerationOrder(ctx, input[0], reserve)
 	}
 	e.mu.RLock()
 	index := e.flushIdentityIndex()
@@ -216,6 +207,33 @@ func (e *Engine) prepareDetachedOrder(ctx context.Context, selected map[signal.S
 		return detachedIdentityOrder{}, err
 	}
 	return detachedIdentityOrder{view: view, runs: e.identityOrder.runs}, ctx.Err()
+}
+
+func prepareGenerationOrder(ctx context.Context, input *headBuildInput, reserve func(int64) error) (detachedIdentityOrder, error) {
+	if r := input.registry; r != nil {
+		// The tracked ordinals are already charged to the frozen generation.
+		workspace := int64((len(r.refs)+identityOrderBatch-1)/identityOrderBatch) * 128
+		if err := reserve(workspace); err != nil {
+			return detachedIdentityOrder{}, err
+		}
+		runs, err := r.sortedRuns(ctx)
+		return detachedIdentityOrder{
+			view: r.view, runs: runs, workspace: workspace, frozen: input.frozen, stateRefs: r.stateRefs,
+		}, err
+	}
+	index := input.index
+	view := index.View()
+	var order identityOrder
+	if err := order.update(ctx, index, view, func(bytes int64) error {
+		return reserve(order.bytes.Load() + bytes)
+	}); err != nil {
+		return detachedIdentityOrder{}, err
+	}
+	out := detachedIdentityOrder{view: view, runs: order.runs, workspace: order.bytes.Load(), frozen: input.frozen}
+	if out.frozen != nil {
+		out.stateRefs = out.frozen.stateRefs
+	}
+	return out, ctx.Err()
 }
 
 func (e *Engine) sparseDetachedOrder(ctx context.Context, view series.View,

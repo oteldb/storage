@@ -195,6 +195,8 @@ type Config struct {
 	// HeadRotationBytes sets the active generation target in the standalone two-generation pipeline.
 	// Zero derives the target from ResidentHeadBytes.
 	HeadRotationBytes int64
+	// RetainedHeadIdentityBytes enables a byte-bounded registry spanning sample rotations on a standalone writer.
+	RetainedHeadIdentityBytes int64
 	// SeriesCacheBytes bounds historical ID/watermark cache memory per disk-indexed engine.
 	// SeparateSeries reserves one eighth each for sorted IDs and verified ID membership;
 	// the rest holds watermarks.
@@ -510,6 +512,7 @@ func New(cfg Config) *Engine {
 
 	if (cfg.WAL != nil || cfg.AsyncPressureFlush && cfg.DiskSeries) && cfg.Term == nil && cfg.WriterID == "" {
 		e.parallel = &parallelHead{}
+		e.enableRetainedRegistry()
 		e.mu.EnableSharedWriters()
 	}
 	return e
@@ -1560,6 +1563,7 @@ func (e *Engine) Reset(ctx context.Context) error {
 	e.head.frozenMemory.release()
 	previousDisk := e.head.disk
 	e.head = newHeadWithContexts(e.cfg.SeriesContexts, e.cfg.SeriesTemplates)
+	e.enableRetainedRegistry()
 	if e.cfg.DiskSeries {
 		e.head.disk = e.newObservedDiskHeadState(previousDisk)
 	}

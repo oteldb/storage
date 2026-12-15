@@ -3,6 +3,7 @@ package series
 import (
 	"github.com/oteldb/storage/index/symbols"
 	"github.com/oteldb/storage/internal/buildbudget"
+	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -29,6 +30,13 @@ func (ix *Index) View() View {
 
 // Len returns the number of identities captured by v.
 func (v View) Len() int { return len(v.rows) }
+
+// BackingBytes bounds the slice allocations a snapshot can pin after the index grows.
+func (v View) BackingBytes() int64 {
+	return memsize.Slice(v.rows) + memsize.Slice(v.encoded) + memsize.Slice(v.contexts) +
+		memsize.Slice(v.resources) + memsize.Slice(v.scopes) + memsize.Slice(v.keys) +
+		memsize.Slice(v.values) + memsize.Slice(v.symbols) + memsize.Slice(v.templates)
+}
 
 // ID returns identity i's canonical ID.
 func (v View) ID(i int) signal.SeriesID { return v.rows[i].id }

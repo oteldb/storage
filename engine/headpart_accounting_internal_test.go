@@ -42,6 +42,9 @@ func TestHeadShapeStopsAtReservationTarget(t *testing.T) {
 			for _, frozen := range []*head{nil, h} {
 				order := order
 				order.frozen = frozen
+				if frozen != nil {
+					order.stateRefs = frozen.stateRefs
+				}
 				got, err := b.headShapeBytes(t.Context(), order, h.samples, base)
 				require.NoError(t, err)
 				require.Equal(t, tc.want, got)

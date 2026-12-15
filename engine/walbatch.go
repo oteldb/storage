@@ -324,7 +324,9 @@ func (b *walBatch) encodePackedReferences(start, end int) (bool, error) {
 		return written, err
 	}
 	for i := start; i < end; i++ {
-		b.stageHeadDescriptor(&b.accs[i])
+		if a := &b.accs[i]; a.register {
+			b.stageHeadDescriptor(a)
+		}
 	}
 	b.loggedReferences += end - start
 	b.loggedPackedBlocks++
@@ -340,7 +342,9 @@ func (b *walBatch) stageHeadDescriptor(a *walSeriesAcc) {
 
 func (b *walBatch) encodeSeries(view series.View, everySeries bool, id signal.SeriesID, a *walSeriesAcc) error {
 	if a.descriptorRef && !everySeries {
-		b.stageHeadDescriptor(a)
+		if a.register {
+			b.stageHeadDescriptor(a)
+		}
 		b.loggedReferences++
 		return b.fw.WriteReferencedSamples(id, a.ts, a.values, a.sf, a.sampled)
 	}
