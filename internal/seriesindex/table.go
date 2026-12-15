@@ -47,6 +47,7 @@ type TableWriter struct {
 	count, total, maxRaw     uint32
 	seriesCount              uint32
 	parentDigest             [32]byte
+	flags                    uint32
 	limit                    int
 	err                      error
 	finished                 bool
@@ -146,6 +147,7 @@ func (w *TableWriter) Finish() error {
 	binary.BigEndian.PutUint32(footer[24:], w.maxRaw)
 	binary.BigEndian.PutUint32(footer[28:], w.seriesCount)
 	copy(footer[32:64], w.parentDigest[:])
+	binary.BigEndian.PutUint32(footer[64:], w.flags)
 	binary.BigEndian.PutUint32(footer[68:], crc32.Checksum(footer[:68], checksumTable))
 	return w.write(footer[:])
 }
@@ -163,6 +165,10 @@ type Table struct {
 
 // OpenTable validates the fixed footer without loading a per-key directory.
 func OpenTable(ctx context.Context, b backend.Backend, key string) (*Table, error) {
+	return openTable(ctx, b, key, 0)
+}
+
+func openTable(ctx context.Context, b backend.Backend, key string, expectedFlags uint32) (*Table, error) {
 	size, known, err := backend.NativeSizeOf(ctx, b, key)
 	if err != nil {
 		return nil, err
@@ -190,7 +196,7 @@ func OpenTable(ctx context.Context, b backend.Backend, key string) (*Table, erro
 	if version := binary.BigEndian.Uint32(data[4:]); version != 1 {
 		return nil, errors.Wrapf(ErrUnsupportedVersion, "version %d", version)
 	}
-	if flags := binary.BigEndian.Uint32(data[64:]); flags != 0 {
+	if flags := binary.BigEndian.Uint32(data[64:]); flags != expectedFlags {
 		return nil, errors.Wrapf(ErrUnsupportedVersion, "footer flags %x", flags)
 	}
 	dir := binary.BigEndian.Uint64(data[8:])

@@ -27,6 +27,10 @@ identity folds name/unit/kind/temporality/monotonicity into **reserved labels** 
 `__unit__`, …) on a `signal.Series`, so one identity/index machinery covers metrics and a query
 matches `__name__` like any other label.
 
+`MetricSeriesID` represents an assigned identity scoped to a metric shard. Its primary
+candidate comes from a 63-bit fingerprint of the canonical descriptor. The high bit
+reserves a separate allocation space for collisions.
+
 `emit` is called **once per metric** with a `*Batch` (id/timestamp/value columns + the context to
 materialize a `signal.Series` lazily). The `Batch` and its projected vectors are pooled and valid
 only for the `emit` call. A borrowed `Source` retains the input hierarchy independently of those

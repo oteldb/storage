@@ -125,3 +125,12 @@ MaxPageBytes and is dropped when resetting to a bare backend's smaller bound. Or
 identity checks select StreamPages, retaining raw page buffers instead of expanding each crossed
 page. Random readers retain decoded-cache seeks. Descriptor hashes and canonical-byte comparisons
 remain mandatory in both modes.
+
+## Assigned metric IDs
+
+The immutable metric ID dictionary stores canonical descriptors under eight-byte IDs. The
+fingerprint supplies the primary candidate, and only collision IDs have reverse entries.
+Lookup compares descriptor bytes for both paths. The footer distinguishes these tables
+from ordinary series indexes. Registration stages bindings under the shard owner and
+rejects an allocation that would reuse an ID visible in an immutable dictionary.
+Compaction carries the assigned IDs with their descriptors.
