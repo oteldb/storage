@@ -14,15 +14,16 @@ import (
 // Record type tags. New types may be appended; unknown types are skipped on replay so
 // an old reader tolerates a newer log.
 const (
-	recordSeries           byte = 1
-	recordSamples          byte = 2
-	recordRecords          byte = 3 // generic, engine-encoded record payload (logs, traces, …)
-	recordSide             byte = 4 // opaque, engine-encoded side-store delta (profiles symbol store)
-	recordSamplesSF        byte = 5 // samples that also carry a per-sample lossy-sampling scale factor
-	recordSamplesRef       byte = 6
-	recordSamplesSFRef     byte = 7
-	recordPackedReferences byte = 8
-	recordCounterStart     byte = 9
+	recordSeries            byte = 1
+	recordSamples           byte = 2
+	recordRecords           byte = 3 // generic, engine-encoded record payload (logs, traces, …)
+	recordSide              byte = 4 // opaque, engine-encoded side-store delta (profiles symbol store)
+	recordSamplesSF         byte = 5 // samples that also carry a per-sample lossy-sampling scale factor
+	recordSamplesRef        byte = 6
+	recordSamplesSFRef      byte = 7
+	recordPackedReferences  byte = 8
+	recordCounterStart      byte = 9
+	recordCompactReferences byte = 10
 )
 
 // seriesIDLen is the fixed 16-byte big-endian width of a [signal.SeriesID] on the wire.
@@ -44,6 +45,8 @@ type Handlers struct {
 	OnDescriptorReference func(signal.SeriesID) error
 	// OnPackedReference resolves the durable descriptor and replays an exact singleton sample.
 	OnPackedReference func(id signal.SeriesID, ts int64, value float64) error
+	// OnCompactReferences resolves a block of 64-bit references against the local catalog.
+	OnCompactReferences func(refs []uint64, timestamps []int64, values []float64) error
 	// OnCounterStart receives an optional start hint on the primary-write path.
 	OnCounterStart func(id signal.SeriesID, start, timestamp int64) error
 	OnRecords      func(id signal.SeriesID, payload []byte) error
@@ -229,6 +232,8 @@ func dispatch(typ byte, payload []byte, h Handlers) error {
 		}
 	case recordPackedReferences:
 		return dispatchPackedReferences(payload, h)
+	case recordCompactReferences:
+		return dispatchCompactReferences(payload, h)
 	case recordCounterStart:
 		if h.OnCounterStart == nil {
 			return nil

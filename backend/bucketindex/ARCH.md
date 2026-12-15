@@ -22,6 +22,7 @@ immutable dictionary binding, so a mark alone can never identify a series.
 V13 maps allocated ranges to descriptor root prefixes in the same catalog as their manifest
 digests. Ranges are disjoint, stay within the high-water mark, and survive root retirement.
 Catalogs without bindings retain their earlier versions.
+The compact reference WAL capability fences older readers before they replay shorter records.
 
 Use `MergeSeriesRoots` during adoption/rebase and include pending roots in every retry.
 The helper returns owned storage and preserves all inputs. `AddSeriesRoot` also refuses

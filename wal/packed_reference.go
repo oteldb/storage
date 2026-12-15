@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"math/bits"
+	"slices"
 
 	"github.com/go-faster/errors"
 
@@ -27,25 +28,43 @@ const packedReferenceBytes = seriesIDLen + 8
 // WritePackedReferences writes one local block of singleton samples whose descriptors are durable.
 // sample must return the same value for an index on repeated calls. False means no frame was written.
 func (wr *Writer) WritePackedReferences(ids []signal.SeriesID, sample func(int) (int64, float64)) (bool, error) {
-	if len(ids) < 2 || len(ids) > MaxPackedReferences {
+	return wr.writePackedReferences(recordPackedReferences, len(ids), seriesIDLen, sample, func(dst []byte, i int) []byte {
+		return ids[i].AppendBinary(dst)
+	})
+}
+
+// WriteCompactReferences writes a local block of singleton samples whose catalog references are durable.
+func (wr *Writer) WriteCompactReferences(refs []uint64, sample func(int) (int64, float64)) (bool, error) {
+	if slices.Contains(refs, 0) {
+		return false, errors.New("wal: zero compact reference")
+	}
+	return wr.writePackedReferences(recordCompactReferences, len(refs), 8, sample, func(dst []byte, i int) []byte {
+		return binary.BigEndian.AppendUint64(dst, refs[i])
+	})
+}
+
+func (wr *Writer) writePackedReferences(
+	tag byte, count, idWidth int, sample func(int) (int64, float64), appendID func([]byte, int) []byte,
+) (bool, error) {
+	if count < 2 || count > MaxPackedReferences {
 		return false, nil
 	}
 
-	mode, base, tsBytes, legacyBytes := packedReferenceLayout(len(ids), sample)
-	bodyLen := 2 + unsignedVarintBytes(uint64(len(ids))) + len(ids)*packedReferenceBytes + tsBytes
+	mode, base, tsBytes, legacyBytes := packedReferenceLayout(count, sample)
+	bodyLen := 2 + unsignedVarintBytes(uint64(count)) + count*(idWidth+8) + tsBytes
 	frameLen := unsignedVarintBytes(uint64(bodyLen)) + bodyLen + 4
 	if frameLen >= legacyBytes {
 		return false, nil
 	}
 
 	wr.frame = binary.AppendUvarint(wr.frame[:0], uint64(bodyLen))
-	wr.frame = append(wr.frame, recordPackedReferences, byte(mode))
-	wr.frame = binary.AppendUvarint(wr.frame, uint64(len(ids)))
-	for i, id := range ids {
+	wr.frame = append(wr.frame, tag, byte(mode))
+	wr.frame = binary.AppendUvarint(wr.frame, uint64(count))
+	for i := range count {
 		_, value := sample(i)
-		wr.frame = binary.BigEndian.AppendUint64(id.AppendBinary(wr.frame), math.Float64bits(value))
+		wr.frame = binary.BigEndian.AppendUint64(appendID(wr.frame, i), math.Float64bits(value))
 	}
-	wr.frame = appendPackedTimestamps(wr.frame, mode, base, len(ids), sample)
+	wr.frame = appendPackedTimestamps(wr.frame, mode, base, count, sample)
 	wr.frame = finishFrame(wr.frame, 0)
 	n, err := wr.w.Write(wr.frame)
 	if err != nil {
@@ -107,25 +126,12 @@ func dispatchPackedReferences(payload []byte, h Handlers) error {
 	if h.OnPackedReference == nil {
 		return errors.Wrap(ErrCorrupt, "unsupported packed references")
 	}
-	if len(payload) == 0 {
-		return decodeError{errors.Wrap(ErrCorrupt, "missing packed reference mode")}
-	}
-	count, consumed := binary.Uvarint(payload[1:])
-	if consumed <= 0 || count < 2 || count > MaxPackedReferences {
-		return decodeError{errors.Wrap(ErrCorrupt, "invalid packed reference count")}
-	}
-	rows := payload[1+consumed:]
-	split := int(count) * packedReferenceBytes
-	if len(rows) < split {
-		return decodeError{errors.Wrap(ErrCorrupt, "truncated packed reference values")}
-	}
-
-	// Salvage may skip a malformed frame. Validate all timestamp bytes before any callback.
 	var timestamps [MaxPackedReferences]int64
-	if err := decodePackedTimestamps(rows[split:], packedTimestampMode(payload[0]), timestamps[:int(count)]); err != nil {
-		return decodeError{err}
+	rows, count, err := parsePackedReferenceBlock(payload, packedReferenceBytes, &timestamps)
+	if err != nil {
+		return err
 	}
-	for i := range int(count) {
+	for i := range count {
 		row := rows[i*packedReferenceBytes : (i+1)*packedReferenceBytes]
 		id := signal.SeriesID{
 			Hi: binary.BigEndian.Uint64(row),
@@ -137,6 +143,49 @@ func dispatchPackedReferences(payload []byte, h Handlers) error {
 		}
 	}
 	return nil
+}
+
+func dispatchCompactReferences(payload []byte, h Handlers) error {
+	if h.OnCompactReferences == nil {
+		return errors.Wrap(ErrCorrupt, "unsupported compact metric references")
+	}
+	const width = 16
+	var timestamps [MaxPackedReferences]int64
+	rows, count, err := parsePackedReferenceBlock(payload, width, &timestamps)
+	if err != nil {
+		return err
+	}
+	var refs [MaxPackedReferences]uint64
+	var values [MaxPackedReferences]float64
+	for i := range count {
+		row := rows[i*width:][:width]
+		refs[i] = binary.BigEndian.Uint64(row)
+		if refs[i] == 0 {
+			return decodeError{errors.Wrap(ErrCorrupt, "zero compact reference")}
+		}
+		values[i] = math.Float64frombits(binary.BigEndian.Uint64(row[8:]))
+	}
+	return h.OnCompactReferences(refs[:count], timestamps[:count], values[:count])
+}
+
+func parsePackedReferenceBlock(payload []byte, width int, timestamps *[MaxPackedReferences]int64) ([]byte, int, error) {
+	if len(payload) == 0 {
+		return nil, 0, decodeError{errors.Wrap(ErrCorrupt, "missing packed reference mode")}
+	}
+	count, consumed := binary.Uvarint(payload[1:])
+	if consumed <= 0 || count < 2 || count > MaxPackedReferences {
+		return nil, 0, decodeError{errors.Wrap(ErrCorrupt, "invalid packed reference count")}
+	}
+	rows := payload[1+consumed:]
+	split := int(count) * width
+	if len(rows) < split {
+		return nil, 0, decodeError{errors.Wrap(ErrCorrupt, "truncated packed reference values")}
+	}
+	// Salvage may skip a malformed frame. Validate all timestamp bytes before any callback.
+	if err := decodePackedTimestamps(rows[split:], packedTimestampMode(payload[0]), timestamps[:int(count)]); err != nil {
+		return nil, 0, decodeError{err}
+	}
+	return rows[:split], int(count), nil
 }
 
 func decodePackedTimestamps(data []byte, mode packedTimestampMode, timestamps []int64) error {

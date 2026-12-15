@@ -229,7 +229,9 @@ func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 		return b.lookupErr
 	}
 	view := b.encodingView(e.head, everySeries)
-	if err := e.encodeBatch(b, view, everySeries, e.packedWALEnabled()); err != nil {
+	dictionary := e.compactWALDictionaryLocked(everySeries)
+	defer dictionary.release()
+	if err := e.encodeBatch(b, view, everySeries, e.packedWALEnabled(), dictionary); err != nil {
 		return err
 	}
 	if e.cfg.WAL == nil {
@@ -239,8 +241,13 @@ func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 }
 
 // encodeBatch prepares compact head descriptors without framing unlogged writes.
-func (e *Engine) encodeBatch(b *walBatch, view series.View, everySeries, packed bool) error {
+func (e *Engine) encodeBatch(b *walBatch, view series.View, everySeries, packed bool, dictionary compactWALDictionary) error {
 	if e.cfg.WAL != nil || everySeries {
+		if dictionary.root != nil {
+			return dictionary.root.run.WithCachedIDs(func(ids []signal.SeriesID) error {
+				return b.encodeWithCompactReferences(view, everySeries, packed, ids, dictionary.first)
+			})
+		}
 		return b.encode(view, everySeries, packed)
 	}
 	b.frames.Reset()
@@ -274,13 +281,19 @@ func (b *walBatch) encodingView(h *head, everySeries bool) series.View {
 // series record when the series starts a buffer — or always, with everySeries, for frames read by a
 // replica whose head may not hold the identity the primary's does.
 func (b *walBatch) encode(view series.View, everySeries, packed bool) error {
+	return b.encodeWithCompactReferences(view, everySeries, packed, nil, 0)
+}
+
+func (b *walBatch) encodeWithCompactReferences(
+	view series.View, everySeries, packed bool, ids []signal.SeriesID, first uint64,
+) error {
 	b.resetFrameBuffers()
 
 	for k := 0; k < len(b.order); {
 		end := k + 1
 		if packed && !everySeries && b.accs[k].packedReference() {
 			end = b.packedRunEnd(k)
-			written, err := b.encodePackedReferences(k, end)
+			written, err := b.encodePackedReferences(k, end, ids, first)
 			if err != nil {
 				return err
 			}
@@ -315,11 +328,15 @@ func (b *walBatch) packedRunEnd(start int) int {
 	return end
 }
 
-func (b *walBatch) encodePackedReferences(start, end int) (bool, error) {
-	written, err := b.fw.WritePackedReferences(b.order[start:end], func(i int) (int64, float64) {
+func (b *walBatch) encodePackedReferences(start, end int, ids []signal.SeriesID, first uint64) (bool, error) {
+	sample := func(i int) (int64, float64) {
 		a := &b.accs[start+i]
 		return a.ts[0], a.values[0]
-	})
+	}
+	written, err := b.writeCompactWALReferences(start, end, ids, first, sample)
+	if err == nil && !written {
+		written, err = b.fw.WritePackedReferences(b.order[start:end], sample)
+	}
 	if err != nil || !written {
 		return written, err
 	}

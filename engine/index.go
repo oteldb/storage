@@ -360,6 +360,9 @@ func (e *Engine) nextIndexLocked(ctx context.Context, parts []*part, epoch uint6
 	}
 	if e.cfg.PackedWAL && e.cfg.WAL != nil && e.cfg.SeparateSeries && e.fixedHeadRotation() {
 		ix.MetricFeatures |= bucketindex.MetricFeaturePackedWAL
+		if e.cfg.MetricSeriesReferences && e.commitOwnedRotation() {
+			ix.MetricFeatures |= bucketindex.MetricFeatureCompactReferenceWAL
+		}
 	}
 	ix.SetWriterEpoch(e.cfg.WriterID, epoch, e.generation)
 	ix.Epochs = bucketindex.TrimWriters(ix.Epochs, e.cfg.WriterID, bucketindex.MaxWriters)

@@ -116,6 +116,8 @@ func (e *Engine) appendKnownPrepared(
 	registered := int64(p.batch.registered)
 	ph.pending.Add(bytes)
 	ph.pendingSeries.Add(registered)
+	dictionary := e.compactWALDictionaryLocked(false)
+	defer dictionary.release()
 	e.mu.RUnlock()
 	ph.admission.Unlock()
 	if res.RejectedBytes > 0 && ph.hooks != nil && ph.hooks.fallback != nil {
@@ -141,7 +143,7 @@ func (e *Engine) appendKnownPrepared(
 		return AppendResult{}, preparedWorkLimit, nil
 	}
 	p.prepareTails()
-	if err := e.encodeBatch(p.batch, view, false, packedWAL); err != nil {
+	if err := e.encodeBatch(p.batch, view, false, packedWAL, dictionary); err != nil {
 		return AppendResult{}, preparedDone, err
 	}
 	if ph.hooks != nil && ph.hooks.prepared != nil {
