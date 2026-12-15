@@ -63,6 +63,14 @@ func fullProfiles(tb testing.TB) pprofile.Profiles {
 		dict.StringTable().Append(s)
 	}
 
+	// Dictionary index zero represents an unset reference.
+	dict.FunctionTable().AppendEmpty()
+	dict.MappingTable().AppendEmpty()
+	dict.LocationTable().AppendEmpty()
+	dict.StackTable().AppendEmpty()
+	dict.AttributeTable().AppendEmpty()
+	dict.LinkTable().AppendEmpty()
+
 	fn := dict.FunctionTable().AppendEmpty()
 	fn.SetNameStrindex(5)
 	fn.SetSystemNameStrindex(6)
@@ -77,31 +85,27 @@ func fullProfiles(tb testing.TB) pprofile.Profiles {
 	mp.SetMemoryLimit(0x500000)
 	mp.SetFileOffset(0x1000)
 	mp.SetFilenameStrindex(8)
-	mp.AttributeIndices().Append(0, 1)
-
-	dict.MappingTable().AppendEmpty()
+	mp.AttributeIndices().Append(1, 2)
 
 	loc := dict.LocationTable().AppendEmpty()
-	loc.SetMappingIndex(0)
+	loc.SetMappingIndex(1)
 	loc.SetAddress(0x4010a0)
-	loc.AttributeIndices().Append(1)
+	loc.AttributeIndices().Append(2)
 
 	ln := loc.Lines().AppendEmpty()
-	ln.SetFunctionIndex(0)
+	ln.SetFunctionIndex(1)
 	ln.SetLine(17)
 	ln.SetColumn(3)
 
 	ln2 := loc.Lines().AppendEmpty()
-	ln2.SetFunctionIndex(1)
+	ln2.SetFunctionIndex(2)
 	ln2.SetLine(90)
 
 	loc2 := dict.LocationTable().AppendEmpty()
-	loc2.SetMappingIndex(1)
 	loc2.SetAddress(0x401200)
 
-	dict.StackTable().AppendEmpty().LocationIndices().Append(0, 1)
-	dict.StackTable().AppendEmpty().LocationIndices().Append(1)
-	dict.StackTable().AppendEmpty()
+	dict.StackTable().AppendEmpty().LocationIndices().Append(1, 2)
+	dict.StackTable().AppendEmpty().LocationIndices().Append(2)
 
 	at := dict.AttributeTable().AppendEmpty()
 	at.SetKeyStrindex(9)
@@ -118,8 +122,6 @@ func fullProfiles(tb testing.TB) pprofile.Profiles {
 	lk := dict.LinkTable().AppendEmpty()
 	lk.SetTraceID([16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
 	lk.SetSpanID([8]byte{1, 2, 3, 4, 5, 6, 7, 8})
-
-	dict.LinkTable().AppendEmpty()
 
 	rp := pd.ResourceProfiles().AppendEmpty()
 	rp.SetSchemaUrl("https://schema.example/resource")
@@ -147,23 +149,23 @@ func fullProfiles(tb testing.TB) pprofile.Profiles {
 	pr.SetPeriod(10_000_000)
 	pr.SetProfileID(pprofile.ProfileID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
 	pr.SetDroppedAttributesCount(3)
-	pr.AttributeIndices().Append(0, 2)
+	pr.AttributeIndices().Append(1, 3)
 
 	s := pr.Samples().AppendEmpty()
-	s.SetStackIndex(0)
-	s.SetLinkIndex(0)
-	s.AttributeIndices().Append(1)
+	s.SetStackIndex(1)
+	s.SetLinkIndex(1)
+	s.AttributeIndices().Append(2)
 	s.Values().Append(10, 20, 30)
 	s.TimestampsUnixNano().Append(1_700_000_000_000_000_001, 1_700_000_000_000_000_002)
 
 	s2 := pr.Samples().AppendEmpty()
-	s2.SetStackIndex(1)
+	s2.SetStackIndex(2)
 	s2.Values().Append(5)
 
 	pr2 := sp.Profiles().AppendEmpty()
 	pr2.SampleType().SetTypeStrindex(3)
 	pr2.SetTime(1_700_000_001_000_000_000)
-	pr2.Samples().AppendEmpty().SetStackIndex(2)
+	pr2.Samples().AppendEmpty()
 
 	return pd
 }
@@ -212,43 +214,43 @@ func TestConvertProfilesDictionary(t *testing.T) {
 	assert.Equal(t, "samples", string(dict.Strings[1]))
 	assert.Equal(t, "/usr/lib/libc.so", string(dict.Strings[8]))
 
-	require.Len(t, dict.Functions, 2)
-	assert.Equal(t, "main", string(dict.Strings[dict.Functions[0].NameStrindex]))
-	assert.Equal(t, "main.main", string(dict.Strings[dict.Functions[0].SystemNameStrindex]))
-	assert.Equal(t, "/src/main.go", string(dict.Strings[dict.Functions[0].FilenameStrindex]))
-	assert.Equal(t, int64(42), dict.Functions[0].StartLine)
+	require.Len(t, dict.Functions, 3)
+	assert.Equal(t, "main", string(dict.Strings[dict.Functions[1].NameStrindex]))
+	assert.Equal(t, "main.main", string(dict.Strings[dict.Functions[1].SystemNameStrindex]))
+	assert.Equal(t, "/src/main.go", string(dict.Strings[dict.Functions[1].FilenameStrindex]))
+	assert.Equal(t, int64(42), dict.Functions[1].StartLine)
 
 	require.Len(t, dict.Mappings, 2)
-	assert.Equal(t, uint64(0x400000), dict.Mappings[0].MemoryStart)
-	assert.Equal(t, uint64(0x500000), dict.Mappings[0].MemoryLimit)
-	assert.Equal(t, uint64(0x1000), dict.Mappings[0].FileOffset)
-	assert.Equal(t, []int32{0, 1}, dict.Mappings[0].AttributeIndices)
-	assert.Empty(t, dict.Mappings[1].AttributeIndices)
+	assert.Equal(t, uint64(0x400000), dict.Mappings[1].MemoryStart)
+	assert.Equal(t, uint64(0x500000), dict.Mappings[1].MemoryLimit)
+	assert.Equal(t, uint64(0x1000), dict.Mappings[1].FileOffset)
+	assert.Equal(t, []int32{1, 2}, dict.Mappings[1].AttributeIndices)
+	assert.Empty(t, dict.Mappings[0].AttributeIndices)
 
-	require.Len(t, dict.Locations, 2)
-	require.Len(t, dict.Locations[0].Lines, 2)
-	assert.Equal(t, int64(17), dict.Locations[0].Lines[0].Line)
-	assert.Equal(t, int64(3), dict.Locations[0].Lines[0].Column)
-	assert.Equal(t, int32(1), dict.Locations[0].Lines[1].FunctionIndex)
-	assert.Equal(t, uint64(0x4010a0), dict.Locations[0].Address)
-	assert.Empty(t, dict.Locations[1].Lines)
+	require.Len(t, dict.Locations, 3)
+	require.Len(t, dict.Locations[1].Lines, 2)
+	assert.Equal(t, int64(17), dict.Locations[1].Lines[0].Line)
+	assert.Equal(t, int64(3), dict.Locations[1].Lines[0].Column)
+	assert.Equal(t, int32(2), dict.Locations[1].Lines[1].FunctionIndex)
+	assert.Equal(t, uint64(0x4010a0), dict.Locations[1].Address)
+	assert.Empty(t, dict.Locations[2].Lines)
 
 	require.Len(t, dict.Stacks, 3)
-	assert.Equal(t, []int32{0, 1}, dict.Stacks[0].LocationIndices)
-	assert.Equal(t, []int32{1}, dict.Stacks[1].LocationIndices)
-	assert.Empty(t, dict.Stacks[2].LocationIndices)
+	assert.Equal(t, []int32{1, 2}, dict.Stacks[1].LocationIndices)
+	assert.Equal(t, []int32{2}, dict.Stacks[2].LocationIndices)
+	assert.Empty(t, dict.Stacks[0].LocationIndices)
 
-	require.Len(t, dict.Attributes, 3)
-	assert.Equal(t, "thread.name", string(dict.Strings[dict.Attributes[0].KeyStrindex]))
-	assert.Equal(t, "ms", string(dict.Strings[dict.Attributes[0].UnitStrindex]))
-	assert.Equal(t, "worker-1", string(dict.Attributes[0].Value.Str()))
-	assert.Equal(t, int64(7), dict.Attributes[1].Value.Int())
-	assert.InDelta(t, 1.5, dict.Attributes[2].Value.Double(), 0)
+	require.Len(t, dict.Attributes, 4)
+	assert.Equal(t, "thread.name", string(dict.Strings[dict.Attributes[1].KeyStrindex]))
+	assert.Equal(t, "ms", string(dict.Strings[dict.Attributes[1].UnitStrindex]))
+	assert.Equal(t, "worker-1", string(dict.Attributes[1].Value.Str()))
+	assert.Equal(t, int64(7), dict.Attributes[2].Value.Int())
+	assert.InDelta(t, 1.5, dict.Attributes[3].Value.Double(), 0)
 
 	require.Len(t, dict.Links, 2)
-	assert.Len(t, dict.Links[0].TraceID, 16)
-	assert.Len(t, dict.Links[0].SpanID, 8)
-	assert.Empty(t, dict.Links[1].TraceID)
+	assert.Len(t, dict.Links[1].TraceID, 16)
+	assert.Len(t, dict.Links[1].SpanID, 8)
+	assert.Empty(t, dict.Links[0].TraceID)
 
 	pr := got.Resources[0].Scopes[0].Profiles[0]
 	assert.Equal(t, "samples", string(dict.Strings[pr.SampleType.TypeStrindex]))
@@ -257,7 +259,7 @@ func TestConvertProfilesDictionary(t *testing.T) {
 	assert.Equal(t, "nanoseconds", string(dict.Strings[pr.PeriodType.UnitStrindex]))
 	assert.Equal(t, []int64{10, 20, 30}, pr.Samples[0].Values)
 	assert.Len(t, pr.Samples[0].TimestampsUnixNano, 2)
-	assert.Equal(t, []int32{1}, pr.Samples[0].AttributeIndices)
+	assert.Equal(t, []int32{2}, pr.Samples[0].AttributeIndices)
 }
 
 // TestConvertProfilesResolvesAttributeReferences pins the profiles-only indirection: pdata rewrites
@@ -294,8 +296,21 @@ func TestConvertProfilesResolvesAttributeReferences(t *testing.T) {
 func TestConvertProfilesManySamples(t *testing.T) {
 	t.Parallel()
 
+	const sampleCount = 10
 	pd := pprofile.NewProfiles()
-	pd.Dictionary().StringTable().Append("")
+	dict := pd.Dictionary()
+	dict.StringTable().Append("", "sample.index")
+	dict.LocationTable().AppendEmpty()
+	dict.StackTable().AppendEmpty()
+	dict.AttributeTable().AppendEmpty()
+	for i := range sampleCount {
+		index := int32(i + 1)
+		dict.LocationTable().AppendEmpty().SetAddress(uint64(index))
+		dict.StackTable().AppendEmpty().LocationIndices().Append(index)
+		attr := dict.AttributeTable().AppendEmpty()
+		attr.SetKeyStrindex(1)
+		attr.Value().SetInt(int64(i))
+	}
 
 	sp := pd.ResourceProfiles().AppendEmpty().ScopeProfiles().AppendEmpty()
 
@@ -305,12 +320,12 @@ func TestConvertProfilesManySamples(t *testing.T) {
 		pr.SetPeriod(int64(p))
 
 		if p%2 == 0 {
-			pr.AttributeIndices().Append(int32(p))
+			pr.AttributeIndices().Append(int32(p + 1))
 		}
 
-		for i := range 10 {
+		for i := range sampleCount {
 			s := pr.Samples().AppendEmpty()
-			s.SetStackIndex(int32(i))
+			s.SetStackIndex(int32(i + 1))
 			s.Values().Append(int64(i))
 
 			if i%3 == 0 {
@@ -318,7 +333,7 @@ func TestConvertProfilesManySamples(t *testing.T) {
 			}
 
 			if i%4 == 0 {
-				s.AttributeIndices().Append(int32(i))
+				s.AttributeIndices().Append(int32(i + 1))
 			}
 		}
 	}
@@ -327,7 +342,7 @@ func TestConvertProfilesManySamples(t *testing.T) {
 	require.Equal(t, viaPdata, direct)
 
 	samples := direct.Resources[0].Scopes[0].Profiles[0].Samples
-	require.Len(t, samples, 10)
+	require.Len(t, samples, sampleCount)
 	assert.Empty(t, samples[1].TimestampsUnixNano, "a sample without timestamps keeps none")
 	assert.Empty(t, samples[1].AttributeIndices, "a sample without attributes keeps none")
 	assert.Empty(t, direct.Resources[0].Scopes[0].Profiles[1].AttributeIndices)
@@ -427,6 +442,10 @@ func BenchmarkConvertProfiles(b *testing.B) {
 		dict.StringTable().Append(s)
 	}
 
+	dict.FunctionTable().AppendEmpty()
+	dict.LocationTable().AppendEmpty()
+	dict.StackTable().AppendEmpty()
+
 	fn := dict.FunctionTable().AppendEmpty()
 	fn.SetNameStrindex(5)
 	fn.SetFilenameStrindex(6)
@@ -434,9 +453,11 @@ func BenchmarkConvertProfiles(b *testing.B) {
 	for i := range 100 {
 		loc := dict.LocationTable().AppendEmpty()
 		loc.SetAddress(uint64(0x400000 + i))
-		loc.Lines().AppendEmpty().SetLine(int64(i))
+		line := loc.Lines().AppendEmpty()
+		line.SetFunctionIndex(1)
+		line.SetLine(int64(i))
 
-		dict.StackTable().AppendEmpty().LocationIndices().Append(int32(i), int32((i+1)%100))
+		dict.StackTable().AppendEmpty().LocationIndices().Append(int32(i+1), int32((i+1)%100+1))
 	}
 
 	rp := pd.ResourceProfiles().AppendEmpty()
@@ -452,7 +473,7 @@ func BenchmarkConvertProfiles(b *testing.B) {
 
 	for i := range 1_000 {
 		s := pr.Samples().AppendEmpty()
-		s.SetStackIndex(int32(i % 100))
+		s.SetStackIndex(int32(i%100 + 1))
 		s.Values().Append(int64(i))
 		s.TimestampsUnixNano().Append(uint64(1_700_000_000_000_000_000 + i))
 	}
