@@ -12,13 +12,21 @@ import (
 // retiredWatermarks retains only the identity state needed by admission after a catalog commit.
 // It owns no sample arena and the generation coordinator joins the refresh before publishing again.
 type retiredWatermarks struct {
-	index   *series.Index
-	refs    []uint32
-	slots   headSlots
-	cache   *diskSeriesCache
-	lineage uint64
-	bytes   int64
-	done    chan struct{}
+	index      *series.Index
+	refs       []uint32
+	slots      headSlots
+	cache      *diskSeriesCache
+	lineage    uint64
+	bytes      int64
+	done       chan struct{}
+	finishedAt time.Time
+}
+
+func (r *retiredWatermarks) completionSignal() <-chan struct{} {
+	if r == nil {
+		return nil
+	}
+	return r.done
 }
 
 func newRetiredWatermarks(cache *diskSeriesCache, frozen *head, lineage uint64) *retiredWatermarks {
@@ -59,6 +67,7 @@ func (e *Engine) refreshRetiredWatermarks(ctx context.Context, r *retiredWaterma
 	e.mu.LockState()
 	e.head.retiring.Store(nil)
 	e.notifyPressureProgress()
+	r.finishedAt = time.Now()
 	close(r.done)
 	e.mu.UnlockState()
 }

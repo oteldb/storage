@@ -794,6 +794,18 @@ Flush workspace metrics distinguish the configured output target from the admitt
 counts distinct identities per completed candidate, including candidates not yet catalog-published.
 `storage.flush.head_phase` records seconds per event for rotation waits, resident head waits,
 admission waits, publication, and successful frozen-to-published lifetimes.
+`resident_budget_wait`, `frozen_slots_wait`, and `active_limit_wait` split `resident_wait` by the
+reason observed before a writer parks. The aggregate byte limit takes priority when both apply.
+`rotation_engine_pressure`, `rotation_size`, `rotation_periodic`, and `rotation_explicit` record
+successful two-generation rotations by request trigger. Their time includes build dispatch.
+`generation_build_dispatch` and `generation_build` measure freeze-to-builder start and the builder
+lifetime. `build_descriptor_preflight` measures descriptor work and `build_descriptor_join`
+measures how long the numeric builder waits for it after completing its own work.
+`publication_fifo_wait` measures ready output waiting for an earlier generation.
+`publication_warmer_wait` measures the time the oldest ready result waits for the previous
+watermark handoff. `publication_dispatch_wait` covers the coordinator delay after these waits.
+`publication_watermarks`, `publication_lock_wait`, and `publication_catalog` measure synchronous
+watermark work, publication lock acquisition, and the catalog commit respectively.
 `catalog_to_retired` measures from successful catalog publication to frozen-slot release.
 `coalesce_frozen` measures a successful build from two already-frozen metric generations.
 `watermark_refresh` measures the subsequent shard-local cache warming pass.

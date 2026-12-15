@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"testing"
+	"time"
 
 	"github.com/oteldb/storage/internal/memlimit"
 	"github.com/oteldb/storage/internal/obs/obstest"
@@ -179,9 +180,9 @@ func buildBenchmarkGeneration(b *testing.B, ctx context.Context, e *Engine, g *p
 
 func publishBenchmarkGeneration(b *testing.B, ctx context.Context, e *Engine, want int) {
 	b.Helper()
-	rows, _, warming, err := e.publishReadyGenerations(ctx)
+	rows, _, warming, err := e.publishReadyGenerations(ctx, time.Time{})
 	if warming != nil {
-		<-warming
+		<-warming.done
 	}
 	if err != nil || rows != want || len(e.pressureGenerations) != 0 {
 		b.Fatalf("publish frozen generation: rows=%d want=%d pending=%d error=%v", rows, want, len(e.pressureGenerations), err)
