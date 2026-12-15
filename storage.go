@@ -1879,8 +1879,9 @@ func (s *Storage) maintainWith(ctx context.Context, background bool) {
 	for tid, eng := range metricEngines {
 		tasks = append(tasks, maintTask{pressure: eng.HeadBytes(), deferred: eng.MergeDeferred(), run: func() {
 			flush := eng.Flush
-			if background && s.cluster == nil {
-				flush = eng.FlushIfIdle
+			if background {
+				cutoff := cycleStart.Add(-time.Duration(s.opts.FlushInterval) / 2)
+				flush = func(ctx context.Context) error { return eng.FlushPeriodic(ctx, cutoff, s.cluster == nil) }
 			}
 			maintainEngine(tid, metricsPrefix, func() error { return flush(ctx) },
 				func() error { return mergeMetrics(tid, eng) },

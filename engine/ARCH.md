@@ -322,9 +322,9 @@ queued maintenance admission, drains both workers, then performs the final engin
 one frozen generation per engine by default; the explicit two-generation mode bounds its extra
 frozen owner within the same resident target.
 
-Single-node background metrics maintenance uses `Engine.FlushIfIdle`: atomic try-locks skip a
+Single-node background metrics maintenance uses `Engine.FlushPeriodic`: atomic try-locks skip a
 flush already owned by the pressure worker, so compaction can proceed over immutable parts.
-An idle below-threshold head still flushes on the regular ticker. Explicit `Flush`,
+An old enough below-threshold head still flushes on the regular ticker. Explicit `Flush`,
 `Admin.MaintainNow`, final close and clustered maintenance retain their blocking flush ordering.
 Skipped background work does not detach a head, change a WAL epoch or checkpoint data.
 Identity pruning made necessary by removed rows still joins the existing build barrier.
@@ -573,6 +573,9 @@ have the size-triggered flush chase a number it cannot lower.
 cleared by `head.detach`, giving `Stats.HeadAge` — how long the buffered data has been waiting. It
 is wall time and not the timestamps in the buffers: backfill puts arbitrarily old data in a
 brand-new head, so data time cannot say how long a flush has been stalled.
+Periodic metric flushes skip a new head younger than half a maintenance interval. This avoids
+splitting fresh data into tiny parts when pressure just rotated the head. Maintenance still runs
+merges, and pressure, explicit flushes and shutdown can drain the head at any age.
 
 ### Publish order: the part's objects first, the bucket index last
 
