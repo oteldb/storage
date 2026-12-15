@@ -37,3 +37,6 @@ from orphan sweeps, and copy/repair their closure before installing dependent sa
 Clustered catalogs declare the shared-series feature. Private mirrors sync the descriptor closure
 before a local CAS, and repair publishes transferred roots with the sample entries. Callers must
 reject incompatible root-bearing catalogs before mutation.
+
+The assigned metric ID capability carries the shard's collision high-water mark. It
+fences readers of the earlier metric layouts before they can replay assigned-ID records.

@@ -18,6 +18,7 @@ import (
 	"github.com/go-faster/errors"
 
 	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/signal"
 )
 
 // Object is the conventional backend key, relative to a prefix, under which the index is
@@ -113,6 +114,8 @@ type Index struct {
 	MetricFeatures MetricFeature
 	// MetricRefHighWater is the greatest metric series reference reserved in this catalog.
 	MetricRefHighWater MetricSeriesRef
+	// MetricCollisionHighWater is the largest collision ID assigned in this shard.
+	MetricCollisionHighWater signal.MetricSeriesID
 	// MetricSeriesRanges binds reserved references to descriptors in canonical ID order.
 	MetricSeriesRanges []MetricSeriesRange
 	// RetiredSeriesRoots prevents stale catalog rebases from resurrecting compacted runs.

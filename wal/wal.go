@@ -14,16 +14,19 @@ import (
 // Record type tags. New types may be appended; unknown types are skipped on replay so
 // an old reader tolerates a newer log.
 const (
-	recordSeries            byte = 1
-	recordSamples           byte = 2
-	recordRecords           byte = 3 // generic, engine-encoded record payload (logs, traces, …)
-	recordSide              byte = 4 // opaque, engine-encoded side-store delta (profiles symbol store)
-	recordSamplesSF         byte = 5 // samples that also carry a per-sample lossy-sampling scale factor
-	recordSamplesRef        byte = 6
-	recordSamplesSFRef      byte = 7
-	recordPackedReferences  byte = 8
-	recordCounterStart      byte = 9
-	recordCompactReferences byte = 10
+	recordSeries             byte = 1
+	recordSamples            byte = 2
+	recordRecords            byte = 3 // generic, engine-encoded record payload (logs, traces, …)
+	recordSide               byte = 4 // opaque, engine-encoded side-store delta (profiles symbol store)
+	recordSamplesSF          byte = 5 // samples that also carry a per-sample lossy-sampling scale factor
+	recordSamplesRef         byte = 6
+	recordSamplesSFRef       byte = 7
+	recordPackedReferences   byte = 8
+	recordCounterStart       byte = 9
+	recordCompactReferences  byte = 10
+	recordMetricRegistration byte = 11
+	recordMetricSamples      byte = 12
+	recordMetricSamplesSF    byte = 13
 )
 
 // seriesIDLen is the fixed 16-byte big-endian width of a [signal.SeriesID] on the wire.
@@ -47,6 +50,10 @@ type Handlers struct {
 	OnPackedReference func(id signal.SeriesID, ts int64, value float64) error
 	// OnCompactReferences resolves a block of 64-bit references against the local catalog.
 	OnCompactReferences func(refs []uint64, timestamps []int64, values []float64) error
+	// OnMetricRegistration binds an assigned ID to its descriptor before samples can use it.
+	OnMetricRegistration func(id signal.MetricSeriesID, series signal.Series) error
+	// OnMetricSamples receives assigned metric samples. Weights are nil for unweighted records.
+	OnMetricSamples func(id signal.MetricSeriesID, ts []int64, values, weights []float64) error
 	// OnCounterStart receives an optional start hint on the primary-write path.
 	OnCounterStart func(id signal.SeriesID, start, timestamp int64) error
 	OnRecords      func(id signal.SeriesID, payload []byte) error
@@ -234,6 +241,10 @@ func dispatch(typ byte, payload []byte, h Handlers) error {
 		return dispatchPackedReferences(payload, h)
 	case recordCompactReferences:
 		return dispatchCompactReferences(payload, h)
+	case recordMetricRegistration:
+		return dispatchMetricRegistration(payload, h)
+	case recordMetricSamples, recordMetricSamplesSF:
+		return dispatchMetricSamples(payload, typ == recordMetricSamplesSF, h)
 	case recordCounterStart:
 		if h.OnCounterStart == nil {
 			return nil
@@ -369,11 +380,17 @@ func parseSamples(payload []byte) (signal.SeriesID, []int64, []float64, error) {
 		Lo: binary.BigEndian.Uint64(payload[8:seriesIDLen]),
 	}
 
-	rest := payload[seriesIDLen:]
+	ts, values, err := parseSampleRows(payload[seriesIDLen:])
+	if err != nil {
+		return signal.SeriesID{}, nil, nil, err
+	}
+	return id, ts, values, nil
+}
 
+func parseSampleRows(rest []byte) ([]int64, []float64, error) {
 	n, k := binary.Uvarint(rest)
 	if k <= 0 || n > uint64(len(rest)) { // ≥1 byte per sample guards against OOM
-		return signal.SeriesID{}, nil, nil, errors.Wrap(ErrCorrupt, "sample count")
+		return nil, nil, errors.Wrap(ErrCorrupt, "sample count")
 	}
 
 	off := k
@@ -383,12 +400,12 @@ func parseSamples(payload []byte) (signal.SeriesID, []int64, []float64, error) {
 	for range n {
 		t, kt := binary.Varint(rest[off:])
 		if kt <= 0 {
-			return signal.SeriesID{}, nil, nil, errors.Wrap(ErrCorrupt, "sample timestamp")
+			return nil, nil, errors.Wrap(ErrCorrupt, "sample timestamp")
 		}
 
 		off += kt
 		if len(rest)-off < 8 {
-			return signal.SeriesID{}, nil, nil, errors.Wrap(ErrCorrupt, "sample value")
+			return nil, nil, errors.Wrap(ErrCorrupt, "sample value")
 		}
 
 		values = append(values, math.Float64frombits(binary.BigEndian.Uint64(rest[off:])))
@@ -396,7 +413,7 @@ func parseSamples(payload []byte) (signal.SeriesID, []int64, []float64, error) {
 		ts = append(ts, t)
 	}
 
-	return id, ts, values, nil
+	return ts, values, nil
 }
 
 // parseSamplesSF decodes a sampled-samples record: a 16-byte SeriesID then a uvarint count and that
@@ -411,11 +428,17 @@ func parseSamplesSF(payload []byte) (signal.SeriesID, []int64, []float64, []floa
 		Lo: binary.BigEndian.Uint64(payload[8:seriesIDLen]),
 	}
 
-	rest := payload[seriesIDLen:]
+	ts, values, sf, err := parseSampleRowsSF(payload[seriesIDLen:])
+	if err != nil {
+		return signal.SeriesID{}, nil, nil, nil, err
+	}
+	return id, ts, values, sf, nil
+}
 
+func parseSampleRowsSF(rest []byte) ([]int64, []float64, []float64, error) {
 	n, k := binary.Uvarint(rest)
 	if k <= 0 || n > uint64(len(rest)) { // ≥1 byte per sample guards against OOM
-		return signal.SeriesID{}, nil, nil, nil, errors.Wrap(ErrCorrupt, "sample count")
+		return nil, nil, nil, errors.Wrap(ErrCorrupt, "sample count")
 	}
 
 	off := k
@@ -426,12 +449,12 @@ func parseSamplesSF(payload []byte) (signal.SeriesID, []int64, []float64, []floa
 	for range n {
 		t, kt := binary.Varint(rest[off:])
 		if kt <= 0 {
-			return signal.SeriesID{}, nil, nil, nil, errors.Wrap(ErrCorrupt, "sample timestamp")
+			return nil, nil, nil, errors.Wrap(ErrCorrupt, "sample timestamp")
 		}
 
 		off += kt
 		if len(rest)-off < 16 { // an 8-byte value plus an 8-byte sf
-			return signal.SeriesID{}, nil, nil, nil, errors.Wrap(ErrCorrupt, "sample value/sf")
+			return nil, nil, nil, errors.Wrap(ErrCorrupt, "sample value/sf")
 		}
 
 		values = append(values, math.Float64frombits(binary.BigEndian.Uint64(rest[off:])))
@@ -441,7 +464,7 @@ func parseSamplesSF(payload []byte) (signal.SeriesID, []int64, []float64, []floa
 		ts = append(ts, t)
 	}
 
-	return id, ts, values, sf, nil
+	return ts, values, sf, nil
 }
 
 // scanCRCBudget bounds the bytes checksummed by one [frameAfter] scan. The scan is byte-aligned, so
