@@ -43,8 +43,8 @@ func (p *partStreamWriter) sampleManifestDigest(ctx context.Context) ([32]byte, 
 func (p *partStreamWriter) openSamplePart(ctx context.Context) (*part, error) {
 	e, r := p.e, p.writtenReader
 	b := e.cfg.Backend
-	if h := p.referencePlan.handle; h != nil {
-		ctx = context.WithValue(ctx, compactSidxRootsKey{}, []*seriesRootHandle{h})
+	if len(p.referencePlan.handles) != 0 {
+		ctx = context.WithValue(ctx, compactSidxRootsKey{}, p.referencePlan.handles)
 	}
 	if r == nil {
 		return openPart(ctx, b, p.prefix, e.cfg.Obs.Corruption, e.readCompressors)

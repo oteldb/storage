@@ -2288,10 +2288,11 @@ The next owner loads the same catalog before its term CAS, preserving both assig
 Private owners allocate only for newly published roots. Each range is scoped to its tenure so a
 stale promotion can reuse numeric coordinates safely. Mirroring and repair preserve each root's
 original allocation and keep its dictionary readable through retirement.
-An indexed part uses compact SIDX if one committed descriptor dictionary covers its output and
-the binding saves space. The checksum binds the dictionary to the manifest. Lookups translate
-only the requested page. Compaction compares canonical IDs across both versions.
-Fresh identities and outputs spanning dictionaries keep full IDs. A standalone engine with packed
+An indexed part uses compact SIDX if committed descriptor dictionaries cover its output and
+the bindings save space. A multi-dictionary part requires disjoint reference ranges and keeps
+canonical row order. The checksum binds the dictionaries to the manifest. Lookups translate only
+the requested page. Compaction compares canonical IDs across formats.
+Fresh identities and overlapping dictionary ranges can use full IDs. A standalone engine with packed
 WAL enabled may also use 64-bit references for singleton blocks wholly covered by one cached
 descriptor run. The catalog capability must be committed before writing those frames.
 Clustered writers can send a compact replica batch for returning singleton series that share a

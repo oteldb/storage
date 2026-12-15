@@ -274,7 +274,7 @@ func (e *Engine) openForeignLocked(ctx context.Context) error {
 		}
 
 		var p *part
-		openCtx := withCompactSidxRoots(ctx, e.seriesTable)
+		openCtx := withCompactSidxRepair(withCompactSidxRoots(ctx, e.seriesTable), e.cfg.RepairSeriesRoot)
 		err := e.mu.WithWriters(func() (err error) {
 			p, err = openPart(openCtx, e.cfg.Backend, ent.Prefix, e.cfg.Obs.Corruption, e.readCompressors)
 			return err
@@ -627,7 +627,8 @@ func (e *Engine) livePart(
 		}
 	}
 
-	p, err := openPart(withCompactSidxRoots(ctx, roots), e.cfg.Backend, ent.Prefix, e.cfg.Obs.Corruption, e.readCompressors)
+	openCtx := withCompactSidxRepair(withCompactSidxRoots(ctx, roots), e.cfg.RepairSeriesRoot)
+	p, err := openPart(openCtx, e.cfg.Backend, ent.Prefix, e.cfg.Obs.Corruption, e.readCompressors)
 	if err != nil {
 		return nil, errors.Wrapf(err, "open part %q", ent.Prefix)
 	}
