@@ -128,7 +128,7 @@ func (e *Engine) noteAssignedAlias(fingerprint, id signal.MetricSeriesID) {
 
 //nolint:contextcheck,nolintlint // AppendBatch has no caller context.
 func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
-	materialize func(int) signal.Series, descriptor func([]byte, int) []byte, limits AppendLimits,
+	materialize func(int) signal.Series, descriptor func([]byte, int) []byte, runs []MetricSeriesRun, limits AppendLimits,
 ) (AppendResult, error) {
 	ctx := context.Background()
 	if err := e.prepareAssignedPrimary(ctx); err != nil {
@@ -153,8 +153,25 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 	limits = e.assignedOverflowLimits(ctx, limits)
 	var result AppendResult
 	var raw []byte
+	var runEnd int
+	var runID signal.SeriesID
+	var runRef walAdmissionRef
 	for i, t := range ts {
 		limits.selectCounterStart(i)
+		weight := 1.0
+		if weights != nil {
+			weight = weights[i]
+		}
+		if len(runs) != 0 && runs[0].Start == i {
+			runEnd = runs[0].End
+			runs = runs[1:]
+			runRef = walAdmissionRef{}
+		}
+		if i < runEnd && runRef.staged != 0 {
+			result = result.with(batch.admitWithRef(e.head, runID, runRef, t, values[i], weight, e.cfg.OOOWindow, limits, nil))
+			continue
+		}
+
 		mat := func() signal.Series { return materialize(i) }
 		if descriptor != nil {
 			raw = descriptor(raw[:0], i)
@@ -167,11 +184,13 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 		if err != nil {
 			return AppendResult{}, err
 		}
-		weight := 1.0
-		if weights != nil {
-			weight = weights[i]
+		outcome := batch.admitWithRef(e.head, id, ref, t, values[i], weight, e.cfg.OOOWindow, limits, mat)
+		result = result.with(outcome)
+		if i+1 < runEnd && outcome == admitted {
+			// A rejection or overflow can leave the original ID unbound.
+			runID = id
+			runRef = walAdmissionRef{staged: batch.pos[id] + 1}
 		}
-		result = result.with(batch.admitWithRef(e.head, id, ref, t, values[i], weight, e.cfg.OOOWindow, limits, mat))
 	}
 	if err := e.flushWALLocked(false); err != nil {
 		return AppendResult{}, err

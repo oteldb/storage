@@ -30,6 +30,20 @@ func (p *projector) projectPoints(b *Batch, points []NumberPoint) {
 	}
 }
 
+// SharedSeries reports whether the batch borrows one immutable native identity for multiple points.
+func (b *Batch) SharedSeries() bool {
+	if len(b.points) < 2 {
+		return false
+	}
+	first := b.points[0].Attributes
+	for i := 1; i < len(b.points); i++ {
+		if !sameAttributeStorage(first, b.points[i].Attributes) {
+			return false
+		}
+	}
+	return true
+}
+
 func sameAttributeStorage(a, b signal.Attributes) bool {
 	if len(a) != len(b) {
 		return false
