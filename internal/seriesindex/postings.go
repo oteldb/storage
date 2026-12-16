@@ -335,6 +335,14 @@ func (p *idPostings) Seek(id signal.SeriesID) bool {
 	}
 	p.started = true
 	p.full = false
+	if p.index.table.flags&metricDictionaryFlag != 0 {
+		if id.Hi != 0 {
+			p.done = true
+			return false
+		}
+		var scratch [9]byte
+		return p.current(p.cursor.Seek(appendMetricDictionaryKey(scratch[:0], 'i', signal.MetricSeriesID(id.Lo))))
+	}
 	return p.current(p.cursor.Seek(idKey(id)))
 }
 func (p *idPostings) At() signal.SeriesID { return p.id }
@@ -417,6 +425,18 @@ func (p *idPostings) current(ok bool) bool {
 		}
 		return false
 	}
+	if p.index.table.flags&metricDictionaryFlag != 0 {
+		key := p.cursor.Key()
+		if len(key) != 9 || len(p.cursor.Value()) == 0 || p.full && p.seen >= p.index.count {
+			p.cursor.err = errors.Wrap(ErrCorrupt, "metric dictionary ID")
+			return false
+		}
+		p.id = signal.SeriesID{Lo: binary.BigEndian.Uint64(key[1:])}
+		p.ref = p.seen
+		p.seen++
+		return true
+	}
+
 	if len(p.cursor.Key()) != 17 {
 		p.cursor.err = errors.Wrap(ErrCorrupt, "canonical ID entry")
 		return false

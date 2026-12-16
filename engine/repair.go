@@ -93,7 +93,7 @@ func (h *repairHost) Identity(p *part) bucketindex.Entry {
 }
 
 func (h *repairHost) Open(ctx context.Context, prefix string) (*part, error) {
-	p, err := openPart(ctx, h.e.cfg.Backend, prefix, h.e.cfg.Obs.Corruption, h.e.readCompressors)
+	p, err := h.e.openPart(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func (h *repairHost) OpenFetchedLocked(ctx context.Context, result repair.Result
 		return nil, err
 	}
 	defer snapshot.release()
-	p, err := openPart(withCompactSidxRoots(ctx, snapshot), h.e.cfg.Backend, result.Entry.Prefix, h.e.cfg.Obs.Corruption, h.e.readCompressors)
+	p, err := h.e.openPart(withCompactSidxRoots(ctx, snapshot), result.Entry.Prefix)
 	if err != nil {
 		return nil, err
 	}

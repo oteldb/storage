@@ -47,8 +47,15 @@ func (e *Engine) Series(ctx context.Context, r fetch.Request) ([]signal.Series, 
 
 	out := make([]signal.Series, 0, len(ids))
 
-	for i, ok := range present {
-		if ok {
+	order, err := plan.exportedMetricSeries()
+	if err != nil {
+		return nil, err
+	}
+	for i := range present {
+		if order != nil {
+			i = order[i].index
+		}
+		if present[i] {
 			out = append(out, plan.series[i])
 		}
 	}

@@ -42,8 +42,16 @@ type AppendLimits struct {
 
 	// CounterStarts optionally gives each sample's known cumulative counter start time.
 	// Zero leaves the sample unchanged. A confirmed restart adds a zero before the input sample.
-	CounterStarts []int64
-	counterStart  int64
+	CounterStarts   []int64
+	counterStart    int64
+	resolveOverflow func(signal.Series) (signal.SeriesID, error)
+}
+
+func (l *AppendLimits) overflowID(s signal.Series) (signal.SeriesID, error) {
+	if l.resolveOverflow != nil {
+		return l.resolveOverflow(s)
+	}
+	return s.Hash(), nil
 }
 
 func (l *AppendLimits) selectCounterStart(i int) {

@@ -2513,3 +2513,13 @@ Standalone file stores can relax duplicate precedence for ordinary background
 compaction of parts with explicit raw markers. The choice lives on the merge's
 namespace ticket so planning and publication apply the same rule. Unknown layouts,
 rollup representatives and pending generations still pass the original checks.
+
+### Assigned metric IDs
+
+A fresh durable separate-series catalog can opt into assigned metric IDs.
+The catalog records its feature before the first WAL append. Registration
+checks exact descriptors at the fingerprint and its aliases under the writer
+gate. Samples, WAL records, dictionary keys and the primary sample index use
+the assigned number. The catalog retains the collision high-water mark with
+descriptor publication and the WAL checkpoint. Existing generic fetch and
+head structures carry the number in the low word of their series key.

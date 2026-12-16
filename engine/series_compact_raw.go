@@ -116,12 +116,7 @@ func (m *rawDescriptorMerge) flush(ctx context.Context) error {
 		return nil
 	}
 	prefix := m.e.cfg.Prefix + "/s-" + partid.New().String()
-	run, err := seriestable.WriteOrdinalMerge(ctx, m.e.cfg.Backend, prefix, len(m.winners), m.postings,
-		func(i int) signal.SeriesID { return m.winners[i].id },
-		func(i int) ([]byte, error) {
-			entry := m.winners[i]
-			return m.readers[entry.source].LookupOrdinal(entry.id, entry.ref)
-		}, m.e.seriesIDs)
+	run, err := m.writeRun(ctx, prefix)
 	if err != nil {
 		m.e.deletePrivateSeriesRun(ctx, prefix)
 		return err
@@ -131,6 +126,28 @@ func (m *rawDescriptorMerge) flush(ctx context.Context) error {
 	m.roots = append(m.roots, h)
 	m.reset(ctx)
 	return nil
+}
+
+func (m *rawDescriptorMerge) writeRun(ctx context.Context, prefix string) (*seriestable.Run, error) {
+	rawAt := func(i int) ([]byte, error) {
+		entry := m.winners[i]
+		return m.readers[entry.source].LookupOrdinal(entry.id, entry.ref)
+	}
+	if m.e.cfg.AssignedMetricIDs {
+		identities := make([]seriesindex.MetricIdentity, 0, len(m.winners))
+		for i, entry := range m.winners {
+			raw, err := rawAt(i)
+			if err != nil {
+				return nil, err
+			}
+			identities = append(identities, seriesindex.MetricIdentity{
+				ID: signal.MetricSeriesID(entry.id.Lo), Descriptor: bytes.Clone(raw),
+			})
+		}
+		return seriestable.WriteAssigned(ctx, m.e.cfg.Backend, prefix, identities, m.e.seriesIDs)
+	}
+	return seriestable.WriteOrdinalMerge(ctx, m.e.cfg.Backend, prefix, len(m.winners), m.postings,
+		func(i int) signal.SeriesID { return m.winners[i].id }, rawAt, m.e.seriesIDs)
 }
 
 // descriptorOutputBudget is shared by the ID-only preflight and the writer so a

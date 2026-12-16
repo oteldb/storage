@@ -99,7 +99,10 @@ func (e *Engine) fetch(ctx context.Context, r fetch.Request, try bool) (fetch.It
 	// Reserve this fetch's decode footprint from the memory budget (blocks under concurrency
 	// pressure), off the engine lock, before any part is decoded. A fetch materializes ts+value.
 	decodeStart := timing.Start()
-	err := plan.acquireDecodeBudget(ctx, r, colNeed{values: true})
+	order, err := plan.exportedMetricSeries()
+	if err == nil {
+		err = plan.acquireDecodeBudget(ctx, r, colNeed{values: true})
+	}
 	timing.End(obs.FetchDecodeSetup, decodeStart)
 	if err != nil {
 		plan.releaseParts()
@@ -121,6 +124,7 @@ func (e *Engine) fetch(ctx context.Context, r fetch.Request, try bool) (fetch.It
 	return &fetchIter{
 		e:       e,
 		plan:    plan,
+		order:   order,
 		recycle: r.Recycle,
 		ctx:     ctx,
 		span:    span,

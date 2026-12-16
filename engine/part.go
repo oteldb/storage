@@ -488,11 +488,21 @@ func deletePart(ctx context.Context, b backend.Backend, prefix string) error {
 func openPart(
 	ctx context.Context, b backend.Backend, prefix string, corrupt *obs.Corruption, opts ...block.ReadOption,
 ) (*part, error) {
+	return openMetricPart(ctx, b, prefix, false, corrupt, opts...)
+}
+
+func (e *Engine) openPart(ctx context.Context, prefix string) (*part, error) {
+	return openMetricPart(ctx, e.cfg.Backend, prefix, e.cfg.AssignedMetricIDs, e.cfg.Obs.Corruption, e.readCompressors)
+}
+
+func openMetricPart(ctx context.Context, b backend.Backend, prefix string, assigned bool,
+	corrupt *obs.Corruption, opts ...block.ReadOption,
+) (*part, error) {
 	r, err := block.OpenPart(ctx, b, prefix, opts...)
 	if err != nil {
 		return nil, err
 	}
-	if r.Manifest().RequiresAssignedMetricIDs() {
+	if r.Manifest().RequiresAssignedMetricIDs() != assigned {
 		_ = r.Close()
 		return nil, errors.Wrap(block.ErrCorrupt, "assigned metric part requires an assigned-ID engine")
 	}

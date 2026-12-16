@@ -136,14 +136,26 @@ func (m *MetricMatches) Close() error {
 	return nil
 }
 
+// Ordinal returns the current descriptor position in this dictionary.
+func (m *MetricMatches) Ordinal() uint32 { return uint32(m.refs.At().Lo) }
+
 func (m *MetricMatches) identity(ref uint32) (MetricIdentity, error) {
+	return m.reader.identityAt(m.ordinal, ref)
+}
+
+// IdentityAt returns a borrowed descriptor by its checked dictionary ordinal.
+func (r *MetricDictionaryReader) IdentityAt(ref uint32) (MetricIdentity, error) {
+	return r.identityAt(r.aliases, ref)
+}
+
+func (r *MetricDictionaryReader) identityAt(ordinal *Cursor, ref uint32) (MetricIdentity, error) {
 	var scratch [5]byte
 	key := appendMetricOrdinal(scratch[:0], ref)
-	if !m.ordinal.Seek(key) || !bytes.Equal(m.ordinal.Key(), key) || len(m.ordinal.Value()) != 8 {
-		return MetricIdentity{}, errors.Join(m.ordinal.Err(), errors.Wrap(ErrCorrupt, "missing metric ordinal"))
+	if !ordinal.Seek(key) || !bytes.Equal(ordinal.Key(), key) || len(ordinal.Value()) != 8 {
+		return MetricIdentity{}, errors.Join(ordinal.Err(), errors.Wrap(ErrCorrupt, "missing metric ordinal"))
 	}
-	id := signal.MetricSeriesID(binary.BigEndian.Uint64(m.ordinal.Value()))
-	raw, found, err := m.reader.Descriptor(id)
+	id := signal.MetricSeriesID(binary.BigEndian.Uint64(ordinal.Value()))
+	raw, found, err := r.Descriptor(id)
 	if err != nil {
 		return MetricIdentity{}, err
 	}

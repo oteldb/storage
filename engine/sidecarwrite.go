@@ -14,6 +14,7 @@ import (
 	"github.com/oteldb/storage/internal/buildbudget"
 	"github.com/oteldb/storage/internal/sidecar"
 	"github.com/oteldb/storage/internal/watermark"
+	"github.com/oteldb/storage/signal"
 )
 
 func (p *partStreamWriter) sidecarWorkspace() (int64, bool) {
@@ -34,6 +35,12 @@ func (p *partStreamWriter) sidecarWorkspace() (int64, bool) {
 func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 	if p.sidecarWriterBytes == 0 {
 		return p.writeBufferedSeriesSidecars(ctx)
+	}
+	if p.e.cfg.AssignedMetricIDs && p.indexOnly {
+		if err := p.writeAssignedSampleIndex(ctx); err != nil {
+			return err
+		}
+		return p.writeSampleMetadata(ctx, make([]byte, 0, 32))
 	}
 	if p.referencePlan.refs != nil {
 		crc, err := p.writeCompactSidx(ctx)
@@ -62,13 +69,19 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 
 func (p *partStreamWriter) writeBufferedSeriesSidecars(ctx context.Context) error {
 	var crc [4]byte
-	if p.referencePlan.refs != nil {
+	switch {
+	case p.e.cfg.AssignedMetricIDs && p.indexOnly:
+		if err := p.writeAssignedSampleIndex(ctx); err != nil {
+			return err
+		}
+		crc = p.indexCRC
+	case p.referencePlan.refs != nil:
 		var err error
 		crc, err = p.writeCompactSidx(ctx)
 		if err != nil {
 			return err
 		}
-	} else {
+	default:
 		index := encodeSeriesIndexRuns(p.runs)
 		if err := backend.WriteDeferred(ctx, p.e.cfg.Backend, sidxKey(p.prefix), index); err != nil {
 			return err
@@ -82,6 +95,18 @@ func (p *partStreamWriter) writeBufferedSeriesSidecars(ctx context.Context) erro
 	if p.hasExactStats() {
 		return backend.WriteDeferred(ctx, p.e.cfg.Backend, statsKey(p.prefix), encodeSeriesStatsEntries(len(p.runs), p.runIDAt, p.stats))
 	}
+	return nil
+}
+
+func (p *partStreamWriter) writeAssignedSampleIndex(ctx context.Context) error {
+	crc, err := writeAssignedSidxEntries(ctx, p.e.cfg.Backend, p.prefix, len(p.runs), func(i int) assignedMetricRun {
+		run := p.runs[i]
+		return assignedMetricRun{id: signal.MetricSeriesID(run.Value.Lo), rows: uint32(run.Count)}
+	})
+	if err != nil {
+		return err
+	}
+	p.indexCRC, p.haveIndexCRC = crc, true
 	return nil
 }
 

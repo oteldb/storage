@@ -57,6 +57,12 @@ func (b *walBatch) writeCompactWALReferences(
 
 func (e *Engine) replayMetricWAL(ctx context.Context, dir string, replay func(wal.Handlers) error) error {
 	handlers := e.salvageHandlers(ctx, dir)
+	if e.cfg.AssignedMetricIDs {
+		if !e.assignedReady.Load() {
+			return errors.New("engine: load assigned metric catalog before replay")
+		}
+		return replay(e.assignedReplayHandlers(ctx, handlers))
+	}
 	if e.metricFeatures&bucketindex.MetricFeatureCompactReferenceWAL == 0 {
 		return replay(handlers)
 	}

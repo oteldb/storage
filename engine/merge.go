@@ -550,7 +550,7 @@ func (e *Engine) writeMergedPart(
 		return nil, err
 	}
 
-	p, err := openPart(ctx, e.cfg.Backend, prefix, e.cfg.Obs.Corruption, e.readCompressors)
+	p, err := e.openPart(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}

@@ -38,6 +38,9 @@ func (o *Options) metricPressureGenerations() int {
 }
 
 func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
+	if cfg.AssignedMetricIDs {
+		cfg.PackedWAL = false
+	}
 	if !o.metricIngestionDefaults {
 		return
 	}
@@ -55,11 +58,14 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 			head = cfg.ResidentHeadTarget()
 		}
 		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, max(head/2, 1))
-		cfg.PackedWAL = o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
+		cfg.PackedWAL = !cfg.AssignedMetricIDs && o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
 	}
 }
 
 func (o *Options) validateMetricCatalog(disk, separate bool) error {
+	if o.MetricAssignedIDs && (!disk || !separate || o.Cluster != nil || o.MetricPackedWAL || o.MetricSeriesReferences) {
+		return errors.New("storage: MetricAssignedIDs requires standalone separate series without legacy reference formats")
+	}
 	if o.MetricPackedWAL && !separate {
 		return errors.New("storage: MetricPackedWAL requires a separate-series catalog")
 	}

@@ -297,3 +297,28 @@ func mustEngine[E any](e E, err error) E {
 func (s *Storage) engineFor(tid signal.TenantID) (*engine.Engine, error) {
 	return s.metricEngineFor(context.Background(), tid)
 }
+
+func TestAssignedMetricCatalogThroughStorage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	files, err := file.New(t.TempDir())
+	require.NoError(t, err)
+	opts := Options{Backend: files, MetricAssignedIDs: true, WALDir: t.TempDir(), FlushInterval: -1}
+	s, err := Open(ctx, opts, WithMetricIngestionDefaults())
+	require.NoError(t, err)
+
+	_, err = s.WriteMetrics(ctx, gaugeBatch("test", "gauge", []int64{100, 200}, []float64{1, 2}))
+	require.NoError(t, err)
+	require.NoError(t, s.Close(ctx))
+
+	recovered, err := Open(ctx, opts, WithMetricIngestionDefaults())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, recovered.Close(ctx)) })
+	eng, err := recovered.metricEngineFor(ctx, "default")
+	require.NoError(t, err)
+	got := queryEngine(t, eng, nameMatcher("gauge"))
+	require.Len(t, got, 1)
+	require.Equal(t, []int64{100, 200}, got[0].Timestamps)
+	require.Equal(t, []float64{1, 2}, got[0].Values)
+	require.Equal(t, got[0].Series.Hash(), got[0].ID)
+}

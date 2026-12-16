@@ -178,7 +178,7 @@ func (e *Engine) adoptIndexLocked(ctx context.Context) error {
 
 		return errors.Wrap(err, "reload bucket index")
 	}
-	if err := e.validateSeriesCatalog(ix); err != nil {
+	if err := e.validateMetricIDCatalog(ix, version); err != nil {
 		return err
 	}
 	roots, err := e.prepareCatalogSeriesRoots(ctx, ix)
@@ -192,6 +192,7 @@ func (e *Engine) adoptIndexLocked(ctx context.Context) error {
 	e.indexVersion = version
 	e.compactMetricMetadata = ix.CompactMetricMetadata
 	e.metricFeatures = ix.MetricFeatures
+	e.adoptAssignedHighWater(ix)
 	e.metricRefHighWater = max(e.metricRefHighWater, ix.MetricRefHighWater)
 	e.metricSeriesRanges = ix.MetricSeriesRanges
 	if ix.Generation.Compare(e.generation) > 0 {
@@ -276,7 +277,7 @@ func (e *Engine) openForeignLocked(ctx context.Context) error {
 		var p *part
 		openCtx := withCompactSidxRepair(withCompactSidxRoots(ctx, e.seriesTable), e.cfg.RepairSeriesRoot)
 		err := e.mu.WithWriters(func() (err error) {
-			p, err = openPart(openCtx, e.cfg.Backend, ent.Prefix, e.cfg.Obs.Corruption, e.readCompressors)
+			p, err = e.openPart(openCtx, ent.Prefix)
 			return err
 		})
 		if err != nil {
@@ -363,6 +364,11 @@ func (e *Engine) nextIndexLocked(ctx context.Context, parts []*part, epoch uint6
 	}
 	if e.cfg.SeparateSeries && e.cfg.Term != nil {
 		ix.MetricFeatures |= bucketindex.MetricFeatureSharedSeries
+	}
+	if e.cfg.AssignedMetricIDs {
+		ix.MetricFeatures |= bucketindex.MetricFeatureAssignedIDs
+		ix.MetricCollisionHighWater = signal.MetricSeriesID(e.assignedHighWater.Load())
+		ix.CompactMetricMetadata = false
 	}
 	if e.cfg.PackedWAL && e.cfg.WAL != nil && e.cfg.SeparateSeries && e.fixedHeadRotation() {
 		ix.MetricFeatures |= bucketindex.MetricFeaturePackedWAL
@@ -628,7 +634,7 @@ func (e *Engine) livePart(
 	}
 
 	openCtx := withCompactSidxRepair(withCompactSidxRoots(ctx, roots), e.cfg.RepairSeriesRoot)
-	p, err := openPart(openCtx, e.cfg.Backend, ent.Prefix, e.cfg.Obs.Corruption, e.readCompressors)
+	p, err := e.openPart(openCtx, ent.Prefix)
 	if err != nil {
 		return nil, errors.Wrapf(err, "open part %q", ent.Prefix)
 	}
@@ -699,9 +705,6 @@ func (e *Engine) loadReferencedPart(
 }
 
 func (e *Engine) validateSeriesCatalog(ix *bucketindex.Index) error {
-	if ix.MetricFeatures&bucketindex.MetricFeatureAssignedIDs != 0 {
-		return errors.Wrap(bucketindex.ErrCorrupt, "assigned metric IDs require an assigned-ID engine")
-	}
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
 	}
@@ -733,7 +736,7 @@ func (e *Engine) readIndexLocked(ctx context.Context) (*indexLoad, []string, err
 
 		return nil, nil, errors.Wrap(err, "load bucket index")
 	}
-	if err := e.validateSeriesCatalog(ix); err != nil {
+	if err := e.validateMetricIDCatalog(ix, version); err != nil {
 		return nil, nil, err
 	}
 	roots, err := e.prepareCatalogSeriesRoots(ctx, ix)
@@ -886,6 +889,7 @@ func (e *Engine) adoptLoadLocked(l *indexLoad) {
 	e.indexVersion = l.version
 	e.compactMetricMetadata = l.ix.CompactMetricMetadata
 	e.metricFeatures = l.ix.MetricFeatures
+	e.adoptAssignedHighWater(l.ix)
 	e.metricRefHighWater = max(e.metricRefHighWater, l.ix.MetricRefHighWater)
 	e.metricSeriesRanges = l.ix.MetricSeriesRanges
 	e.foreign, e.foreignParts = nil, nil
@@ -1052,6 +1056,11 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 	// live that the parts do not — only identities whose data is gone. Deleting it completes the
 	// migration for a prefix written by an older build, and stops recovery from resurrecting dead
 	// identities on every restart.
+	if err := e.initializeAssignedCatalog(ctx, mode); err != nil {
+		e.loadErr = err
+		return err
+	}
+
 	if complete && sweep && !e.cfg.DiskSeries {
 		if err := e.cfg.Backend.Delete(ctx, e.seriesKey()); err != nil && !errors.Is(err, backend.ErrNotExist) {
 			return errors.Wrap(err, "delete legacy series index")

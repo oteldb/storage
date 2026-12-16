@@ -210,6 +210,13 @@ func (e *Engine) prepareSeriesRoots(
 			}
 			return nil, errors.Wrap(err, "open shared series root")
 		}
+		if run.Assigned() != e.cfg.AssignedMetricIDs {
+			_ = run.Close()
+			for _, r := range opened {
+				_ = r.Close()
+			}
+			return nil, errors.Wrap(bucketindex.ErrCorrupt, "metric descriptor root and catalog ID format disagree")
+		}
 		opened = append(opened, run)
 		roots = append(roots, &seriesRootHandle{binding: binding, run: run, durable: true})
 	}
@@ -253,6 +260,10 @@ func (e *Engine) installSeriesSnapshotLocked(next *seriesSnapshot, retired []buc
 }
 
 func (e *Engine) validateSeparateSeries() error {
+	if e.cfg.AssignedMetricIDs && (!e.cfg.SeparateSeries || e.cfg.PackedWAL || e.cfg.MetricSeriesReferences || e.cfg.Term != nil) {
+		return errors.New("engine: assigned metric IDs require standalone separate series")
+	}
+
 	if e.cfg.MetricSeriesReferences && !e.cfg.SeparateSeries {
 		return errors.New("engine: metric series references require separate series")
 	}
