@@ -153,6 +153,9 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 		if err := e.checkAssignedTenure(term); err != nil {
 			return nil, AppendResult{}, err
 		}
+		if err := e.checkDiskAdmissionLocked(); err != nil {
+			return nil, AppendResult{}, err
+		}
 		limits = e.assignedOverflowLimits(ctx, limits)
 	} else {
 		limits = e.diskOverflowLimits(limits, batch, true)
