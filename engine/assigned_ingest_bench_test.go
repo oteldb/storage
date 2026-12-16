@@ -89,7 +89,7 @@ func benchmarkAssignedIdentityMatch(b *testing.B, fixture []assignedBenchSeries,
 	at := 0
 	for b.Loop() {
 		item := &fixture[at]
-		if equal, present := e.matchAssignedIdentity(item.id, item.raw); !equal || !present {
+		if _, equal, present := e.matchAssignedIdentity(item.id, item.raw); !equal || !present {
 			b.Fatalf("warm descriptor %d did not match", at)
 		}
 		at = (at + assignedBenchStride) % len(fixture)

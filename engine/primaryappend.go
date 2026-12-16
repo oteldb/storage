@@ -198,9 +198,10 @@ func (e *Engine) stagePrimaryRuns(ctx context.Context, batch *walBatch, limits A
 		if stageErr != nil {
 			return
 		}
+		var ref walAdmissionRef
 		if e.uses64BitMetricIDs() {
 			raw = run.series.AppendHashInput(raw[:0])
-			run.id, stageErr = e.resolvePrimaryAssigned(ctx, run, raw)
+			run.id, ref, stageErr = e.resolvePrimaryAssigned(ctx, run, raw)
 			if stageErr != nil {
 				return
 			}
@@ -215,7 +216,9 @@ func (e *Engine) stagePrimaryRuns(ctx context.Context, batch *walBatch, limits A
 			if i == 0 {
 				limits.counterStart = run.counterStart
 			}
-			result = result.with(batch.admit(e.head, run.id, ts, run.values[i], weight, e.cfg.OOOWindow, limits, materialize))
+			result = result.with(batch.admitWithRef(e.head, run.id, ref, ts, run.values[i], weight, e.cfg.OOOWindow, limits, materialize))
+			// The first row can create the accumulator, invalidating a resident-only lookup.
+			ref = walAdmissionRef{}
 		}
 	}); err != nil {
 		return AppendResult{}, err
