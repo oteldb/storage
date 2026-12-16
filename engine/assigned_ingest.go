@@ -88,8 +88,8 @@ func (e *Engine) matchAssignedIdentity(id signal.SeriesID, raw []byte) (binding 
 	if k, found := e.walB.pos[id]; found {
 		binding.staged = k + 1
 		if e.walB.accs[k].register {
-			var scratch [512]byte
-			return binding, bytes.Equal(e.walB.accs[k].series.AppendHashInput(scratch[:0]), raw), true
+			scratch := e.walB.assignedScratch[:0]
+			return binding, bytes.Equal(e.walB.accs[k].series.AppendHashInput(scratch), raw), true
 		}
 	}
 	for head := e.head; head != nil; head = head.frozen {

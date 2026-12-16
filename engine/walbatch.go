@@ -43,11 +43,12 @@ type walBatch struct {
 	// first to fill it, as it would had the sample been applied on admission, not once the log returns.
 	first time.Time
 
-	descriptors []byte // Canonical descriptors for first samples referring to the catalog.
-	localFrames []byte // Primary WAL frames with same-segment descriptors omitted.
-	frames      bytes.Buffer
-	fw          *wal.Writer
-	walSegment  int
+	assignedScratch [512]byte // Staged comparison buffer, separate from the incoming descriptor.
+	descriptors     []byte    // Canonical descriptors for first samples referring to the catalog.
+	localFrames     []byte    // Primary WAL frames with same-segment descriptors omitted.
+	frames          bytes.Buffer
+	fw              *wal.Writer
+	walSegment      int
 }
 
 type walSeriesAcc struct {
