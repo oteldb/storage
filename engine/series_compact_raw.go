@@ -73,7 +73,7 @@ func (e *Engine) buildRawSeriesMerge(ctx context.Context, sources []*seriesRootH
 
 func (m *rawDescriptorMerge) reset(ctx context.Context) {
 	m.winners = m.winners[:0]
-	if !m.e.cfg.AssignedMetricIDs {
+	if !m.e.uses64BitMetricIDs() {
 		m.postings = seriesindex.NewPostingMerge(ctx, m.indexes)
 	}
 }
@@ -137,7 +137,7 @@ func (m *rawDescriptorMerge) writeRun(ctx context.Context, prefix string) (*seri
 		entry := m.winners[i]
 		return m.readers[entry.source].LookupOrdinal(entry.id, entry.ref)
 	}
-	if m.e.cfg.AssignedMetricIDs {
+	if m.e.uses64BitMetricIDs() {
 		identities := make([]seriesindex.MetricIdentity, 0, len(m.winners))
 		for i, entry := range m.winners {
 			raw, err := rawAt(i)

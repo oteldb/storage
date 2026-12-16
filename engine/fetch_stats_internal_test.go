@@ -30,7 +30,7 @@ func TestFetchSkipsSharedAggregateStats(t *testing.T) {
 	f, err := file.New(t.TempDir())
 	require.NoError(t, err)
 	be := &statsCountingFile{File: f}
-	e := New(Config{Backend: be, Prefix: "fetch-stats", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true, AggregateStats: true})
+	e := newCanonicalTestEngine(Config{Backend: be, Prefix: "fetch-stats", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true, AggregateStats: true})
 	t.Cleanup(func() { require.NoError(t, e.Close(t.Context())) })
 	identity := benchSeries(0)
 	for i := range 3 {

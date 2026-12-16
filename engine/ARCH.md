@@ -2516,8 +2516,9 @@ rollup representatives and pending generations still pass the original checks.
 
 ### Assigned metric IDs
 
-A fresh durable separate-series catalog can opt into assigned metric IDs.
-The catalog records its feature before the first WAL append. Registration
+The `oteldb_metric_series_ids_64` build tag selects assigned IDs for fresh
+durable separate-series catalogs. An incompatible catalog is rejected at
+open. The catalog records its feature before the first WAL append. Registration
 checks exact descriptors at the fingerprint and its aliases under the writer
 gate. Samples, WAL records, dictionary keys and the primary sample index use
 the assigned number. The catalog retains the collision high-water mark with

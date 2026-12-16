@@ -3,12 +3,15 @@ package storage
 import (
 	"cmp"
 	"context"
+	"os"
+	"path/filepath"
 
 	"github.com/go-faster/errors"
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/engine"
+	"github.com/oteldb/storage/signal"
 )
 
 func (o *Options) canOverlapMetricFlush() bool {
@@ -37,10 +40,11 @@ func (o *Options) metricPressureGenerations() int {
 	return o.MetricPressureGenerations
 }
 
+func (o *Options) uses64BitMetricIDs() bool {
+	return signal.MetricSeriesIDBits == 64 && o.Backend != nil && !o.Backend.IsEphemeral()
+}
+
 func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
-	if cfg.AssignedMetricIDs {
-		cfg.PackedWAL = false
-	}
 	if !o.metricIngestionDefaults {
 		return
 	}
@@ -58,13 +62,13 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 			head = cfg.ResidentHeadTarget()
 		}
 		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, max(head/2, 1))
-		cfg.PackedWAL = !cfg.AssignedMetricIDs && o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
+		cfg.PackedWAL = !o.uses64BitMetricIDs() && o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
 	}
 }
 
 func (o *Options) validateMetricCatalog(disk, separate bool) error {
-	if o.MetricAssignedIDs && (!disk || !separate || o.MetricPackedWAL || o.MetricSeriesReferences) {
-		return errors.New("storage: MetricAssignedIDs requires durable separate series without legacy reference formats")
+	if o.uses64BitMetricIDs() && (!disk || !separate) {
+		return errors.New("storage: the 64-bit metric ID build requires a durable separate-series catalog")
 	}
 	if o.MetricPackedWAL && !separate {
 		return errors.New("storage: MetricPackedWAL requires a separate-series catalog")
@@ -91,6 +95,9 @@ func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backe
 	if err != nil {
 		return false, false, err
 	}
+	if err := s.validateMetricIDBuild(catalog, version, prefix); err != nil {
+		return false, false, err
+	}
 	if catalog.MetricFeatures&bucketindex.MetricFeatureSharedSeries != 0 {
 		if !disk || s.opts.Cluster == nil && !s.opts.ReadOnly {
 			return false, false, errOptionInvalid("clustered separate series requires bounded reads and cluster or read-only access")
@@ -113,4 +120,26 @@ func (s *Storage) selectMetricSeriesLayout(ctx context.Context, be backend.Backe
 		return false, false, errors.Wrap(err, "probe metric catalog sizing")
 	}
 	return known, known, nil
+}
+
+func (s *Storage) validateMetricIDBuild(ix *bucketindex.Index, version backend.Version, prefix string) error {
+	assigned := ix.MetricFeatures&bucketindex.MetricFeatureAssignedIDs != 0
+	short := s.Uses64BitMetricSeriesIDs()
+	if version != backend.VersionAbsent {
+		if assigned != short {
+			return errors.Wrap(bucketindex.ErrCorrupt, "metric catalog and build-selected ID format disagree")
+		}
+		return nil
+	}
+	if !short || !s.opts.walEnabled() {
+		return nil
+	}
+	found, err := dirHasSegments(filepath.Join(s.opts.WALDir, filepath.FromSlash(prefix)))
+	if err != nil && !os.IsNotExist(err) {
+		return errors.Wrap(err, "check WAL before initializing the metric catalog")
+	}
+	if found {
+		return errors.Wrap(bucketindex.ErrCorrupt, "existing metric WAL has no 64-bit catalog")
+	}
+	return nil
 }

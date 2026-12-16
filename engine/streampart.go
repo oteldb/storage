@@ -115,7 +115,7 @@ func newPartStreamWriterMode(
 	}
 
 	opts := append(partOptions(blockRows, comp, rollup), extra...)
-	if indexOnly && e.cfg.AssignedMetricIDs {
+	if indexOnly && e.uses64BitMetricIDs() {
 		opts = append(opts, block.WithAssignedMetricIDs())
 	} else if indexOnly {
 		opts = append(opts, block.WithPrimarySeriesIndex())
@@ -203,7 +203,7 @@ func (p *partStreamWriter) prepareSeriesMetadata(ctx context.Context) {
 		}
 		return
 	}
-	ordinal := p.e.cfg.AssignedMetricIDs || p.e.fixedHeadRotation() || p.e.cfg.SharedSeriesBackend || p.e.cfg.PrivateSeriesBackend
+	ordinal := p.e.uses64BitMetricIDs() || p.e.fixedHeadRotation() || p.e.cfg.SharedSeriesBackend || p.e.cfg.PrivateSeriesBackend
 	if bytes, ok := p.ordinalWorkspace(); ok && ordinal {
 		p.ordinal = &ordinalMetadata{}
 		p.metaWorkspace, p.metaCtx = bytes, ctx
@@ -455,7 +455,7 @@ func (p *partStreamWriter) finishWithIdentities(ctx context.Context, identities 
 	if p.referencePlan.refs != nil {
 		defer p.referencePlan.release()
 		p.w.RequireMetricReferences(len(p.referencePlan.bindings) > 1)
-	} else if p.indexOnly && p.sidecarWriterBytes > 0 && !p.e.cfg.AssignedMetricIDs {
+	} else if p.indexOnly && p.sidecarWriterBytes > 0 && !p.e.uses64BitMetricIDs() {
 		p.sidxRows = planSidxRows(p.runs, p.rows)
 		if p.sidxRows.enabled() {
 			p.w.RequirePackedSeriesRows()

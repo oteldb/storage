@@ -77,7 +77,7 @@ func TestClusterPrivateDescriptorRecoveryAndHandoff(t *testing.T) {
 	replicaCatalog, err := bucketindex.Load(ctx, replicaFiles, index)
 	require.NoError(t, err)
 	require.Len(t, replicaCatalog.SeriesRoots, 1)
-	require.Equal(t, bucketindex.MetricFeatureSharedSeries, replicaCatalog.MetricFeatures)
+	require.NotZero(t, replicaCatalog.MetricFeatures&bucketindex.MetricFeatureSharedSeries)
 	read(replica, 1)
 
 	write(primary, 200, 2)

@@ -114,7 +114,7 @@ func TestPackedWALReplaysAfterShortWrite(t *testing.T) {
 
 	cfg := e.cfg
 	cfg.WAL, cfg.PackedWAL = nil, false
-	reopened := New(cfg)
+	reopened := newCanonicalTestEngine(cfg)
 	defer func() { require.NoError(t, reopened.CloseWAL()) }()
 	require.NoError(t, reopened.LoadPartsReadOnly(t.Context()))
 	require.NotZero(t, reopened.metricFeatures&bucketindex.MetricFeaturePackedWAL)

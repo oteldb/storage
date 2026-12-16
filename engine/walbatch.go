@@ -236,7 +236,7 @@ func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 	if b.lookupErr != nil {
 		return b.lookupErr
 	}
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		if err := e.encodeAssignedBatch(b, everySeries); err != nil {
 			return err
 		}

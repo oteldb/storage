@@ -17,7 +17,7 @@ func TestSmallNativeFlushDoesNotReservePartTarget(t *testing.T) {
 	file, err := backendfile.New(t.TempDir())
 	require.NoError(t, err)
 	var reservations []int64
-	e := New(Config{Backend: file, Prefix: "shape", FlushMemoryBytes: 448 << 20,
+	e := newCanonicalTestEngine(Config{Backend: file, Prefix: "shape", FlushMemoryBytes: 448 << 20,
 		FlushAdmission: func(_ context.Context, n int64) (func(), error) {
 			reservations = append(reservations, n)
 			return func() {}, nil
@@ -40,7 +40,7 @@ func TestColdMetadataAdmissionGrowsGeometrically(t *testing.T) {
 	file, err := backendfile.New(t.TempDir())
 	require.NoError(t, err)
 	requests := 0
-	e := New(Config{Backend: file, Prefix: "cold-growth", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true,
+	e := newCanonicalTestEngine(Config{Backend: file, Prefix: "cold-growth", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true,
 		FlushMemoryBytes: 448 << 20, ResidentHeadBytes: 1 << 30,
 		FlushAdmission: func(context.Context, int64) (func(), error) { requests++; return func() {}, nil }})
 	t.Cleanup(func() { require.NoError(t, e.CloseWAL()) })
@@ -65,7 +65,7 @@ func TestNativeFlushInitialReservationsAllowPeers(t *testing.T) {
 			file, err := backendfile.New(t.TempDir())
 			require.NoError(t, err)
 			initial := true
-			e := New(Config{Backend: file, Prefix: "peer", FlushMemoryBytes: 448 << 20,
+			e := newCanonicalTestEngine(Config{Backend: file, Prefix: "peer", FlushMemoryBytes: 448 << 20,
 				FlushAdmission: func(ctx context.Context, n int64) (func(), error) {
 					release, err := pool.Acquire(ctx, n)
 					if err == nil && initial {

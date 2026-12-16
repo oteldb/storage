@@ -37,7 +37,7 @@ func TestPrimarySeriesIndexFreshFlushReplay(t *testing.T) {
 				SeparateSeries: tc.separate, MetricSeriesChunks: true, MaxPartBytes: 2 * partRowBytes}
 			cfgWithWAL := cfg
 			cfgWithWAL.WAL = w
-			writer := New(cfgWithWAL)
+			writer := newCanonicalTestEngine(cfgWithWAL)
 			t.Cleanup(func() {
 				closePartReaders(writer.parts)
 				require.NoError(t, writer.CloseWAL())
@@ -60,7 +60,7 @@ func TestPrimarySeriesIndexFreshFlushReplay(t *testing.T) {
 			require.True(t, ok)
 			require.NoError(t, writer.CloseWAL())
 
-			reader := New(cfg)
+			reader := newCanonicalTestEngine(cfg)
 			t.Cleanup(func() { closePartReaders(reader.parts) })
 			require.NoError(t, reader.LoadParts(ctx))
 			require.NoError(t, reader.Replay(ctx, dir))
@@ -81,7 +81,7 @@ func TestPrimarySeriesIndexBindsRows(t *testing.T) {
 	ctx := t.Context()
 	be, err := file.New(t.TempDir())
 	require.NoError(t, err)
-	e := New(Config{Backend: be, Prefix: "primary-index", DiskSeries: true, SeparateSeries: true,
+	e := newCanonicalTestEngine(Config{Backend: be, Prefix: "primary-index", DiskSeries: true, SeparateSeries: true,
 		MetricSeriesChunks: true})
 	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 	w, err := newPartStreamWriterMode(ctx, e, "", compressProfile{}, 0, false, false, nil, true)
@@ -134,7 +134,7 @@ func testPrimarySeriesIndexLoadFailure(t *testing.T, failure string) {
 	be, err := file.New(t.TempDir())
 	require.NoError(t, err)
 	cfg := Config{Backend: be, Prefix: "required-index", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true}
-	writer := New(cfg)
+	writer := newCanonicalTestEngine(cfg)
 	t.Cleanup(func() { require.NoError(t, writer.Close(context.Background())) })
 	for i := range 2 {
 		ok, err := writer.Append(benchSeries(1), int64(10+i), float64(i))
@@ -158,7 +158,7 @@ func testPrimarySeriesIndexLoadFailure(t *testing.T, failure string) {
 
 	catalog, catalogVersion, err := be.ReadVersioned(ctx, writer.indexKey())
 	require.NoError(t, err)
-	check := New(cfg)
+	check := newCanonicalTestEngine(cfg)
 	require.NoError(t, check.LoadPartsReadOnly(ctx))
 	require.Len(t, check.parts, 1)
 	require.Equal(t, 2, check.parts[0].rows())
@@ -174,7 +174,7 @@ func testPrimarySeriesIndexLoadFailure(t *testing.T, failure string) {
 		expected = context.DeadlineExceeded
 		cfg.Backend = unreadablePrimaryIndex{File: be, key: sidxKey(merged.prefix)}
 	}
-	reader := New(cfg)
+	reader := newCanonicalTestEngine(cfg)
 	t.Cleanup(func() { require.NoError(t, reader.Close(context.Background())) })
 	for range corruptLoadsBeforeWant + 2 {
 		require.ErrorIs(t, reader.LoadPartsReadOnly(ctx), expected)

@@ -15,7 +15,7 @@ type exportedMetricSeries struct {
 
 // Federation merges independently assigned shard IDs in canonical label order.
 func (p *enginePlan) exportedMetricSeries() ([]exportedMetricSeries, error) {
-	if !p.engine.cfg.AssignedMetricIDs {
+	if !p.engine.uses64BitMetricIDs() {
 		return nil, nil
 	}
 	n := buildbudget.Mul(int64(len(p.ids)), memsize.Of[exportedMetricSeries]())

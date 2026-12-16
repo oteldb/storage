@@ -212,8 +212,6 @@ type Config struct {
 	SeparateSeries bool
 	// MetricSeriesReferences assigns 64-bit ranges on separate-series engines.
 	MetricSeriesReferences bool
-	// AssignedMetricIDs uses stable 64-bit IDs on a fresh separate-series catalog.
-	AssignedMetricIDs bool
 	// SharedSeriesBackend permits separate series with fenced ownership on a shared durable backend.
 	SharedSeriesBackend bool
 	// PrivateSeriesBackend permits separate series with descriptor-aware part mirroring.
@@ -267,6 +265,7 @@ type Engine struct {
 	metricRefHighWater    bucketindex.MetricSeriesRef
 	assignedHighWater     atomic.Uint64
 	assignedReady         atomic.Bool
+	metricIDs64           bool
 	assignedReplicaTerm   uint64
 	assignedAliases       map[signal.MetricSeriesID][]signal.MetricSeriesID
 	metricSeriesRanges    []bucketindex.MetricSeriesRange
@@ -459,8 +458,13 @@ type Engine struct {
 
 var _ fetch.Fetcher = (*Engine)(nil)
 
-// New returns an engine with an empty head.
+// New returns an engine with an empty head. Call [Engine.LoadParts] before writing
+// with the 64-bit metric ID build on a durable separate-series backend.
 func New(cfg Config) *Engine {
+	return newEngine(cfg, uses64BitMetricIDs(cfg))
+}
+
+func newEngine(cfg Config, ids64 bool) *Engine {
 	if cfg.DiskSeries {
 		cfg.RecentWindow = 0
 		if cfg.SeriesCacheBytes == 0 {
@@ -476,6 +480,7 @@ func New(cfg Config) *Engine {
 
 	e := &Engine{
 		cfg:             cfg,
+		metricIDs64:     ids64,
 		head:            newHeadWithContexts(cfg.SeriesContexts, cfg.SeriesTemplates),
 		tsCodec:         chunk.CodecDoDScaled,
 		mergeReadWindow: defaultMergeReadWindow,
@@ -522,7 +527,7 @@ func New(cfg Config) *Engine {
 		e.recentMin = maxInt64
 	}
 
-	if !cfg.AssignedMetricIDs && (cfg.WAL != nil || cfg.AsyncPressureFlush && cfg.DiskSeries) && cfg.Term == nil && cfg.WriterID == "" {
+	if !e.uses64BitMetricIDs() && (cfg.WAL != nil || cfg.AsyncPressureFlush && cfg.DiskSeries) && cfg.Term == nil && cfg.WriterID == "" {
 		e.parallel = &parallelHead{}
 		e.enableRetainedRegistry()
 		e.mu.EnableSharedWriters()
@@ -536,7 +541,7 @@ const metricSignal = "metric"
 // Append ingests one sample for series s, logging to the WAL when durable. It returns
 // whether the sample was accepted (false ⇒ rejected as out-of-order beyond the window).
 func (e *Engine) Append(s signal.Series, ts int64, value float64) (bool, error) {
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		result, err := e.AppendBatch([]signal.SeriesID{{}}, []int64{ts}, []float64{value}, nil,
 			func(int) signal.Series { return s }, AppendLimits{})
 		return result.Accepted > 0, err
@@ -604,7 +609,7 @@ func (e *Engine) AppendBatch(
 	if err := e.flushResidentHead(); err != nil {
 		return AppendResult{}, err
 	}
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		return e.appendAssignedBatch(ts, values, sf, materialize, nil, limits)
 	}
 	eligible := (e.cfg.WAL != nil || e.parallel != nil) && (limits.Overflow == nil || limits.MaxSeriesSoft <= 0) &&
@@ -1678,7 +1683,7 @@ func (e *Engine) ApplyReplicated(data []byte) error {
 
 // ApplyReplicatedContext applies a replicated write with its optional batch tag.
 func (e *Engine) ApplyReplicatedContext(ctx context.Context, data []byte) error {
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		return e.applyAssignedReplica(ctx, data)
 	}
 	if err := e.flushResidentHead(); err != nil {

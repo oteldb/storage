@@ -11,7 +11,7 @@ import (
 func (e *Engine) AppendMetricBatch(ts []int64, values, weights []float64, descriptor func([]byte, int) []byte,
 	materialize func(int) signal.Series, limits AppendLimits,
 ) (AppendResult, error) {
-	if !e.cfg.AssignedMetricIDs {
+	if !e.uses64BitMetricIDs() {
 		return AppendResult{}, errors.New("engine: metric descriptor append requires assigned IDs")
 	}
 	if len(ts) != len(values) || weights != nil && len(weights) != len(ts) ||

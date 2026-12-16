@@ -365,7 +365,7 @@ func (e *Engine) nextIndexLocked(ctx context.Context, parts []*part, epoch uint6
 	if e.cfg.SeparateSeries && e.cfg.Term != nil {
 		ix.MetricFeatures |= bucketindex.MetricFeatureSharedSeries
 	}
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		ix.MetricFeatures |= bucketindex.MetricFeatureAssignedIDs
 		ix.MetricCollisionHighWater = signal.MetricSeriesID(e.assignedHighWater.Load())
 		ix.CompactMetricMetadata = false
@@ -1001,8 +1001,7 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		e.corruptLoads = nextCorruptLoads(e.corruptLoads, corrupt)
 		e.cfg.Obs.Corruption.FencedLoad(ctx, metricSignal, fenceReason(err))
 		if mode == loadPrivateRecovery && l != nil && unavailableSeriesRoot(err) {
-			e.flushedEpoch = l.ix.WriterEpoch(e.cfg.WriterID)
-			e.setRecoveryWALEpoch()
+			e.preparePrivateWALRecovery(l.ix)
 			return nil
 		}
 

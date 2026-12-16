@@ -146,7 +146,7 @@ func (e *Engine) compactSeriesRuns(ctx context.Context, background bool) (bool, 
 }
 
 func (e *Engine) buildSeriesMerge(ctx context.Context, sources []*seriesRootHandle, allowance int64) (_ []*seriesRootHandle, err error) {
-	if (backend.StreamsWrites(e.cfg.Backend) || e.cfg.AssignedMetricIDs) && len(sources) <= maxDescriptorMergeInputs {
+	if (backend.StreamsWrites(e.cfg.Backend) || e.uses64BitMetricIDs()) && len(sources) <= maxDescriptorMergeInputs {
 		return e.buildRawSeriesMerge(ctx, sources, allowance)
 	}
 	if _, err := e.buildBufferedSeriesMerge(ctx, sources, allowance, true); err != nil {

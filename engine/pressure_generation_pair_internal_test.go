@@ -59,7 +59,7 @@ func TestFrozenGenerationPairPublishesAndRecovers(t *testing.T) {
 			if tc.publishFail {
 				cfg.Backend = pairPublicationFailure{be}
 			}
-			e := New(cfg)
+			e := newCanonicalTestEngine(cfg)
 			t.Cleanup(func() { require.NoError(t, e.CloseWAL()) })
 			for generation, ts := range []int64{100, tc.second} {
 				for i := range 64 {

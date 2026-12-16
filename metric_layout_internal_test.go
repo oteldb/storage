@@ -88,7 +88,7 @@ func TestMetricIngestionDefaults(t *testing.T) {
 			o.applyMetricIngestionDefaults(&cfg)
 			require.Equal(t, tc.chunks, cfg.MetricSeriesChunks)
 			require.Equal(t, tc.async, cfg.AsyncPressureFlush)
-			require.Equal(t, tc.packed, cfg.PackedWAL)
+			require.Equal(t, tc.packed && signal.MetricSeriesIDBits == 128, cfg.PackedWAL)
 			require.Equal(t, tc.generations, cfg.PressureGenerations)
 			require.Equal(t, tc.rotation, cfg.HeadRotationBytes)
 		})
@@ -109,6 +109,10 @@ func TestMetricIngestionDefaultsPreserveLegacyCatalog(t *testing.T) {
 	require.NoError(t, legacy.Close(ctx))
 
 	s, err := Open(ctx, Options{Backend: files, WALDir: filepath.Join(dir, "wal"), FlushInterval: -1}, WithMetricIngestionDefaults())
+	if signal.MetricSeriesIDBits == 64 {
+		require.ErrorContains(t, err, "build-selected ID format disagree")
+		return
+	}
 	require.NoError(t, err)
 	eng, ok := s.lookupEngine(defaultTenant)
 	require.True(t, ok)
@@ -126,4 +130,47 @@ func TestMetricIngestionDefaultsPreserveLegacyCatalog(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, index.CompactMetricMetadata)
 	require.Zero(t, index.MetricFeatures&bucketindex.MetricFeaturePackedWAL)
+}
+
+func TestMetricIDBuildRejectsOtherCatalog(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	files, err := backendfile.New(t.TempDir())
+	require.NoError(t, err)
+	const key = "default/metrics/" + bucketindex.Object
+	var ix bucketindex.Index
+	if signal.MetricSeriesIDBits == 128 {
+		ix.MetricFeatures = bucketindex.MetricFeatureAssignedIDs
+	}
+	_, err = ix.Save(ctx, files, key, backend.VersionAbsent)
+	require.NoError(t, err)
+	before, err := files.Read(ctx, key)
+	require.NoError(t, err)
+	_, err = Open(ctx, Options{Backend: files, FlushInterval: -1})
+	require.ErrorContains(t, err, "build-selected ID format disagree")
+	after, err := files.Read(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestMetric64BitBuildLeavesLegacyWALWithoutCatalog(t *testing.T) {
+	t.Parallel()
+	if signal.MetricSeriesIDBits != 64 {
+		t.Skip("requires the 64-bit metric ID build")
+	}
+	ctx := t.Context()
+	files, err := backendfile.New(t.TempDir())
+	require.NoError(t, err)
+	walDir := t.TempDir()
+	w, err := wal.Create(filepath.Join(walDir, "default", "metrics"), 0)
+	require.NoError(t, err)
+	s := signal.Series{}
+	id := s.Hash()
+	require.NoError(t, w.WriteSeries(id, s))
+	require.NoError(t, w.WriteSamples(id, []int64{100}, []float64{1}))
+	require.NoError(t, w.Close())
+	_, err = Open(ctx, Options{Backend: files, WALDir: walDir, FlushInterval: -1})
+	require.ErrorContains(t, err, "existing metric WAL has no 64-bit catalog")
+	_, err = files.Read(ctx, "default/metrics/"+bucketindex.Object)
+	require.ErrorIs(t, err, backend.ErrNotExist)
 }

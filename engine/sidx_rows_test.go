@@ -55,7 +55,7 @@ func TestPackedSidxPart(t *testing.T) {
 	files, err := backendfile.New(t.TempDir())
 	require.NoError(t, err)
 	cfg := Config{Backend: files, Prefix: "packed", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true}
-	e := New(cfg)
+	e := newCanonicalTestEngine(cfg)
 	const n = 2*indexPageEntries + 13
 	series := sparseChunkFixture(n)
 	// Exercise singleton pages, uniform runs and a page with only a few exceptions, plus a short tail.
@@ -83,7 +83,7 @@ func TestPackedSidxPart(t *testing.T) {
 	require.True(t, e.parts[0].reader.Manifest().RequiresPackedSeriesRows())
 	require.NoError(t, e.Close(ctx))
 
-	e = New(cfg)
+	e = newCanonicalTestEngine(cfg)
 	require.NoError(t, e.LoadParts(ctx))
 	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 	require.Len(t, e.parts, 1)

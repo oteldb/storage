@@ -300,10 +300,13 @@ func (s *Storage) engineFor(tid signal.TenantID) (*engine.Engine, error) {
 
 func TestAssignedMetricCatalogThroughStorage(t *testing.T) {
 	t.Parallel()
+	if signal.MetricSeriesIDBits != 64 {
+		t.Skip("requires the 64-bit metric ID build")
+	}
 	ctx := t.Context()
 	files, err := file.New(t.TempDir())
 	require.NoError(t, err)
-	opts := Options{Backend: files, MetricAssignedIDs: true, WALDir: t.TempDir(), FlushInterval: -1}
+	opts := Options{Backend: files, WALDir: t.TempDir(), FlushInterval: -1}
 	s, err := Open(ctx, opts, WithMetricIngestionDefaults())
 	require.NoError(t, err)
 

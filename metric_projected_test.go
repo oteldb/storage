@@ -71,6 +71,9 @@ func TestWriteProjectedMetricsLifecycle(t *testing.T) {
 	}{{"canonical", false}, {"assigned", true}} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			if tt.assigned != (signal.MetricSeriesIDBits == 64) {
+				t.Skip("requires the matching durable metric ID build")
+			}
 			testWriteProjectedMetricsLifecycle(t, tt.assigned)
 		})
 	}
@@ -84,7 +87,7 @@ func testWriteProjectedMetricsLifecycle(t *testing.T, assigned bool) {
 	require.NoError(t, err)
 	options := Options{
 		Backend: be, WALDir: filepath.Join(dir, "wal"), FlushInterval: int64(time.Hour),
-		FlushThresholdBytes: -1, MetricAssignedIDs: assigned,
+		FlushThresholdBytes: -1,
 	}
 	s, err := Open(ctx, options)
 	require.NoError(t, err)
@@ -173,6 +176,9 @@ func TestWriteProjectedMetricsPolicies(t *testing.T) {
 	}{{"canonical", false}, {"assigned", true}} {
 		t.Run(layout.name, func(t *testing.T) {
 			t.Parallel()
+			if layout.assigned && signal.MetricSeriesIDBits != 64 {
+				t.Skip("requires the 64-bit metric ID build")
+			}
 			testWriteProjectedMetricsPolicies(t, layout.assigned)
 		})
 	}
@@ -204,7 +210,7 @@ func testWriteProjectedMetricsPolicies(t *testing.T, assigned bool) {
 					require.NoError(t, err)
 					be = files
 				}
-				s, err := Open(t.Context(), Options{Backend: be, MetricAssignedIDs: assigned, FlushInterval: -1},
+				s, err := Open(t.Context(), Options{Backend: be, FlushInterval: -1},
 					WithTenancy(tenant.ResolverFunc(func(signal.TenantID) tenant.Policy { return test.policy })))
 				require.NoError(t, err)
 				s.now = func() int64 { return now }

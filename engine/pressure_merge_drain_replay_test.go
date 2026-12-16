@@ -17,7 +17,7 @@ func pressureDrainReplay(tb testing.TB, admission func(context.Context, int64, b
 	tb.Helper()
 	files, err := backendfile.New(tb.TempDir())
 	require.NoError(tb, err)
-	e := New(Config{
+	e := newCanonicalTestEngine(Config{
 		Backend: files, Prefix: "pressure-drain",
 		DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true,
 		AsyncPressureFlush: true, PressureGenerations: 2,

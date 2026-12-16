@@ -29,7 +29,7 @@ func TestPrivateGenerationsOverlapAndRestoreOnHandoff(t *testing.T) {
 
 		var term atomic.Uint64
 		term.Store(7)
-		e := New(Config{
+		e := newCanonicalTestEngine(Config{
 			Backend: be, Prefix: "private-generations", WAL: journal, WriterID: "test",
 			Term: term.Load, DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true,
 			PrivateSeriesBackend: true, AsyncPressureFlush: true, PressureGenerations: 2,

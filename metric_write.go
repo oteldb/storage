@@ -76,7 +76,7 @@ func (w *metricWriter) appendBuffered(b *metric.Batch) {
 			return
 		}
 	}
-	if w.store.opts.MetricAssignedIDs {
+	if w.store.Uses64BitMetricSeriesIDs() {
 		w.buffer.appendSamples(b)
 	} else {
 		w.buffer.append(b)
@@ -108,7 +108,7 @@ func (w *metricWriter) appendSampled(b *metric.Batch, weights []float64, dropped
 	// scale factor so the embedder's count/sum/rate stays unbiased. Under budget this window the
 	// sampler returns no weights and the batch passes through unchanged (no scale-factor column).
 	ids, tss, vals, sf := b.IDs, b.Ts, b.Values, []float64(nil)
-	assigned := w.store.opts.MetricAssignedIDs
+	assigned := w.store.Uses64BitMetricSeriesIDs()
 	if assigned {
 		ids = nil
 	}
@@ -197,7 +197,7 @@ func collectSampledMetrics(ids []signal.SeriesID, b *metric.Batch, weights []flo
 func (w *metricWriter) appendPrepared(ids []signal.SeriesID, ts []int64, values, weights []float64,
 	materialize func(int) signal.Series, descriptor func([]byte, int) []byte, limits engine.AppendLimits,
 ) (engine.AppendResult, error) {
-	if w.store.opts.MetricAssignedIDs {
+	if w.store.Uses64BitMetricSeriesIDs() {
 		return w.run.eng.AppendMetricBatch(ts, values, weights, descriptor, materialize, limits)
 	}
 	return w.run.eng.AppendBatch(ids, ts, values, weights, materialize, limits)
@@ -205,7 +205,7 @@ func (w *metricWriter) appendPrepared(ids []signal.SeriesID, ts []int64, values,
 
 func (w *metricWriter) sample(b *metric.Batch, floor writeTimeFloor) ([]float64, int64) {
 	a, budget, now := w.run.admit, w.run.sampling, w.store.now()
-	if !w.store.opts.MetricAssignedIDs {
+	if !w.store.Uses64BitMetricSeriesIDs() {
 		return a.sampleRetained(budget, now, b.IDs, b.Ts, floor)
 	}
 	source := b.Source()

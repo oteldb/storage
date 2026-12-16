@@ -26,7 +26,7 @@ func catalogRoot(t *testing.T, be backend.Backend, prefix string, id int) bucket
 }
 
 func separateCatalogEngine(be backend.Backend) *Engine {
-	return New(Config{Backend: be, Prefix: "series-catalog", DiskSeries: true, MetricSeriesChunks: true, SeparateSeries: true})
+	return newCanonicalTestEngine(Config{Backend: be, Prefix: "series-catalog", DiskSeries: true, MetricSeriesChunks: true, SeparateSeries: true})
 }
 
 func TestSeriesCatalogPreservesMetricRefReservation(t *testing.T) {
@@ -63,7 +63,7 @@ func TestSeriesCatalogRequiresOptInBeforeMutation(t *testing.T) {
 			t.Parallel()
 			be := backend.Memory()
 			root := catalogRoot(t, be, "series-catalog/s-root", 1)
-			e := New(Config{Backend: be, Prefix: "series-catalog", DiskSeries: true})
+			e := newCanonicalTestEngine(Config{Backend: be, Prefix: "series-catalog", DiskSeries: true})
 			ix := &bucketindex.Index{SeriesRoots: []bucketindex.SeriesRoot{root}}
 			_, err := ix.Save(t.Context(), be, e.indexKey(), "")
 			require.NoError(t, err)

@@ -127,6 +127,10 @@ func TestLegacyMetricCatalogUsesDiskIndexes(t *testing.T) {
 	require.NoError(t, old.Close(ctx))
 
 	s, err := Open(ctx, Options{Backend: be, FlushInterval: -1})
+	if signal.MetricSeriesIDBits == 64 {
+		require.ErrorContains(t, err, "build-selected ID format disagree")
+		return
+	}
 	require.NoError(t, err)
 	request := fetch.Request{Start: 0, End: 200, Matchers: []fetch.Matcher{nameMatcher("legacy")}}
 	it, err := s.Fetcher("default").Fetch(ctx, request)

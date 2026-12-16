@@ -1,3 +1,5 @@
+//go:build oteldb_metric_series_ids_64
+
 package engine
 
 import (
@@ -21,7 +23,7 @@ func TestAssignedReplicaRejectsStaleAndConflictingID(t *testing.T) {
 	require.NoError(t, err)
 	var term uint64
 	cfg := Config{Backend: files, Prefix: "assigned", WriterID: "replica", Term: func() uint64 { return term },
-		DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true, AssignedMetricIDs: true, PrivateSeriesBackend: true}
+		DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true, PrivateSeriesBackend: true}
 	e := New(cfg)
 	require.NoError(t, e.LoadPartsUnclaimed(ctx))
 

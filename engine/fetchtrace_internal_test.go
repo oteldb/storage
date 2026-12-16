@@ -25,7 +25,7 @@ func TestFetchTracePhases(t *testing.T) {
 	require.NoError(t, err)
 	files, err := file.New(t.TempDir())
 	require.NoError(t, err)
-	e := New(Config{
+	e := newCanonicalTestEngine(Config{
 		Backend: files, Prefix: "fetch-trace", Obs: observation, DiskSeries: true,
 		SeparateSeries: true, MetricSeriesChunks: true, DecodeCacheBytes: 8 << 20,
 		DecodeBudget: NewDecodeBudget(8 << 20),

@@ -54,7 +54,7 @@ func TestReturningIDHeadReadsAndReplays(t *testing.T) {
 	require.Zero(t, proven, "a replacement catalog needs its own membership proof")
 	cfg := e.cfg
 	cfg.WAL = nil
-	reopened := New(cfg)
+	reopened := newCanonicalTestEngine(cfg)
 	require.NoError(t, reopened.LoadPartsReadOnly(t.Context()))
 	require.True(t, reopened.compactMetricMetadata)
 	entries, err := fs.ReadDir(".")
@@ -73,7 +73,7 @@ func TestReturningIDHeadReadsAndReplays(t *testing.T) {
 	}))
 	require.Zero(t, descriptors)
 	require.Equal(t, 1, references)
-	require.ErrorIs(t, wal.Replay(data, New(Config{}).replayHandlers()), wal.ErrCorrupt)
+	require.ErrorIs(t, wal.Replay(data, newCanonicalTestEngine(Config{}).replayHandlers()), wal.ErrCorrupt)
 	require.NoError(t, wal.Replay(data, reopened.salvageHandlers(t.Context(), "")))
 	require.Equal(t, []int64{200, 201}, headTS(reopened.head, s))
 	require.NoError(t, reopened.CloseWAL())

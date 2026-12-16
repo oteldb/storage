@@ -57,7 +57,7 @@ const (
 
 func mostlyDisjointMergeFixture(t *testing.T, be backend.Backend) (*Engine, map[signal.SeriesID]float64) {
 	t.Helper()
-	e := New(Config{Backend: be, Prefix: "convergence", DiskSeries: true, SeparateSeries: true,
+	e := newCanonicalTestEngine(Config{Backend: be, Prefix: "convergence", DiskSeries: true, SeparateSeries: true,
 		MetricSeriesChunks: true, AggregateStats: true, ResidentHeadBytes: 256 << 20,
 		FlushMemoryBytes: 256 << 20, MergeMemoryBytes: disjointMergeGrant, SeriesCacheBytes: 1 << 20})
 	t.Cleanup(func() { require.NoError(t, e.CloseWAL()) })

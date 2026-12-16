@@ -207,3 +207,7 @@ func (e *Engine) RecordedTiers() []DownsampleTier {
 	}
 	return compactLayout(tiers)
 }
+
+// newCanonicalTestEngine keeps fixtures for canonical index, WAL, and part bytes
+// on that layout when the assigned-ID build runs the codec suite too.
+func newCanonicalTestEngine(cfg Config) *Engine { return newEngine(cfg, false) }

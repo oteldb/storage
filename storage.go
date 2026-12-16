@@ -446,7 +446,7 @@ func (s *Storage) WriteMetrics(ctx context.Context, md metric.Metrics) (acc Acce
 	}()
 	writer := metricWriter{store: s, buffer: buffer}
 	project := metric.Project
-	if s.opts.MetricAssignedIDs {
+	if s.Uses64BitMetricSeriesIDs() {
 		project = metric.ProjectSamples
 	}
 	emitted := project(md, func(batch *metric.Batch) { writer.write(ctx, batch) })
@@ -1140,7 +1140,7 @@ func (s *Storage) recover(ctx context.Context) error {
 		switch {
 		case strings.HasSuffix(k, metricSuffix):
 			tid := signal.TenantID(strings.TrimSuffix(k, metricSuffix))
-			if err := load(s.metricEngineFor(ctx, tid)); err != nil {
+			if err := s.recoverMetricParts(ctx, tid); err != nil {
 				return errors.Wrapf(err, "recover metrics tenant %q", tid)
 			}
 		case strings.HasSuffix(k, logSuffix):
@@ -1365,7 +1365,6 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		PressureGenerations:       s.opts.MetricPressureGenerations,
 		SeparateSeries:            separateSeries,
 		MetricSeriesReferences:    s.opts.MetricSeriesReferences,
-		AssignedMetricIDs:         s.opts.MetricAssignedIDs,
 		SharedSeriesBackend:       separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
 		PrivateSeriesBackend:      separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend,
 		RepairSeriesRoot:          s.descriptorRepairerFor(tid, prefix),
@@ -1401,7 +1400,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 	}
 	s.opts.applyMetricIngestionDefaults(&cfg)
 	e := engine.New(cfg)
-	if err := s.loadNewMetricEngine(ctx, e, tid, cfg.AssignedMetricIDs, loadPrivate); err != nil {
+	if err := s.loadNewMetricEngine(ctx, e, tid, loadPrivate); err != nil {
 		if autoHead {
 			s.metricHeadEngines.Add(-1)
 		}
@@ -1413,8 +1412,16 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 	return e, nil
 }
 
+func (s *Storage) recoverMetricParts(ctx context.Context, tid signal.TenantID) error {
+	e, err := s.metricEngineFor(ctx, tid)
+	if err != nil || s.Uses64BitMetricSeriesIDs() {
+		return err
+	}
+	return s.loadRecoveredParts(ctx, e)
+}
+
 func (s *Storage) loadNewMetricEngine(ctx context.Context, e *engine.Engine, tid signal.TenantID,
-	assigned, private bool,
+	private bool,
 ) error {
 	switch {
 	case private:
@@ -1424,10 +1431,9 @@ func (s *Storage) loadNewMetricEngine(ctx context.Context, e *engine.Engine, tid
 		if e.PartCount() > 0 {
 			s.noteReadGap(signal.Metric, tid, metricPartsMax(e))
 		}
-	case assigned && (s.opts.ReadOnly || s.cluster != nil):
-		return e.LoadPartsReadOnly(ctx)
-	case assigned:
-		return e.LoadParts(ctx)
+	case s.Uses64BitMetricSeriesIDs():
+		// Loading verifies the layout and publishes the marker on fresh standalone stores.
+		return s.loadRecoveredParts(ctx, e)
 	}
 	return nil
 }
