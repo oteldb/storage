@@ -23,10 +23,10 @@ func (ix *Index) InternEncoded(id signal.SeriesID, raw []byte) (uint32, bool) {
 	if ref, ok := ix.byID.get(id, ix.rows); ok {
 		return ref, false
 	}
-	if uint64(len(ix.rows)) > math.MaxUint32 || uint64(len(raw)) > math.MaxUint32 {
+	if uint64(ix.Len()) > math.MaxUint32 || uint64(len(raw)) > math.MaxUint32 {
 		panic("series: encoded reference exhausted")
 	}
-	ref := uint32(len(ix.rows))
+	ref := uint32(ix.Len())
 	page := len(ix.encoded) - 1
 	if page < 0 || len(raw) > len(ix.encoded[page])-ix.encodedUsed {
 		slab := make([]byte, max(encodedSlabBytes, len(raw)))
@@ -39,14 +39,13 @@ func (ix *Index) InternEncoded(id signal.SeriesID, raw []byte) (uint32, bool) {
 	// Slab headers are immutable once published in a View. Each append writes only its own range.
 	copy(ix.encoded[page][ix.encodedUsed:], raw)
 	ix.encodedUsed += len(raw)
-	ix.byID.put(id, ref, ix.rows)
-	ix.rows = append(ix.rows, row{id: id, context: encodedContext, offset: offset, keys: uint32(len(raw))})
+	ix.appendRow(id, shortRow{idLow: id.Lo, context: encodedContext, offset: offset, keys: uint32(len(raw))})
 	return ref, true
 }
 
 // EncodedDescriptor borrows a WAL-encoded descriptor, if present.
 func (v View) EncodedDescriptor(i int) []byte {
-	r := v.rows[i]
+	r := v.rowAt(i)
 	if r.context != encodedContext {
 		return nil
 	}

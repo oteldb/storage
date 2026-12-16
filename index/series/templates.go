@@ -167,7 +167,7 @@ func (t *attributeTemplate) buildCanonical(key []byte) {
 	t.segments = append(t.segments, templateSegment{offset: start, length: uint32(len(t.canonical)) - start})
 }
 
-func (v View) appendTemplateCanonical(dst []byte, r row) []byte {
+func (v View) appendTemplateCanonical(dst []byte, r shortRow) []byte {
 	t := v.templates[r.keys&^templateFlag]
 	for i := range t.dynamic {
 		segment := t.segments[i]
@@ -287,7 +287,7 @@ func (ix *Index) storeTemplateValues(attrs signal.Attributes, ref uint32) (uint3
 	return ref | templateFlag, offset, true
 }
 
-func (v View) encodedField(r row, f templateField, t *attributeTemplate) ([]byte, []byte) {
+func (v View) encodedField(r shortRow, f templateField, t *attributeTemplate) ([]byte, []byte) {
 	name := t.canonical[f.keyOffset : f.keyOffset+f.keyLength]
 	if f.slot == math.MaxUint32 {
 		return name, t.canonical[f.valueOffset : f.valueOffset+f.valueLength]

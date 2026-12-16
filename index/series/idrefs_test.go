@@ -10,21 +10,15 @@ import (
 
 func TestIDRefsCollisions(t *testing.T) {
 	t.Parallel()
-	rows := []row{
-		{id: signal.SeriesID{}},
-		{id: signal.SeriesID{Hi: 1}},
-		{id: signal.SeriesID{Hi: 2}},
-		{id: signal.SeriesID{Hi: 3, Lo: 7}},
-		{id: signal.SeriesID{Hi: 4, Lo: 7}},
-	}
+	ids := []signal.SeriesID{{}, {Hi: 1}, {Hi: 2}, {Hi: 3, Lo: 7}, {Hi: 4, Lo: 7}}
+	rows := []row{{}, {idHigh: 1}, {idHigh: 2}, {idHigh: 3}, {idHigh: 4}}
 	compact := &idRefs{}
 
-	for ref := range rows {
-		compact.put(rows[ref].id, uint32(ref), rows)
+	for ref, id := range ids {
+		compact.put(id, uint32(ref), rows)
 	}
 	for repeat := range 2 {
-		for ref := range rows {
-			id := rows[ref].id
+		for ref, id := range ids {
 			got, ok := compact.get(id, rows)
 			require.True(t, ok)
 			require.Equal(t, uint32(ref), got)
@@ -58,7 +52,7 @@ func FuzzIDRefs(f *testing.F) {
 			}
 			ref := uint32(len(rows))
 			refs.put(id, ref, rows)
-			rows = append(rows, row{id: id})
+			rows = append(rows, row{idHigh: id.Hi})
 			want[id] = ref
 		}
 		for id, ref := range want {
@@ -73,4 +67,31 @@ func FuzzIDRefs(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestIndexRetainsHighWordsOnlyWhenNeeded(t *testing.T) {
+	t.Parallel()
+	narrow := signal.SeriesID{Lo: 7}
+	wide := signal.SeriesID{Hi: 9, Lo: narrow.Lo}
+	index := New()
+	index.AddEntry(Entry{ID: narrow})
+	narrowView := index.View()
+	require.Empty(t, index.rows)
+	require.Len(t, index.shortRows, 1)
+	require.Equal(t, narrow, narrowView.ID(0))
+
+	index.AddEncoded(wide, (signal.Series{}).AppendHashInput(nil))
+	for i, id := range []signal.SeriesID{narrow, wide} {
+		ref, ok := index.Ref(id)
+		require.True(t, ok)
+		require.EqualValues(t, i, ref)
+		require.Equal(t, id, index.ID(ref))
+	}
+	require.Equal(t, narrow, narrowView.ID(0))
+	require.Equal(t, wide, index.View().ID(1))
+
+	copied := New()
+	copied.AddView(narrowView, 0)
+	require.Empty(t, copied.rows)
+	require.Equal(t, narrow, copied.View().ID(0))
 }
