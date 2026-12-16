@@ -58,10 +58,14 @@ func (e *Engine) assignMetricSeriesRangesLocked(ix *bucketindex.Index) error {
 
 func (e *Engine) prepareCatalogSeriesRoots(ctx context.Context, ix *bucketindex.Index) (*seriesSnapshot, error) {
 	roots, err := e.prepareSeriesRoots(ctx, ix.SeriesRoots, ix.RetiredSeriesRoots)
-	if err != nil || roots == nil || len(ix.MetricSeriesRanges) == 0 {
+	if err != nil || roots == nil {
 		return roots, err
 	}
 	for _, root := range roots.roots {
+		if root.durable && root.run.CollisionHighWater() > ix.MetricCollisionHighWater {
+			roots.release()
+			return nil, errors.Wrapf(bucketindex.ErrCorrupt, "assigned collision high-water mark for %q", root.binding.Prefix)
+		}
 		i, ok := slices.BinarySearchFunc(ix.MetricSeriesRanges, root.binding.Prefix, compareMetricSeriesRange)
 		if ok && ix.MetricSeriesRanges[i].Count != root.run.Count() {
 			roots.release()

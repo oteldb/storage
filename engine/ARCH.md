@@ -2523,3 +2523,9 @@ gate. Samples, WAL records, dictionary keys and the primary sample index use
 the assigned number. The catalog retains the collision high-water mark with
 descriptor publication and the WAL checkpoint. Existing generic fetch and
 head structures carry the number in the low word of their series key.
+
+Cluster owners establish their tenure before assigning IDs. Replica frames carry
+the owner's assignment, and the receiver checks descriptor equality before
+publishing samples. The assigned dictionary and collision high-water mark
+travel with the sample catalog when a private backend mirrors a shard. Fetch
+results retain canonical identity and ordering across shards and tenants.

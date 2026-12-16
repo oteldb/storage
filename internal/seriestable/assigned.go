@@ -62,6 +62,19 @@ func WriteAssigned(ctx context.Context, be backend.Backend, prefix string, ident
 // Assigned reports whether the run stores stable metric IDs.
 func (r *Run) Assigned() bool { return r.metric != nil }
 
+// CollisionHighWater reports the largest assigned collision ID in the run.
+func (r *Run) CollisionHighWater() signal.MetricSeriesID {
+	if !r.Assigned() {
+		return 0
+	}
+	m := r.part.Manifest()
+	maxID := signal.MetricSeriesID(m.MaxTime) ^ signal.MetricCollisionBit
+	if maxID >= signal.MetricCollisionBit {
+		return maxID
+	}
+	return 0
+}
+
 // MetricReader borrows an assigned dictionary while the caller pins this run.
 func (r *Run) MetricReader(ctx context.Context) *seriesindex.MetricDictionaryReader {
 	return r.metric.Reader(r.ReaderContext(ctx))
@@ -112,22 +125,28 @@ func (r *Run) validateAssigned(ctx context.Context) (err error) {
 	}
 	defer budget.Release(n)
 
-	return r.visitAssignedColumn(ctx, window, func(ref uint32, value int64) error {
+	var previous signal.MetricSeriesID
+	err = r.visitAssignedColumn(ctx, window, func(ref uint32, value int64) error {
 		id := signal.MetricSeriesID(value) ^ signal.MetricCollisionBit
 		entry, err := reader.IdentityAt(ref)
 		if err != nil {
 			return err
 		}
-		if id == 0 || entry.ID != id ||
+		if id <= previous || entry.ID != id ||
 			id < signal.MetricCollisionBit && id != signal.MetricFingerprint(entry.Descriptor) {
 			return errors.Wrap(ErrCorrupt, "assigned ID column and dictionary disagree")
 		}
+		previous = id
 		r.maxCanonicalBytes = max(r.maxCanonicalBytes, int64(len(entry.Descriptor)))
 		if r.idFilter != nil {
 			r.idFilter.add(uint64(id))
 		}
 		return nil
 	})
+	if err == nil && previous != signal.MetricSeriesID(r.part.Manifest().MaxTime)^signal.MetricCollisionBit {
+		return errors.Wrap(ErrCorrupt, "assigned ID bound disagrees with column")
+	}
+	return err
 }
 
 func (r *Run) visitAssignedColumn(ctx context.Context, window int64, visit func(uint32, int64) error) error {

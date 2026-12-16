@@ -73,7 +73,9 @@ func (e *Engine) buildRawSeriesMerge(ctx context.Context, sources []*seriesRootH
 
 func (m *rawDescriptorMerge) reset(ctx context.Context) {
 	m.winners = m.winners[:0]
-	m.postings = seriesindex.NewPostingMerge(ctx, m.indexes)
+	if !m.e.cfg.AssignedMetricIDs {
+		m.postings = seriesindex.NewPostingMerge(ctx, m.indexes)
+	}
 }
 
 func (m *rawDescriptorMerge) append(ctx context.Context, id signal.SeriesID, source int, ref uint32, maxCanonical int64) error {
@@ -104,8 +106,10 @@ func (m *rawDescriptorMerge) append(ctx context.Context, id signal.SeriesID, sou
 			return err
 		}
 	}
-	if err := m.postings.Append(source, ref, uint32(len(m.winners))); err != nil {
-		return err
+	if m.postings != nil {
+		if err := m.postings.Append(source, ref, uint32(len(m.winners))); err != nil {
+			return err
+		}
 	}
 	m.winners = append(m.winners, descriptorOrdinal{id: id, ref: ref, source: uint8(source)})
 	return nil

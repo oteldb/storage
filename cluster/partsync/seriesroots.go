@@ -10,8 +10,11 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
+	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/internal/seriestable"
 )
+
+const seriesIndexObject = "series-index"
 
 var errSeparateSeries = errors.New("partsync: separate series catalogs are unsupported")
 
@@ -23,9 +26,6 @@ func rejectSeriesCatalogBytes(raw []byte) error {
 }
 
 func validateClusterSeriesCatalog(ix *bucketindex.Index) error {
-	if ix.MetricFeatures&bucketindex.MetricFeatureAssignedIDs != 0 {
-		return errSeparateSeries
-	}
 	if len(ix.MetricSeriesRanges) != 0 && ix.MetricSeriesRanges[0].Term == 0 {
 		return errSeparateSeries
 	}
@@ -67,6 +67,10 @@ func decodeMirrorIndex(raw []byte) (*bucketindex.Index, error) {
 }
 
 func mergeMirrorSeries(installed *bucketindex.Index, raw []byte, local *bucketindex.Index) (*bucketindex.Index, []byte, error) {
+	if (installed.MetricFeatures^local.MetricFeatures)&bucketindex.MetricFeatureAssignedIDs != 0 &&
+		(local.HasSeparateSeries() || len(local.Entries) != 0) {
+		return nil, nil, errors.Wrap(bucketindex.ErrCorrupt, "replica metric catalog uses another ID format")
+	}
 	if !installed.HasSeparateSeries() {
 		return installed, raw, nil
 	}
@@ -77,17 +81,20 @@ func mergeMirrorSeries(installed *bucketindex.Index, raw []byte, local *bucketin
 		return nil, nil, err
 	}
 	mark := max(installed.MetricRefHighWater, local.MetricRefHighWater)
+	collisionMark := max(installed.MetricCollisionHighWater, local.MetricCollisionHighWater)
 	ranges, err := bucketindex.MergeMetricSeriesRanges(installed.MetricSeriesRanges, local.MetricSeriesRanges)
 	if err != nil {
 		return nil, nil, err
 	}
 	if slices.Equal(active, installed.SeriesRoots) && slices.Equal(retired, installed.RetiredSeriesRoots) &&
-		mark == installed.MetricRefHighWater && slices.Equal(ranges, installed.MetricSeriesRanges) {
+		mark == installed.MetricRefHighWater && collisionMark == installed.MetricCollisionHighWater &&
+		slices.Equal(ranges, installed.MetricSeriesRanges) {
 		return installed, raw, nil
 	}
 	merged := *installed
 	merged.SeriesRoots, merged.RetiredSeriesRoots = active, retired
 	merged.MetricRefHighWater = mark
+	merged.MetricCollisionHighWater = collisionMark
 	merged.MetricSeriesRanges = ranges
 	return &merged, merged.AppendBinary(nil), nil
 }
@@ -109,11 +116,8 @@ func syncAdoptedSeries(ctx context.Context, b backend.Backend, enginePrefix stri
 			return err
 		}
 		if _, ok := existing[root.Prefix]; ok {
-			// A locally committed root may have lost objects since it was installed.
-			for _, name := range []string{"manifest", "series-index", "c/0"} {
-				if _, err := backend.SizeOf(ctx, b, root.Prefix+"/"+name); err != nil {
-					return errors.Wrapf(err, "check descriptor root %q", root.Prefix)
-				}
+			if err := checkLocalSeriesObjects(ctx, b, root, installed.MetricFeatures&bucketindex.MetricFeatureAssignedIDs != 0); err != nil {
+				return err
 			}
 			continue
 		}
@@ -217,7 +221,11 @@ func (s *Syncer) copySeriesRoot(ctx context.Context, peer string, root bucketind
 	if sha256.Sum256(manifest) != root.ManifestDigest {
 		return errors.Wrap(bucketindex.ErrCorrupt, "peer descriptor manifest digest")
 	}
-	for _, name := range []string{"c/0", "series-index"} {
+	objects, err := seriesRootColumns(manifest)
+	if err != nil {
+		return err
+	}
+	for _, name := range objects {
 		key := root.Prefix + "/" + name
 		n, err := s.fetchWriteObject(ctx, peer, root.Prefix, key)
 		if err != nil {
@@ -239,6 +247,40 @@ func (s *Syncer) copySeriesRoot(ctx context.Context, peer string, root bucketind
 		return err
 	}
 	return backend.SyncPrefix(ctx, s.local, root.Prefix)
+}
+
+func seriesRootColumns(raw []byte) ([]string, error) {
+	m, err := block.DecodeManifest(raw)
+	if err != nil {
+		return nil, err
+	}
+	if m.RequiresAssignedMetricIDs() && len(m.Columns) == 1 && m.Columns[0].Const {
+		return []string{seriesIndexObject}, nil
+	}
+	return []string{"c/0", seriesIndexObject}, nil
+}
+
+func checkLocalSeriesObjects(ctx context.Context, b backend.Backend, root bucketindex.SeriesRoot, assigned bool) error {
+	key := root.Prefix + "/manifest"
+	objects := []string{seriesIndexObject, "c/0"}
+	if assigned {
+		raw, err := backend.ReadView(ctx, b, key)
+		if err != nil {
+			return errors.Wrapf(err, "check descriptor root %q", root.Prefix)
+		}
+		objects, err = seriesRootColumns(raw)
+		if err != nil {
+			return err
+		}
+	} else if _, err := backend.SizeOf(ctx, b, key); err != nil {
+		return errors.Wrapf(err, "check descriptor root %q", root.Prefix)
+	}
+	for _, name := range objects {
+		if _, err := backend.SizeOf(ctx, b, root.Prefix+"/"+name); err != nil {
+			return errors.Wrapf(err, "check descriptor root %q", root.Prefix)
+		}
+	}
+	return nil
 }
 
 func (s *Syncer) ensureRepairRoot(ctx context.Context, enginePrefix string, peers []string, root bucketindex.SeriesRoot) error {

@@ -92,6 +92,9 @@ func (p *partStreamWriter) writeBufferedSeriesSidecars(ctx context.Context) erro
 	if err := p.writeBufferedCoverage(ctx); err != nil {
 		return err
 	}
+	if p.e.cfg.AssignedMetricIDs && p.hasExactStats() {
+		return p.writeBufferedAssignedStats(ctx)
+	}
 	if p.hasExactStats() {
 		return backend.WriteDeferred(ctx, p.e.cfg.Backend, statsKey(p.prefix), encodeSeriesStatsEntries(len(p.runs), p.runIDAt, p.stats))
 	}
@@ -148,8 +151,28 @@ func (p *partStreamWriter) writeSampleMetadata(ctx context.Context, scratch []by
 	return nil
 }
 
+func (p *partStreamWriter) writeBufferedAssignedStats(ctx context.Context) error {
+	manifest, err := p.sampleManifestDigest(ctx)
+	if err != nil {
+		return err
+	}
+	binding := bindOrdinalMetadata(manifest, p.indexCRC)
+	stats, err := sidecar.OpenOrdinalWriter(ctx, p.e.cfg.Backend, statsKey(p.prefix), statsOrdinalMagic)
+	if err != nil {
+		return err
+	}
+	defer stats.Abort()
+	var buf [binary.MaxVarintLen64 + 24]byte
+	for _, stat := range p.stats {
+		if err := stats.Append(ctx, appendStatsValues(buf[:0], stat)); err != nil {
+			return err
+		}
+	}
+	return stats.Commit(ctx, binding, len(p.runs))
+}
+
 func (p *partStreamWriter) bufferedOrdinalCoverage() bool {
-	return p.indexOnly && p.e.cfg.SharedSeriesBackend && p.sidecarWriterBytes == 0
+	return p.indexOnly && (p.e.cfg.SharedSeriesBackend || p.e.cfg.AssignedMetricIDs) && p.sidecarWriterBytes == 0
 }
 
 func (p *partStreamWriter) writeBufferedCoverage(ctx context.Context) error {

@@ -195,6 +195,11 @@ func (r *MetricDictionaryReader) Visit(visit func(MetricIdentity) error) error {
 	return r.ids.Err()
 }
 
+// Probe resolves an exact descriptor and reports whether the fingerprint is occupied.
+func (r *MetricDictionaryReader) Probe(fingerprint signal.MetricSeriesID, descriptor []byte) (signal.MetricSeriesID, bool, error) {
+	return r.lookup(fingerprint, descriptor)
+}
+
 // lookup also reports whether the primary fingerprint is already owned.
 func (r *MetricDictionaryReader) lookup(fingerprint signal.MetricSeriesID, descriptor []byte) (signal.MetricSeriesID, bool, error) {
 	raw, occupied, err := r.Descriptor(fingerprint)

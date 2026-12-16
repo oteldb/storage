@@ -1420,7 +1420,7 @@ func (s *Storage) loadNewMetricEngine(ctx context.Context, e *engine.Engine, tid
 		if e.PartCount() > 0 {
 			s.noteReadGap(signal.Metric, tid, metricPartsMax(e))
 		}
-	case assigned && s.opts.ReadOnly:
+	case assigned && (s.opts.ReadOnly || s.cluster != nil):
 		return e.LoadPartsReadOnly(ctx)
 	case assigned:
 		return e.LoadParts(ctx)

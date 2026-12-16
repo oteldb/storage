@@ -63,8 +63,8 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 }
 
 func (o *Options) validateMetricCatalog(disk, separate bool) error {
-	if o.MetricAssignedIDs && (!disk || !separate || o.Cluster != nil || o.MetricPackedWAL || o.MetricSeriesReferences) {
-		return errors.New("storage: MetricAssignedIDs requires standalone separate series without legacy reference formats")
+	if o.MetricAssignedIDs && (!disk || !separate || o.MetricPackedWAL || o.MetricSeriesReferences) {
+		return errors.New("storage: MetricAssignedIDs requires durable separate series without legacy reference formats")
 	}
 	if o.MetricPackedWAL && !separate {
 		return errors.New("storage: MetricPackedWAL requires a separate-series catalog")
