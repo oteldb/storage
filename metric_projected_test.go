@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/engine"
 	"github.com/oteldb/storage/internal/vfs/faultfs"
@@ -44,9 +45,11 @@ func projectedFixture(series, points int, ts int64) pmetric.Metrics {
 
 func countingProjection(project func(func(*metric.Batch)) int, calls *int) func(func(*metric.Batch)) int {
 	var sources []metric.Source
-	materialize := metric.NewMaterializer(func(group, point int) metric.Identity {
+	materialize := metric.NewCanonicalMaterializer(func(group, point int) metric.Identity {
 		*calls++
 		return sources[group].Identity(point)
+	}, func(dst []byte, group, point int) []byte {
+		return sources[group].AppendCanonical(dst, point)
 	})
 	return func(emit func(*metric.Batch)) int {
 		return project(func(b *metric.Batch) {
@@ -62,11 +65,27 @@ func countingProjection(project func(func(*metric.Batch)) int, calls *int) func(
 
 func TestWriteProjectedMetricsLifecycle(t *testing.T) {
 	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		assigned bool
+	}{{"canonical", false}, {"assigned", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testWriteProjectedMetricsLifecycle(t, tt.assigned)
+		})
+	}
+}
+
+func testWriteProjectedMetricsLifecycle(t *testing.T, assigned bool) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	be, err := file.New(filepath.Join(dir, "parts"))
 	require.NoError(t, err)
-	options := Options{Backend: be, WALDir: filepath.Join(dir, "wal"), FlushInterval: int64(time.Hour), FlushThresholdBytes: -1}
+	options := Options{
+		Backend: be, WALDir: filepath.Join(dir, "wal"), FlushInterval: int64(time.Hour),
+		FlushThresholdBytes: -1, MetricAssignedIDs: assigned,
+	}
 	s, err := Open(ctx, options)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close(context.Background())) })
@@ -75,7 +94,11 @@ func TestWriteProjectedMetricsLifecycle(t *testing.T) {
 		md := projectedFixture(3, 2, ts)
 		require.True(t, p.Prepare(md))
 		calls := 0
-		acc, err := s.WriteProjectedMetrics(ctx, countingProjection(p.Project, &calls))
+		project := p.Project
+		if assigned {
+			project = p.ProjectSamples
+		}
+		acc, err := s.WriteProjectedMetrics(ctx, countingProjection(project, &calls))
 		require.NoError(t, err)
 		require.EqualValues(t, 6, acc.Accepted)
 		p.Reset()
@@ -144,7 +167,20 @@ func TestWriteProjectedMetricsCounterRestart(t *testing.T) {
 
 func TestWriteProjectedMetricsPolicies(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
+	for _, layout := range []struct {
+		name     string
+		assigned bool
+	}{{"canonical", false}, {"assigned", true}} {
+		t.Run(layout.name, func(t *testing.T) {
+			t.Parallel()
+			testWriteProjectedMetricsPolicies(t, layout.assigned)
+		})
+	}
+}
+
+func testWriteProjectedMetricsPolicies(t *testing.T, assigned bool) {
+	t.Helper()
+	tests := []struct {
 		name   string
 		policy tenant.Policy
 	}{
@@ -154,13 +190,22 @@ func TestWriteProjectedMetricsPolicies(t *testing.T) {
 		{name: "overflow", policy: tenant.Policy{Limits: tenant.Limits{MaxSeriesSoft: 2}}},
 		{name: "bytes", policy: tenant.Policy{Limits: tenant.Limits{MaxInFlightBytes: 32}}},
 		{name: "sampling", policy: tenant.Policy{Sampling: tenant.Sampling{MaxRowsPerSecond: 10}}},
-	} {
+	}
+	for i := range tests {
+		test := &tests[i]
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var stores [2]*Storage
 			now := int64(1e9)
 			for i := range stores {
-				s, err := InMemory(WithTenancy(tenant.ResolverFunc(func(signal.TenantID) tenant.Policy { return test.policy })))
+				be := backend.Memory()
+				if assigned {
+					files, err := file.New(t.TempDir())
+					require.NoError(t, err)
+					be = files
+				}
+				s, err := Open(t.Context(), Options{Backend: be, MetricAssignedIDs: assigned, FlushInterval: -1},
+					WithTenancy(tenant.ResolverFunc(func(signal.TenantID) tenant.Policy { return test.policy })))
 				require.NoError(t, err)
 				s.now = func() int64 { return now }
 				stores[i] = s
@@ -174,7 +219,11 @@ func TestWriteProjectedMetricsPolicies(t *testing.T) {
 				require.True(t, p.Prepare(md))
 				expected, err := stores[0].WriteMetrics(t.Context(), native)
 				require.NoError(t, err)
-				actual, err := stores[1].WriteProjectedMetrics(t.Context(), p.Project)
+				project := p.Project
+				if assigned {
+					project = p.ProjectSamples
+				}
+				actual, err := stores[1].WriteProjectedMetrics(t.Context(), project)
 				require.NoError(t, err)
 				require.Equal(t, expected, actual)
 				require.Equal(t, stores[0].AdmissionStats("default"), stores[1].AdmissionStats("default"))

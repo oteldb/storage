@@ -12,8 +12,11 @@ import (
 // ErrMetricProjectionUnsupported requires falling back to WriteMetrics for clustered storage.
 var ErrMetricProjectionUnsupported = errors.New("storage: projected metrics require local storage")
 
-// WriteProjectedMetrics ingests trusted, prehashed metric batches without exemplars through normal admission.
-// Sources and materialized identities must remain immutable until return; project emits once per metric.
+// Uses64BitMetricSeriesIDs reports whether metric writes register 64-bit series IDs.
+func (s *Storage) Uses64BitMetricSeriesIDs() bool { return s.opts.MetricAssignedIDs }
+
+// WriteProjectedMetrics ingests trusted projected metric batches without exemplars through normal admission.
+// Sources remain valid until return. Assigned-ID stores accept batches without precomputed IDs.
 func (s *Storage) WriteProjectedMetrics(ctx context.Context, project func(emit func(*metric.Batch)) int) (acc Accepted, err error) {
 	if s.cluster != nil && !s.closed.Load() && !s.opts.ReadOnly {
 		return Accepted{}, ErrMetricProjectionUnsupported

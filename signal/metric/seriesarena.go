@@ -2,6 +2,7 @@ package metric
 
 import (
 	"bytes"
+	"encoding/binary"
 	"slices"
 
 	"github.com/oteldb/storage/internal/memsize"
@@ -11,16 +12,10 @@ import (
 // AppendAttributes appends canonical metric labels; the appended region must not overlap input attributes.
 func (id Identity) AppendAttributes(dst signal.Attributes) signal.Attributes {
 	pts := id.Series.Attributes
-	reserved := [5]signal.KeyValue{
-		{Key: LabelKind, Value: signal.IntValue(int64(id.Kind))},
-		{Key: LabelMonotonic, Value: signal.BoolValue(id.Monotonic)},
-		{Key: LabelName, Value: signal.StringValue(id.Name)},
-		{Key: LabelTemporality, Value: signal.IntValue(int64(id.Temporality))},
-		{Key: LabelUnit, Value: signal.StringValue(id.Unit)},
-	}
+	reserved := id.reservedLabels()
 	start := len(dst)
 	dst = slices.Grow(dst, len(pts)+len(reserved))
-	if !slices.IsSortedFunc(pts, func(a, b signal.KeyValue) int { return bytes.Compare(a.Key, b.Key) }) {
+	if !slices.IsSortedFunc(pts, compareAttributeKeys) {
 		dst = append(dst, pts...)
 		dst = append(dst, reserved[:]...)
 		signal.NewAttributes(dst[start:]...)
@@ -40,6 +35,31 @@ func (id Identity) AppendAttributes(dst signal.Attributes) signal.Attributes {
 	dst = append(dst, pts[i:]...)
 	return append(dst, reserved[j:]...)
 }
+
+// AppendCanonical appends the encoded series identity used to register a metric.
+func (id Identity) AppendCanonical(dst []byte) []byte {
+	attrs := id.Series.Attributes
+	if !slices.IsSortedFunc(attrs, compareAttributeKeys) {
+		return id.ToSeries().AppendHashInput(dst)
+	}
+	dst = id.Series.Resource.AppendHashInput(dst)
+	dst = id.Series.Scope.AppendHashInput(dst)
+	reserved := id.reservedLabels()
+	dst = binary.AppendUvarint(dst, uint64(len(attrs)+len(reserved)))
+	return appendMergedHashInput(dst, attrs, reserved[:])
+}
+
+func (id Identity) reservedLabels() [5]signal.KeyValue {
+	return [5]signal.KeyValue{
+		{Key: LabelKind, Value: signal.IntValue(int64(id.Kind))},
+		{Key: LabelMonotonic, Value: signal.BoolValue(id.Monotonic)},
+		{Key: LabelName, Value: signal.StringValue(id.Name)},
+		{Key: LabelTemporality, Value: signal.IntValue(int64(id.Temporality))},
+		{Key: LabelUnit, Value: signal.StringValue(id.Unit)},
+	}
+}
+
+func compareAttributeKeys(a, b signal.KeyValue) int { return bytes.Compare(a.Key, b.Key) }
 
 // SeriesArena owns attribute arrays until Reset; inputs remain borrowed and immutable.
 // It is not safe for concurrent use.

@@ -53,7 +53,7 @@ func (e *Engine) applyPreparedAssignedReplica(ctx context.Context, p *replicaPre
 	for _, run := range p.runs {
 		s := p.descriptors[run.descriptor-1]
 		raw = s.AppendHashInput(raw[:0])
-		if err := e.checkAssignedBinding(ctx, signal.MetricSeriesID(run.id.Lo), s, raw); err != nil {
+		if err := e.checkAssignedBinding(ctx, signal.MetricSeriesID(run.id.Lo), raw); err != nil {
 			return err
 		}
 		e.noteAssignedAlias(signal.MetricFingerprint(raw), signal.MetricSeriesID(run.id.Lo))

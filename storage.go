@@ -445,7 +445,11 @@ func (s *Storage) WriteMetrics(ctx context.Context, md metric.Metrics) (acc Acce
 		metricAppendPool.Put(buffer)
 	}()
 	writer := metricWriter{store: s, buffer: buffer}
-	emitted := metric.Project(md, func(batch *metric.Batch) { writer.write(ctx, batch) })
+	project := metric.Project
+	if s.opts.MetricAssignedIDs {
+		project = metric.ProjectSamples
+	}
+	emitted := project(md, func(batch *metric.Batch) { writer.write(ctx, batch) })
 	if writer.err == nil {
 		writer.err = writer.flush()
 	}

@@ -37,10 +37,14 @@ func (b *metricAppendBuffer) reset() {
 }
 
 func (b *metricAppendBuffer) append(batch *metric.Batch) {
+	b.ids = append(b.ids, batch.IDs...)
+	b.appendSamples(batch)
+}
+
+func (b *metricAppendBuffer) appendSamples(batch *metric.Batch) {
 	n := batch.Len()
 	source := len(b.sources)
 	b.sources = append(b.sources, batch.Source())
-	b.ids = append(b.ids, batch.IDs...)
 	b.starts = appendCounterStarts(b.starts, len(b.ts), batch)
 	b.ts = append(b.ts, batch.Ts...)
 	b.values = append(b.values, batch.Values...)
@@ -54,11 +58,18 @@ func (b *metricAppendBuffer) series(i int) signal.Series {
 	return b.arena.Materialize(b.sources[r.source].Identity(r.point))
 }
 
+func (b *metricAppendBuffer) descriptor(dst []byte, i int) []byte {
+	r := b.refs[i]
+	return b.sources[r.source].AppendCanonical(dst, r.point)
+}
+
 func (b *metricAppendBuffer) flush(eng *engine.Engine, limits engine.AppendLimits) (engine.AppendResult, error) {
 	limits.CounterStarts = b.starts
-	res, err := eng.AppendBatch(b.ids, b.ts, b.values, nil, b.series, limits)
-	b.reset()
-	return res, err
+	defer b.reset()
+	if len(b.ids) == 0 {
+		return eng.AppendMetricBatch(b.ts, b.values, nil, b.descriptor, b.series, limits)
+	}
+	return eng.AppendBatch(b.ids, b.ts, b.values, nil, b.series, limits)
 }
 
 func appendCounterStarts(dst []int64, prior int, batch *metric.Batch) []int64 {
