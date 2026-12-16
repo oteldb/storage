@@ -129,13 +129,18 @@ func (e *Engine) noteAssignedAlias(fingerprint, id signal.MetricSeriesID) {
 //nolint:contextcheck,nolintlint // AppendBatch has no caller context.
 func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 	materialize func(int) signal.Series, descriptor func([]byte, int) []byte, runs []MetricSeriesRun, limits AppendLimits,
-) (AppendResult, error) {
+) (result AppendResult, err error) {
 	ctx := context.Background()
 	if err := e.prepareAssignedPrimary(ctx); err != nil {
 		return AppendResult{}, err
 	}
 	e.mu.LockWriter()
-	defer e.mu.UnlockWriter()
+	defer func() {
+		e.mu.UnlockWriter()
+		if err == nil && result.Accepted > 0 {
+			e.schedulePressureFlush()
+		}
+	}()
 	term := e.term()
 	if err := e.checkAssignedTenure(term); err != nil {
 		return AppendResult{}, err
@@ -151,7 +156,6 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 	batch := e.walB
 	defer batch.reset()
 	limits = e.assignedOverflowLimits(ctx, limits)
-	var result AppendResult
 	var raw []byte
 	var runEnd int
 	var runID signal.SeriesID
