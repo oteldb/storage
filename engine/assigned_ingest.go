@@ -105,6 +105,9 @@ func (e *Engine) matchAssignedIdentity(id signal.SeriesID, raw []byte) (binding 
 			return binding, bytes.Equal(encoded, raw), true
 		}
 		var scratch [512]byte
+		if len(raw) > len(scratch) {
+			return binding, view.EqualCanonical(int(ref), raw), true
+		}
 		return binding, bytes.Equal(view.AppendCanonical(scratch[:0], int(ref)), raw), true
 	}
 	return walAdmissionRef{}, false, false

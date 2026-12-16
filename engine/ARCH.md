@@ -2537,4 +2537,7 @@ ordinals. Previously captured views retain their original backing slices.
 
 Local assigned-ID ingestion projects timestamps and values with a borrowed
 descriptor source. The owner hashes canonical bytes once and compares them
-against the resident descriptor. Folded labels are materialized on registration.
+against the resident descriptor. Descriptors larger than the stack scratch
+buffer are compared against the interned bytes in place. Admission reuses the
+verified active-head or staged reference and reads the current staged watermark.
+Folded labels are materialized on registration.
