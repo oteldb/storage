@@ -39,7 +39,7 @@ func (r *replicaRetiredIdentities) revive(ref uint32) {
 }
 
 func (h *head) hasUnprovedEmptyIdentities() bool {
-	return h.series.Len() != len(h.samples)+h.replicaRetired.count
+	return h.series.Len() != h.sampleSeriesCount()+h.replicaRetired.count
 }
 
 // Only automatically sized private replicas with a large enough head use the
@@ -79,20 +79,29 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool)
 	h.replicaTrimmedBytes += max(before-h.bytes, 0)
 	deferIdentities := !forceIdentities && e.cfg.Term != nil && e.term() == 0 &&
 		(h.bytes > 0 || e.keepWarmReplicaIdentities())
-	for id, buf := range h.samples {
+	for id, buf := range h.sampleEntries() {
 		if len(buf.ts) == 0 {
 			delete(h.samples, id)
+			ref, _ := h.series.Ref(id)
 			if deferIdentities {
-				ref, _ := h.series.Ref(id)
 				h.replicaRetired.add(ref)
-				h.buffers.set(h.stateRefs[ref], nil)
 			}
+			h.buffers.set(h.stateRefs[ref], nil)
 		}
+	}
+	if h.samples == nil {
+		h.sampleRefs = slices.DeleteFunc(h.sampleRefs, func(ref uint32) bool {
+			return h.buffers.get(h.stateRefs[ref]) == nil
+		})
 	}
 	if h.bytes == 0 {
 		old := h.memory
 		h.memory = sampleArena{}
-		h.samples = make(map[signal.SeriesID]*sampleBuf)
+		if h.samples != nil {
+			h.samples = make(map[signal.SeriesID]*sampleBuf)
+		} else {
+			h.sampleRefs = []uint32{}
+		}
 		h.buffers = headBuffers{}
 		h.replicaTrimmedBytes = 0
 		old.release()
@@ -106,19 +115,26 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool)
 
 func (h *head) repackReplicaSamples() {
 	var next sampleArena
-	samples := make(map[signal.SeriesID]*sampleBuf, len(h.samples))
-	for id, buf := range h.samples {
+	var samples map[signal.SeriesID]*sampleBuf
+	var buffers headBuffers
+	if h.samples != nil {
+		samples = make(map[signal.SeriesID]*sampleBuf, len(h.samples))
+	}
+	for id, buf := range h.sampleEntries() {
 		copyBuf := next.buffer()
 		next.initColumns(copyBuf, len(buf.ts))
 		copyBuf.ts = append(copyBuf.ts, buf.ts...)
 		copyBuf.values = append(copyBuf.values, buf.values...)
 		copyBuf.setWeights(slices.Clone(buf.weights()))
-		samples[id] = copyBuf
+		if samples != nil {
+			samples[id] = copyBuf
+		}
+		ref, _ := h.series.Ref(id)
+		buffers.set(h.stateRefs[ref], copyBuf)
 	}
 	old := h.memory
 	h.memory = next
-	h.samples = samples
-	h.resetBuffers()
+	h.samples, h.buffers = samples, buffers
 	h.replicaTrimmedBytes = 0
 	old.release()
 }

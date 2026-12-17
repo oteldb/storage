@@ -17,6 +17,7 @@ func TestPressureGenerationsWithoutWAL(t *testing.T) {
 		DiskSeries: true, MetricSeriesChunks: true, SeparateSeries: true,
 		AsyncPressureFlush: true, PressureGenerations: 2,
 		ResidentHeadBytes: 1 << 30, HeadRotationBytes: 1 << 28,
+		RetainedHeadIdentityBytes: -1, // Exercise the new-registry path after rotation.
 	})
 	require.True(t, e.fixedHeadRotation())
 	s := benchSeries(1)

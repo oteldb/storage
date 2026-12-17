@@ -257,11 +257,10 @@ type Options struct {
 	// One atomic append may exceed the target; pressure flushes happen before subsequent writes.
 	MetricResidentHeadBytes int64
 	// MetricHeadRotationBytes sets a separate active head target for two frozen generations.
-	// Zero keeps the target at half the resident limit.
+	// Automatic ingestion defaults use one eighth of the resident target for separate-series heads.
 	MetricHeadRotationBytes int64
-	// MetricRetainedHeadIdentityBytes limits retained registry memory across standalone sample rotations.
-	// With fixed two-generation rotation, assigned IDs reserve two rotation targets and use the
-	// remaining resident head allowance by default. Canonical IDs use zero to disable retention.
+	// MetricRetainedHeadIdentityBytes limits retained registry memory across sample rotations.
+	// Zero uses the resident allowance remaining after two rotation targets.
 	MetricRetainedHeadIdentityBytes int64
 	// MetricSeriesCacheBytes bounds the historical ID/watermark cache per metric engine.
 	// Separate metadata mode shares this budget with retained sorted identity IDs.

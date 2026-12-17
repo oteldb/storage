@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -528,11 +529,28 @@ func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleAr
 func (e *Engine) reattachPressureGenerations(ctx context.Context) {
 	e.mu.Lock()
 	head := e.head
+	ordinal := head.samples == nil
+	if ordinal {
+		// The rollback merge can reuse its map implementation without keeping maps on the write path.
+		head.samples = maps.Collect(head.sampleEntries())
+	}
 	for _, g := range slices.Backward(e.pressureGenerations) {
 		e.retireLocked(g.parts)
+		detached := g.head.samples
+		if ordinal {
+			detached = maps.Collect(g.sampleEntries())
+		}
 		head.frozen, head.frozenMemory = g.head, g.head.memory
+		if g.registry != nil {
+			// A retained generation already shares the active registry. Newer whole-registry
+			// rotations are restored first, so that registry is active again by this point.
+			head.frozen = nil
+		}
 		head.detachedMin, head.detachedKnown = g.head.bufferedMin, g.head.bufferedKnown
-		head.reattach(g.head.samples, g.head.bytes, g.head.since)
+		head.reattach(detached, g.head.bytes, g.head.since)
+	}
+	if ordinal {
+		head.samples = nil
 	}
 	clear(e.pressureGenerations)
 	e.pressureGenerations = nil
