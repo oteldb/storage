@@ -318,11 +318,7 @@ func (b *Builder) write(dst io.Writer, spill bool) error {
 	if err := w.Append([]byte{'c'}, count[:]); err != nil {
 		return err
 	}
-	names := make([]string, 0, len(b.names))
-	for name := range b.names {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := b.postingNames()
 	if b.mergedPostings != nil {
 		if err := b.writeMergedPostings(w, 'h'); err != nil {
 			return err
@@ -330,11 +326,8 @@ func (b *Builder) write(dst io.Writer, spill bool) error {
 	}
 	var labelKey [128]byte
 	keyScratch := labelKey[:0]
-	for _, name := range names {
-		keyScratch = appendLabelKey(keyScratch[:0], 'h', []byte(name))
-		if err := postings.write(keyScratch, b.names[name].refs); err != nil {
-			return err
-		}
+	if err := b.writePresencePostings(&postings, names, keyScratch); err != nil {
+		return err
 	}
 	if !spill {
 		if err := b.writeIDs(w); err != nil {
@@ -346,15 +339,8 @@ func (b *Builder) write(dst io.Writer, spill bool) error {
 			return err
 		}
 	}
-	for _, name := range names {
-		value := byte(0)
-		if b.names[name].nonString {
-			value = 1
-		}
-		keyScratch = appendLabelKey(keyScratch[:0], 'n', []byte(name))
-		if err := w.Append(keyScratch, []byte{value}); err != nil {
-			return err
-		}
+	if err := b.writeNameFlags(w, names, keyScratch); err != nil {
+		return err
 	}
 	if b.mergedPostings != nil {
 		if err := b.writeMergedPostings(w, 'p'); err != nil {
@@ -370,6 +356,39 @@ func (b *Builder) write(dst io.Writer, spill bool) error {
 		}
 	}
 	return w.Finish()
+}
+
+func (b *Builder) postingNames() []string {
+	names := make([]string, 0, len(b.names))
+	for name := range b.names {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (b *Builder) writePresencePostings(w *postingsWriter, names []string, key []byte) error {
+	for _, name := range names {
+		key = appendLabelKey(key[:0], 'h', []byte(name))
+		if err := w.write(key, b.names[name].refs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *Builder) writeNameFlags(w *TableWriter, names []string, key []byte) error {
+	for _, name := range names {
+		value := byte(0)
+		if b.names[name].nonString {
+			value = 1
+		}
+		key = appendLabelKey(key[:0], 'n', []byte(name))
+		if err := w.Append(key, []byte{value}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *Builder) writeIDs(w *TableWriter) error {

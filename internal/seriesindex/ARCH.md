@@ -134,3 +134,6 @@ Lookup compares descriptor bytes for both paths. The footer distinguishes these 
 from ordinary series indexes. Registration stages bindings under the shard owner and
 rejects an allocation that would reuse an ID visible in an immutable dictionary.
 Compaction carries the assigned IDs with their descriptors.
+Indexed metric dictionaries use the existing typed-label postings and store the assigned
+ID at each local ordinal. Matching resolves directly to a stable ID and its descriptor.
+An ordinal is local to the posting table and may change when the dictionary is rewritten.
