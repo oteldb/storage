@@ -1024,6 +1024,7 @@ func (e *Engine) Close(ctx context.Context) (retErr error) {
 		e.seriesTable.release()
 		e.seriesTable = nil
 		e.verifiedIdentities.clear()
+		e.assignedBindings.close()
 		readersDone(nil)
 	}()
 
@@ -1052,6 +1053,7 @@ func (e *Engine) CloseWAL() error {
 		e.seriesTable.release()
 		e.seriesTable = nil
 		e.verifiedIdentities.clear()
+		e.assignedBindings.close()
 	}()
 
 	if e.cfg.WAL != nil {

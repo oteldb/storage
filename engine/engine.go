@@ -269,6 +269,7 @@ type Engine struct {
 	assignedReplicaTerm   uint64
 	assignedAliases       map[signal.MetricSeriesID][]signal.MetricSeriesID
 	assignedLookups       assignedLookupQueue
+	assignedBindings      *assignedBindingCache
 	metricSeriesRanges    []bucketindex.MetricSeriesRange
 	pendingMetricRanges   []bucketindex.MetricSeriesRange
 	pendingMetricRefMark  bucketindex.MetricSeriesRef
@@ -501,7 +502,14 @@ func newEngine(cfg Config, ids64 bool) *Engine {
 
 	if cfg.SeparateSeries {
 		e.seriesIDs = seriestable.NewIDCache(cfg.SeriesCacheBytes / 8)
-		e.verifiedIdentities = newVerifiedIdentityCache(cfg.SeriesCacheBytes / 8)
+		verificationBytes := cfg.SeriesCacheBytes / 8
+		if e.standaloneAssignedHeads() {
+			e.assignedBindings = newAssignedBindingCache(verificationBytes / 2)
+			if e.assignedBindings != nil {
+				verificationBytes -= e.assignedBindings.limit
+			}
+		}
+		e.verifiedIdentities = newVerifiedIdentityCache(verificationBytes)
 	}
 	if cfg.DiskSeries {
 		e.head.disk = e.newObservedDiskHeadState(nil)
