@@ -52,6 +52,26 @@ func (h *head) historicalState(id signal.SeriesID) (diskHeadEntry, bool) {
 	return h.disk.cache.get(id)
 }
 
+func (e *Engine) mayDeferWatermarkWarmup(g *pressureGeneration) bool {
+	return g.registry == nil && g.paired == nil && e.cfg.SeparateSeries && e.fixedHeadRotation() &&
+		(e.commitOwnedRotation() || e.standaloneAssignedHeads())
+}
+
+func (e *Engine) finishGenerationWatermarks(ctx context.Context, frozen *head, committed bool) *retiredWatermarks {
+	// Assigned standalone catalogs have full-width watermarks without compact metadata.
+	if committed && (e.compactMetricMetadata || e.standaloneAssignedHeads()) {
+		refresh := newRetiredWatermarks(e.head.disk.cache, frozen, e.seriesTable.membershipLineage())
+		e.head.retiring.Store(refresh)
+		return refresh
+	}
+
+	// Preserve the frozen watermark on an ambiguous catalog commit.
+	_ = e.mu.WithWriters(func() error {
+		return e.rememberGenerationWatermarks(context.WithoutCancel(ctx), frozen)
+	})
+	return nil
+}
+
 func (e *Engine) refreshRetiredWatermarks(ctx context.Context, r *retiredWatermarks) {
 	start := time.Now()
 	view := r.index.View()
@@ -59,7 +79,7 @@ func (e *Engine) refreshRetiredWatermarks(ctx context.Context, r *retiredWaterma
 		if ts, seen := r.slots.get(ref); seen {
 			r.cache.remember(view.ID(i), ts, r.lineage)
 		}
-		if i%256 == 255 && e.parallel.hooks != nil && e.parallel.hooks.afterFrozenCacheBatch != nil {
+		if i%256 == 255 && e.parallel != nil && e.parallel.hooks != nil && e.parallel.hooks.afterFrozenCacheBatch != nil {
 			e.parallel.hooks.afterFrozenCacheBatch()
 		}
 	}

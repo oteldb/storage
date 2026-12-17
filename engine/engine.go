@@ -268,6 +268,7 @@ type Engine struct {
 	metricIDs64           bool
 	assignedReplicaTerm   uint64
 	assignedAliases       map[signal.MetricSeriesID][]signal.MetricSeriesID
+	assignedLookups       assignedLookupQueue
 	metricSeriesRanges    []bucketindex.MetricSeriesRange
 	pendingMetricRanges   []bucketindex.MetricSeriesRange
 	pendingMetricRefMark  bucketindex.MetricSeriesRef

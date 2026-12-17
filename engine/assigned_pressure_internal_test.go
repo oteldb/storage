@@ -25,7 +25,7 @@ func TestAssignedStandalonePressureGenerations(t *testing.T) {
 				be, err := backendfile.New(t.TempDir())
 				require.NoError(t, err)
 				cfg := Config{
-					Backend: be, Prefix: "assigned-pressure", DiskSeries: true,
+					Backend: be, Prefix: "assigned-pressure", DiskSeries: true, OOOWindow: 10,
 					SeparateSeries: true, MetricSeriesChunks: true,
 					AsyncPressureFlush: true, PressureGenerations: 2,
 					ResidentHeadBytes: 1 << 20, HeadRotationBytes: SampleBytes,
@@ -109,6 +109,10 @@ func TestAssignedStandalonePressureGenerations(t *testing.T) {
 				finishFirst()
 				synctest.Wait()
 				require.NoError(t, <-done)
+				require.NoError(t, e.Flush(ctx))
+				ok, err = e.Append(s, 389, 5)
+				require.NoError(t, err)
+				require.False(t, ok, "drained generations must retain the newest watermark")
 				require.NoError(t, e.Close(ctx))
 
 				cfg.WAL = nil
@@ -120,6 +124,9 @@ func TestAssignedStandalonePressureGenerations(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, batches, 1)
 				require.Equal(t, []int64{100, 200, 300, 400}, batches[0].Timestamps)
+				ok, err = reopened.Append(s, 389, 5)
+				require.NoError(t, err)
+				require.False(t, ok, "published watermarks must survive reopen")
 				require.NoError(t, reopened.Close(ctx))
 			})
 		})

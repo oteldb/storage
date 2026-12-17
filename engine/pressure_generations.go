@@ -413,7 +413,7 @@ func (e *Engine) finishGenerationBuild(r generationResult) {
 }
 
 func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGeneration) (*retiredWatermarks, error) {
-	rememberPublished := g.registry == nil && g.paired == nil && e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation()
+	rememberPublished := e.mayDeferWatermarkWarmup(g)
 	last := g
 	count := 1
 	if g.paired != nil {
@@ -472,15 +472,7 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 		e.confirmRetainedRegistry(g.registry)
 	}
 	if rememberPublished {
-		if err == nil && e.compactMetricMetadata {
-			refresh = newRetiredWatermarks(e.head.disk.cache, g.head, e.seriesTable.membershipLineage())
-			e.head.retiring.Store(refresh)
-		} else {
-			// Preserve the frozen watermark on an ambiguous catalog commit.
-			_ = e.mu.WithWriters(func() error {
-				return e.rememberGenerationWatermarks(context.WithoutCancel(ctx), g.head)
-			})
-		}
+		refresh = e.finishGenerationWatermarks(ctx, g.head, err == nil)
 	}
 	// Keep ambiguous candidates queryable and retain WAL exactly as the single-generation path does.
 	e.parts, e.flushedEpoch = next, epoch

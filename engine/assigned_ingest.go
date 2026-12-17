@@ -18,12 +18,23 @@ func assignedKey(id signal.MetricSeriesID) signal.SeriesID { return signal.Serie
 // resolveAssigned runs under the writer gate. Registration shares the lifetime
 // of the staged WAL and head, so rejected or failed samples publish no binding.
 func (e *Engine) resolveAssigned(ctx context.Context, raw []byte) (signal.SeriesID, walAdmissionRef, error) {
-	fingerprint := signal.MetricFingerprint(raw)
+	return e.resolvePreparedAssigned(ctx, raw, signal.MetricFingerprint(raw), nil)
+}
+
+func (e *Engine) resolvePreparedAssigned(ctx context.Context, raw []byte, fingerprint signal.MetricSeriesID,
+	probe *assignedProbe,
+) (signal.SeriesID, walAdmissionRef, error) {
 	current, ref, occupied := e.assignedHeadBinding(fingerprint, raw)
 	if current.Lo != 0 {
 		return current, ref, nil
 	}
-	historical, occupied, err := e.lookupAssigned(ctx, fingerprint, raw, occupied)
+	var historical signal.MetricSeriesID
+	var err error
+	if probe == nil || probe.skip {
+		historical, occupied, err = e.lookupAssigned(ctx, fingerprint, raw, occupied)
+	} else {
+		historical, occupied, err = probe.id, occupied || probe.occupied, probe.err
+	}
 	if err != nil {
 		return signal.SeriesID{}, walAdmissionRef{}, err
 	}
@@ -134,6 +145,13 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 	if err := e.prepareAssignedPrimary(ctx); err != nil {
 		return AppendResult{}, err
 	}
+	prepared := e.prepareAssignedLookup(ctx, len(ts), descriptor, runs)
+	if prepared != nil {
+		defer prepared.release(&e.assignedLookups)
+		if err := e.refuseWrite(); err != nil {
+			return AppendResult{}, err
+		}
+	}
 	e.mu.LockWriter()
 	defer func() {
 		e.mu.UnlockWriter()
@@ -155,11 +173,36 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 
 	batch := e.walB
 	defer batch.reset()
+	result, err = e.stageAssignedSamples(ctx, ts, values, weights, materialize, descriptor, runs, limits, prepared)
+	if err != nil {
+		return AppendResult{}, err
+	}
+	if err := e.flushWALLocked(false); err != nil {
+		return AppendResult{}, err
+	}
+	if err := e.checkAssignedTenure(term); err != nil {
+		return AppendResult{}, err
+	}
+	batch.apply(e.head)
+	return result, nil
+}
+
+func (e *Engine) stageAssignedSamples(ctx context.Context, ts []int64, values, weights []float64,
+	materialize func(int) signal.Series, descriptor func([]byte, int) []byte, runs []MetricSeriesRun, limits AppendLimits,
+	prepared *assignedPreparation,
+) (result AppendResult, err error) {
+	batch := e.walB
 	limits = e.assignedOverflowLimits(ctx, limits)
 	var raw []byte
 	var runEnd int
 	var runID signal.SeriesID
 	var runRef walAdmissionRef
+	var probes []assignedProbe
+	var preparationCurrent bool
+	if prepared != nil {
+		probes = prepared.probes
+		preparationCurrent = prepared.snapshot == e.seriesTable
+	}
 	for i, t := range ts {
 		limits.selectCounterStart(i)
 		weight := 1.0
@@ -177,14 +220,27 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 		}
 
 		mat := func() signal.Series { return materialize(i) }
-		if descriptor != nil {
-			raw = descriptor(raw[:0], i)
+		var id signal.SeriesID
+		var ref walAdmissionRef
+		var err error
+		if len(probes) != 0 && probes[0].point == i {
+			probe := &probes[0]
+			probes = probes[1:]
+			var hint *assignedProbe
+			if preparationCurrent {
+				hint = probe
+			}
+			id, ref, err = e.resolvePreparedAssigned(ctx, prepared.raw[probe.start:probe.end], probe.fingerprint, hint)
 		} else {
-			s := mat()
-			raw = s.AppendHashInput(raw[:0])
-			mat = func() signal.Series { return s }
+			if descriptor != nil {
+				raw = descriptor(raw[:0], i)
+			} else {
+				s := mat()
+				raw = s.AppendHashInput(raw[:0])
+				mat = func() signal.Series { return s }
+			}
+			id, ref, err = e.resolveAssigned(ctx, raw)
 		}
-		id, ref, err := e.resolveAssigned(ctx, raw)
 		if err != nil {
 			return AppendResult{}, err
 		}
@@ -196,13 +252,6 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 			runRef = walAdmissionRef{staged: batch.pos[id] + 1}
 		}
 	}
-	if err := e.flushWALLocked(false); err != nil {
-		return AppendResult{}, err
-	}
-	if err := e.checkAssignedTenure(term); err != nil {
-		return AppendResult{}, err
-	}
-	batch.apply(e.head)
 	return result, nil
 }
 

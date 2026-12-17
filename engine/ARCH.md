@@ -2304,6 +2304,12 @@ Clustered writers can send a compact replica batch for returning singleton serie
 committed dictionary. The receiver resolves and validates the whole batch before staging samples.
 The primary's WAL and the fallback replica payload remain self-contained.
 
+Standalone assigned-ID writes can prepare historical dictionary probes before writer admission.
+A bounded queue sorts ready probes by fingerprint for each pinned immutable snapshot so nearby
+IDs reuse the same cursor and decoded page. Admission keeps request order within each batch and
+resolves the current head binding and watermark under the writer gate. A changed snapshot
+invalidates prepared history.
+
 Flush planning checks descriptors by bounded series-ID ranges before launching parallel numeric
 builders. Native descriptor builders borrow the pinned series view and spill sorted postings from
 oversized batches. Native preflight can grow the builder past the soft spill threshold within
@@ -2319,6 +2325,7 @@ Publication and WAL coverage advance in generation order. A confirmed standalone
 hands sample visibility to immutable parts and frees the frozen slot. One retiring identity view
 remains charged while a shard-local worker warms historical watermarks. Admission consults it
 before the historical cache until the worker finishes and the coordinator can publish again.
+Assigned standalone catalogs use this handoff with their full-width watermarks too.
 
 With a configured retained registry allowance, a standalone writer can freeze sample arenas and
 their ordinal lists while the active head keeps the registry, postings and watermarks. Builds use

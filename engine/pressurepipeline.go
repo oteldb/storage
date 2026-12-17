@@ -33,10 +33,9 @@ type pressurePipeline struct {
 }
 
 func (e *Engine) pressurePipelineEnabled() bool {
-	assignedStandalone := e.uses64BitMetricIDs() && e.cfg.Term == nil && e.cfg.WriterID == ""
 	privateWAL := e.cfg.PrivateSeriesBackend && e.cfg.WAL != nil
 	return e.cfg.AsyncPressureFlush && e.cfg.DiskSeries &&
-		(e.parallel != nil || e.cfg.PressureGenerations == 2 && (assignedStandalone || privateWAL))
+		(e.parallel != nil || e.cfg.PressureGenerations == 2 && (e.standaloneAssignedHeads() || privateWAL))
 }
 
 func (e *Engine) canRunPressurePipeline() bool {
