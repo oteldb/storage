@@ -43,6 +43,9 @@ func (p *pagedIndex) lookupPositionCursor(
 	if p.bounded && (id.Compare(p.first) < 0 || id.Compare(p.last) > 0) {
 		return 0, rowRange{}, false, nil
 	}
+	if p.compact != nil {
+		return p.lookupCompactPosition(ctx, id, pageEntries, cursor)
+	}
 	if len(p.fences) == 0 {
 		entries, err := p.entries(ctx)
 		if err != nil {
@@ -134,13 +137,7 @@ func (p *pagedIndex) positionPage(ctx context.Context, start, readN int, c *sidx
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var data []byte
-	var err error
-	if p.compact != nil {
-		data, err = p.readCompactPage(ctx, nil, start, readN)
-	} else {
-		data, err = backend.ReadPageView(ctx, p.be, p.key, p.offset+int64(start*width), int64(readN*width))
-	}
+	data, err := backend.ReadPageView(ctx, p.be, p.key, p.offset+int64(start*width), int64(readN*width))
 	if err != nil {
 		return nil, err
 	}
