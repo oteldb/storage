@@ -2319,6 +2319,7 @@ Publication and WAL coverage advance in generation order. A confirmed standalone
 hands sample visibility to immutable parts and frees the frozen slot. One retiring identity view
 remains charged while a shard-local worker warms historical watermarks. Admission consults it
 before the historical cache until the worker finishes and the coordinator can publish again.
+Assigned standalone catalogs use this handoff with their full-width watermarks too.
 
 With a configured retained registry allowance, a standalone writer can freeze sample arenas and
 their ordinal lists while the active head keeps the registry, postings and watermarks. Builds use

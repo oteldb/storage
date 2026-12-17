@@ -17,6 +17,10 @@ func uses64BitMetricIDs(cfg Config) bool {
 
 func (e *Engine) uses64BitMetricIDs() bool { return signal.MetricSeriesIDBits == 64 && e.metricIDs64 }
 
+func (e *Engine) standaloneAssignedHeads() bool {
+	return e.uses64BitMetricIDs() && e.cfg.Term == nil && e.cfg.WriterID == ""
+}
+
 func (e *Engine) validateMetricIDCatalog(ix *bucketindex.Index, version backend.Version) error {
 	assigned := ix.MetricFeatures&bucketindex.MetricFeatureAssignedIDs != 0
 	if assigned && !e.uses64BitMetricIDs() || !assigned && e.uses64BitMetricIDs() && version != backend.VersionAbsent {
