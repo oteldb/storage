@@ -90,6 +90,28 @@ func (c *IDCache) releaseFilter(filter *idRoutingFilter) {
 	}
 }
 
+// Directories are pinned by the run, so they leave the filter's full share available.
+func (c *IDCache) reserveDirectory(bytes int64) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if bytes > c.limit-c.used-c.filterLimit {
+		return false
+	}
+	c.used += bytes
+	return true
+}
+
+func (c *IDCache) releaseDirectory(bytes int64) {
+	if bytes != 0 {
+		c.mu.Lock()
+		c.used -= bytes
+		c.mu.Unlock()
+	}
+}
+
 func (c *IDCache) reserve(r *Run) *cachedIDs {
 	if c == nil {
 		return nil

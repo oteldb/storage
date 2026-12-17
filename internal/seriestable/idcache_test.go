@@ -279,3 +279,18 @@ func TestHasIDChecksBothWordsWithoutRetainedIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 }
+
+func TestIDCacheDirectoryKeepsFilterBudget(t *testing.T) {
+	t.Parallel()
+	cache := NewIDCache(1 << 20)
+	base := cache.SizeBytes()
+	charge := cache.limit - cache.filterLimit - base
+	require.False(t, cache.reserveDirectory(charge+1))
+	require.True(t, cache.reserveDirectory(charge))
+	filter := cache.reserveFilter(10_000)
+	require.NotNil(t, filter)
+	require.LessOrEqual(t, cache.SizeBytes(), cache.limit)
+	cache.releaseFilter(filter)
+	cache.releaseDirectory(charge)
+	require.Equal(t, base, cache.SizeBytes())
+}

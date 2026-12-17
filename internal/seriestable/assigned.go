@@ -105,6 +105,18 @@ func openAssignedRun(ctx context.Context, be backend.Backend, prefix string, p *
 	if err := r.validateAssigned(ctx); err != nil {
 		return nil, err
 	}
+	if bytes := dict.RadixBytes(); cache.reserveDirectory(bytes) {
+		ready, err := dict.PrepareRadix(p.ReaderContext(ctx))
+		if ready {
+			r.radixBytes = bytes
+		} else {
+			cache.releaseDirectory(bytes)
+		}
+		if err != nil {
+			r.removeCachedIDs()
+			return nil, err
+		}
+	}
 	return r, nil
 }
 
