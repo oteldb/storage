@@ -137,3 +137,8 @@ Compaction carries the assigned IDs with their descriptors.
 Indexed metric dictionaries use the existing typed-label postings and store the assigned
 ID at each local ordinal. Matching resolves directly to a stable ID and its descriptor.
 An ordinal is local to the posting table and may change when the dictionary is rewritten.
+Assigned runs can retain a validated page directory within the series ID cache
+budget. The table reads directory entries and first keys in bulk, then uses a 12-bit
+radix table to narrow searches across packed numeric fences. Each selected page
+still passes the normal checksum and decode checks. The original cursor search
+serves runs whose directory was not admitted, and the directory retires with its run.

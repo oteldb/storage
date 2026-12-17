@@ -30,6 +30,7 @@ type MetricIdentity struct {
 // is derived from the descriptor. Only colliding identities need reverse entries.
 type MetricDictionary struct {
 	table *Table
+	radix *metricRadixDirectory
 }
 
 // WriteMetricDictionary writes one run of identities in ascending assigned-ID order.
@@ -140,7 +141,9 @@ type MetricDictionaryReader struct {
 
 // Reader opens operation-local cursors. A reader must not be shared by goroutines.
 func (d *MetricDictionary) Reader(ctx context.Context) *MetricDictionaryReader {
-	return &MetricDictionaryReader{ids: d.table.Cursor(ctx), aliases: d.table.Cursor(ctx)}
+	ids := d.table.Cursor(ctx)
+	ids.metricRadix = d.radix
+	return &MetricDictionaryReader{ids: ids, aliases: d.table.Cursor(ctx)}
 }
 
 // StreamPages uses writable page scratch for sequential reads.

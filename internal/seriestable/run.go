@@ -26,6 +26,7 @@ type Run struct {
 	idKey             string
 	maxCanonicalBytes int64
 	storedBytes       int64
+	radixBytes        int64
 	idCache           *IDCache
 	idFilter          *idRoutingFilter
 	part              *block.PartReader
@@ -193,4 +194,9 @@ func (r *Run) removeCachedIDs() {
 	r.idCache.remove(r)
 	r.idCache.releaseFilter(r.idFilter)
 	r.idFilter = nil
+	if r.radixBytes != 0 {
+		r.metric.ReleaseRadix()
+		r.idCache.releaseDirectory(r.radixBytes)
+		r.radixBytes = 0
+	}
 }

@@ -235,6 +235,7 @@ func (t *Table) Cursor(ctx context.Context) *Cursor { return &Cursor{table: t, c
 // Cursor yields read-only key/value views valid until its next operation.
 type Cursor struct {
 	table                                           *Table
+	metricRadix                                     *metricRadixDirectory
 	ctx                                             context.Context //nolint:containedctx // The cursor owns its scoped I/O lifetime.
 	page                                            int64
 	left                                            uint32
@@ -355,27 +356,49 @@ func (c *Cursor) entry(i uint32) (pageInfo, error) {
 	if err != nil {
 		return pageInfo{}, err
 	}
-	d := c.directory
-	if len(d) != directorySize || crc32.Checksum(d[:36], checksumTable) != binary.BigEndian.Uint32(d[36:]) {
-		return pageInfo{}, errors.Wrap(ErrCorrupt, "directory entry")
-	}
-	keyOff, keyLen := binary.BigEndian.Uint64(d), binary.BigEndian.Uint32(d[8:])
-	off := binary.BigEndian.Uint64(d[16:])
-	packed, raw, count := binary.BigEndian.Uint32(d[24:]), binary.BigEndian.Uint32(d[28:]), binary.BigEndian.Uint32(d[32:])
-	if keyOff > uint64(c.table.dir) || uint64(keyLen) > uint64(c.table.dir)-keyOff || keyLen > raw ||
-		off > uint64(c.table.dir) || uint64(packed) > uint64(c.table.dir)-off || packed < 5 ||
-		raw > c.table.maxRaw || raw == 0 || packed > raw+5 || count == 0 || count > raw/3 || count > c.table.count ||
-		keyOff < off+uint64(packed) {
-		return pageInfo{}, errors.Wrap(ErrCorrupt, "page bounds")
-	}
-	c.first, err = c.readPage(cursorBuffer(c.first, int(keyLen)), int64(keyOff), int64(keyLen))
+	p, err := c.table.parseDirectoryEntry(c.directory)
 	if err != nil {
 		return pageInfo{}, err
 	}
-	if len(c.first) != int(keyLen) || crc32.Checksum(c.first, checksumTable) != binary.BigEndian.Uint32(d[12:]) {
+	c.first, err = c.readPage(cursorBuffer(c.first, int(p.keyLen)), int64(p.keyOff), int64(p.keyLen))
+	if err != nil {
+		return pageInfo{}, err
+	}
+	if !p.validKey(c.first) {
 		return pageInfo{}, errors.Wrap(ErrCorrupt, "directory key")
 	}
-	return pageInfo{first: c.first, offset: int64(off), packed: packed, raw: raw, count: count}, nil
+	p.first = c.first
+	return p.pageInfo, nil
+}
+
+type tableDirectoryEntry struct {
+	pageInfo
+
+	keyOff         uint64
+	keyLen, keyCRC uint32
+}
+
+func (p tableDirectoryEntry) validKey(key []byte) bool {
+	return len(key) == int(p.keyLen) && crc32.Checksum(key, checksumTable) == p.keyCRC
+}
+
+func (t *Table) parseDirectoryEntry(data []byte) (tableDirectoryEntry, error) {
+	if len(data) != directorySize || crc32.Checksum(data[:36], checksumTable) != binary.BigEndian.Uint32(data[36:]) {
+		return tableDirectoryEntry{}, errors.Wrap(ErrCorrupt, "directory entry")
+	}
+	keyOff, keyLen := binary.BigEndian.Uint64(data), binary.BigEndian.Uint32(data[8:])
+	off := binary.BigEndian.Uint64(data[16:])
+	packed, raw, count := binary.BigEndian.Uint32(data[24:]), binary.BigEndian.Uint32(data[28:]), binary.BigEndian.Uint32(data[32:])
+	if keyOff > uint64(t.dir) || uint64(keyLen) > uint64(t.dir)-keyOff || keyLen > raw ||
+		off > uint64(t.dir) || uint64(packed) > uint64(t.dir)-off || packed < 5 ||
+		raw > t.maxRaw || raw == 0 || packed > raw+5 || count == 0 || count > raw/3 || count > t.count ||
+		keyOff < off+uint64(packed) {
+		return tableDirectoryEntry{}, errors.Wrap(ErrCorrupt, "page bounds")
+	}
+	return tableDirectoryEntry{
+		pageInfo: pageInfo{offset: int64(off), packed: packed, raw: raw, count: count},
+		keyOff:   keyOff, keyLen: keyLen, keyCRC: binary.BigEndian.Uint32(data[12:]),
+	}, nil
 }
 
 func (c *Cursor) load(i uint32, indexed bool) bool {
@@ -384,6 +407,10 @@ func (c *Cursor) load(i uint32, indexed bool) bool {
 		c.err = err
 		return false
 	}
+	return c.loadPage(i, p, indexed)
+}
+
+func (c *Cursor) loadPage(i uint32, p pageInfo, indexed bool) bool {
 	if cache, ok := c.table.b.(backend.DecodedPageViewer); ok && indexed && !c.streaming {
 		return c.loadDecoded(cache, i, p)
 	}
@@ -392,6 +419,7 @@ func (c *Cursor) load(i uint32, indexed bool) bool {
 		c.key, c.value, c.raw, c.packed, c.decoded = nil, nil, nil, nil, nil
 		c.last = last
 	}
+	var err error
 	c.packed, err = c.readPage(cursorBuffer(c.packed, int(p.packed)), p.offset, int64(p.packed))
 	if err != nil {
 		c.err = err
@@ -523,6 +551,9 @@ func (c *Cursor) seek(key []byte) bool {
 		}
 		return true
 	}
+	if c.metricRadix != nil && !c.streaming && len(key) == 9 && key[0] == 'i' {
+		return c.seekMetricPage(key)
+	}
 	lo, hi := uint32(0), c.table.pages
 	for lo < hi {
 		mid := lo + (hi-lo)/2
@@ -546,6 +577,10 @@ func (c *Cursor) seek(key []byte) bool {
 			return false
 		}
 	}
+	return c.seekForward(key)
+}
+
+func (c *Cursor) seekForward(key []byte) bool {
 	if c.page < 0 {
 		return false
 	}
