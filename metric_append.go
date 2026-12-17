@@ -23,6 +23,7 @@ type metricAppendBuffer struct {
 	starts  []int64
 	refs    []metricPointRef
 	sources []metric.Source
+	runs    []engine.MetricSeriesRun
 	arena   metric.SeriesArena
 }
 
@@ -34,6 +35,7 @@ func (b *metricAppendBuffer) reset() {
 	b.sources = b.sources[:0]
 	b.ids, b.ts, b.values, b.refs = b.ids[:0], b.ts[:0], b.values[:0], b.refs[:0]
 	b.starts = b.starts[:0]
+	b.runs = b.runs[:0]
 }
 
 func (b *metricAppendBuffer) append(batch *metric.Batch) {
@@ -45,6 +47,10 @@ func (b *metricAppendBuffer) appendSamples(batch *metric.Batch) {
 	n := batch.Len()
 	source := len(b.sources)
 	b.sources = append(b.sources, batch.Source())
+	if len(batch.IDs) == 0 && batch.SharedSeries() {
+		start := len(b.ts)
+		b.runs = append(b.runs, engine.MetricSeriesRun{Start: start, End: start + n})
+	}
 	b.starts = appendCounterStarts(b.starts, len(b.ts), batch)
 	b.ts = append(b.ts, batch.Ts...)
 	b.values = append(b.values, batch.Values...)
@@ -67,7 +73,7 @@ func (b *metricAppendBuffer) flush(eng *engine.Engine, limits engine.AppendLimit
 	limits.CounterStarts = b.starts
 	defer b.reset()
 	if len(b.ids) == 0 {
-		return eng.AppendMetricBatch(b.ts, b.values, nil, b.descriptor, b.series, limits)
+		return eng.AppendMetricBatchRuns(b.ts, b.values, nil, b.descriptor, b.series, b.runs, limits)
 	}
 	return eng.AppendBatch(b.ids, b.ts, b.values, nil, b.series, limits)
 }

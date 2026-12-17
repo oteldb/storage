@@ -43,11 +43,12 @@ type walBatch struct {
 	// first to fill it, as it would had the sample been applied on admission, not once the log returns.
 	first time.Time
 
-	descriptors []byte // Canonical descriptors for first samples referring to the catalog.
-	localFrames []byte // Primary WAL frames with same-segment descriptors omitted.
-	frames      bytes.Buffer
-	fw          *wal.Writer
-	walSegment  int
+	assignedScratch [512]byte // Staged comparison buffer, separate from the incoming descriptor.
+	descriptors     []byte    // Canonical descriptors for first samples referring to the catalog.
+	localFrames     []byte    // Primary WAL frames with same-segment descriptors omitted.
+	frames          bytes.Buffer
+	fw              *wal.Writer
+	walSegment      int
 }
 
 type walSeriesAcc struct {
@@ -79,23 +80,44 @@ func newWALBatch() *walBatch {
 	return b
 }
 
+// walAdmissionRef carries a successful identity lookup within one staged write.
+type walAdmissionRef struct {
+	staged   int // Accumulator index plus one, zero if absent.
+	headRef  uint32
+	resident bool // headRef belongs to the active head.
+}
+
 // admit decides one sample exactly as [head.appendByID] would, as if every sample admitted into b so
 // far had already been applied, and stages it when admitted. The head is not touched.
 func (b *walBatch) admit(
 	h *head, id signal.SeriesID, ts int64, value, sf float64, oooWindow int64, limits AppendLimits,
 	materialize func() signal.Series,
 ) admitOutcome {
+	return b.admitWithRef(h, id, walAdmissionRef{}, ts, value, sf, oooWindow, limits, materialize)
+}
+
+func (b *walBatch) admitWithRef(
+	h *head, id signal.SeriesID, ref walAdmissionRef, ts int64, value, sf float64, oooWindow int64,
+	limits AppendLimits, materialize func() signal.Series,
+) admitOutcome {
 	if limits.EnforceMinTimestamp && ts < limits.MinTimestamp {
 		return rejectRetention
 	}
-	k, staged := b.pos[id]
+	k, staged := ref.staged-1, ref.staged != 0
+	if !staged && !ref.resident {
+		k, staged = b.pos[id]
+	}
 	var state headSeriesState
 	var newest int64
 	var seen bool
 	if staged {
 		newest, seen = b.accs[k].admissionNewest(), true
 	} else {
-		state = h.seriesState(id)
+		if ref.resident {
+			state = h.knownSeriesState(ref.headRef)
+		} else {
+			state = h.seriesState(id)
+		}
 		newest, seen = state.newest, state.seen
 	}
 	if oooWindow > 0 && seen && ts < newest-oooWindow {

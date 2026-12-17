@@ -610,7 +610,7 @@ func (e *Engine) AppendBatch(
 		return AppendResult{}, err
 	}
 	if e.uses64BitMetricIDs() {
-		return e.appendAssignedBatch(ts, values, sf, materialize, nil, limits)
+		return e.appendAssignedBatch(ts, values, sf, materialize, nil, nil, limits)
 	}
 	eligible := (e.cfg.WAL != nil || e.parallel != nil) && (limits.Overflow == nil || limits.MaxSeriesSoft <= 0) &&
 		len(ids) >= minPreparedBatchSamples && len(ids) <= maxPreparedBatchSamples
