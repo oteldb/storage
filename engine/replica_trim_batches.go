@@ -25,7 +25,7 @@ type replicaTrimWork struct {
 func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (rebuild bool, err error) {
 	h, term := e.head, e.term()
 	valid := func() bool {
-		return e.head == h && e.term() == term && e.flushing == nil && e.diskSeriesCompleteLocked()
+		return e.head == h && e.term() == term && !e.hasDetachedSamples() && e.diskSeriesCompleteLocked()
 	}
 	view := h.series.View()
 	// Exact trim removes only IDs already in durable parts. If cleanup also

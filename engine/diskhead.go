@@ -344,16 +344,21 @@ func (e *Engine) clearDiskPendingLocked() {
 // The caller owns writer/state; disk-mode merges retain no head references.
 func (e *Engine) compactDiskHeadLocked() {
 	h := e.head
-	if h.disk == nil || e.flushing != nil || len(h.samples) == h.series.Len() {
+	if h.disk == nil || e.hasDetachedSamples() || h.sampleSeriesCount() == h.series.Len() {
 		return
 	}
 	next := newHeadWithContexts(e.cfg.SeriesContexts, e.cfg.SeriesTemplates)
+	if h.samples == nil {
+		next.samples = nil
+		next.sampleRefs = []uint32{}
+	}
 	view := h.series.View()
 	var attrs signal.Attributes
 	for i := range view.Len() {
 		id := view.ID(i)
 		newest, seen := h.watermark(id)
-		if _, ok := h.samples[id]; !ok {
+		buf := h.sampleBuffer(id)
+		if buf == nil {
 			if seen {
 				h.disk.remember(id, newest)
 			}
@@ -362,9 +367,12 @@ func (e *Engine) compactDiskHeadLocked() {
 		ident := view.At(i, attrs)
 		attrs = ident.Attributes
 		next.register(series.Entry{ID: id, Series: ident})
+		ref, _ := next.series.Ref(id)
 		if seen {
-			ref, _ := next.series.Ref(id)
 			next.slots.set(next.stateRefs[ref], newest)
+		}
+		if next.samples == nil {
+			next.setBuffer(id, ref, buf)
 		}
 	}
 	next.disk = h.disk
@@ -374,7 +382,11 @@ func (e *Engine) compactDiskHeadLocked() {
 	h.descriptorProofs = descriptorProofs{}
 	h.registryAtRotation = 0
 	h.replicaRetired = replicaRetiredIdentities{}
-	h.resetBuffers()
+	if h.samples == nil {
+		h.buffers, h.sampleRefs = next.buffers, next.sampleRefs
+	} else {
+		h.resetBuffers()
+	}
 	e.identityOrder.reset()
 }
 

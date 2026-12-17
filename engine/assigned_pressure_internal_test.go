@@ -40,6 +40,8 @@ func TestAssignedStandalonePressureGenerations(t *testing.T) {
 				require.NoError(t, e.LoadParts(ctx))
 				require.True(t, e.fixedHeadRotation())
 				require.False(t, e.commitOwnedRotation())
+				require.NotNil(t, e.head.sampleRefs)
+				registry := e.head.series
 
 				unblock := make(chan struct{})
 				finishFirst := sync.OnceFunc(func() { close(unblock) })
@@ -61,6 +63,8 @@ func TestAssignedStandalonePressureGenerations(t *testing.T) {
 				synctest.Wait()
 				require.Len(t, e.pressureGenerations, 1, "batch append wakes the first build")
 				require.True(t, e.pressureGenerations[0].building)
+				require.NotNil(t, e.pressureGenerations[0].registry)
+				require.Same(t, registry, e.head.series)
 
 				ok, err := e.Append(s, 200, 2)
 				require.NoError(t, err)
@@ -68,6 +72,8 @@ func TestAssignedStandalonePressureGenerations(t *testing.T) {
 				synctest.Wait()
 				require.Len(t, e.pressureGenerations, 2, "direct append wakes the next build")
 				require.True(t, e.pressureGenerations[1].ready)
+				require.NotNil(t, e.pressureGenerations[1].registry)
+				require.Same(t, registry, e.head.series)
 				require.Equal(t, firstEpoch+1, e.pressureGenerations[1].epoch)
 				require.Zero(t, e.PartCount(), "the second build cannot publish ahead of the first")
 				require.Equal(t, firstEpoch-1, e.flushedEpoch)
@@ -86,7 +92,11 @@ func TestAssignedStandalonePressureGenerations(t *testing.T) {
 					}))
 					require.Equal(t, []int64{100, 200}, logged)
 				}
-				it, err := e.Fetch(ctx, fetch.Request{Start: 0, End: 400})
+				it, err := e.Fetch(ctx, fetch.Request{Start: 0, End: 400, Matchers: []fetch.Matcher{
+					{Name: []byte("__name__"), Match: func(v signal.Value) bool {
+						return v.Kind() == signal.KindStr && string(v.Str()) == "pressure"
+					}},
+				}})
 				require.NoError(t, err)
 				batches, err := fetch.Drain(ctx, it)
 				require.NoError(t, err)

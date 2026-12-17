@@ -278,8 +278,9 @@ func (p *labelProbe) release() { p.plan.releaseParts() }
 func (p *labelProbe) seriesLive(ctx context.Context, e *Engine, id signal.SeriesID) (bool, error) {
 	start, end := p.plan.start, p.plan.end
 
-	if bufHasInWindow(e.head.samples[id], start, end) || bufHasInWindow(e.flushing[id], start, end) ||
-		bufHasInWindow(e.flushingNext[id], start, end) {
+	buffers := e.bufferedSamples(id)
+	if bufHasInWindow(buffers[0], start, end) || bufHasInWindow(buffers[1], start, end) ||
+		bufHasInWindow(buffers[2], start, end) {
 		return true, nil
 	}
 

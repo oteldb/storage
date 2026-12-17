@@ -197,14 +197,7 @@ func (e *Engine) liveIdentities(ctx context.Context, parts []*part) (map[signal.
 
 	// A buffered sample is live data whether or not any part holds the series: the head, the
 	// buffers a flush has detached but not yet published, and the recent tier.
-	for id := range e.head.samples {
-		live[id] = struct{}{}
-	}
-
-	for id := range e.flushingNext {
-		live[id] = struct{}{}
-	}
-	for id := range e.flushing {
+	for id := range e.bufferedSampleEntries {
 		live[id] = struct{}{}
 	}
 

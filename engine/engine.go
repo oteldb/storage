@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -196,7 +197,9 @@ type Config struct {
 	// HeadRotationBytes sets the active generation target in the standalone two-generation pipeline.
 	// Zero derives the target from ResidentHeadBytes.
 	HeadRotationBytes int64
-	// RetainedHeadIdentityBytes enables a byte-bounded registry spanning sample rotations on a standalone writer.
+	// RetainedHeadIdentityBytes limits registry memory across standalone sample rotations.
+	// With fixed two-generation rotation, assigned IDs use the resident allowance after two
+	// rotation targets when this is zero. Canonical IDs use zero to disable retention.
 	RetainedHeadIdentityBytes int64
 	// SeriesCacheBytes bounds historical ID/watermark cache memory per disk-indexed engine.
 	// SeparateSeries reserves one eighth each for sorted IDs and verified ID membership;
@@ -327,7 +330,6 @@ type Engine struct {
 	// by fetch until the flushed part is published (then cleared, atomically with adding the part) — so
 	// a fetch never loses sight of records mid-flush. nil when no flush is in flight.
 	flushing            map[signal.SeriesID]*sampleBuf
-	flushingNext        map[signal.SeriesID]*sampleBuf
 	pressureGenerations []*pressureGeneration
 	// recent is the in-memory recent tier (issue #25 item 4): a read-side mirror of the most recent
 	// flush window, persisted across flushes, that lets planFetch skip part decode for a query whose
@@ -541,9 +543,9 @@ func newEngine(cfg Config, ids64 bool) *Engine {
 
 	if !e.uses64BitMetricIDs() && (cfg.WAL != nil || cfg.AsyncPressureFlush && cfg.DiskSeries) && cfg.Term == nil && cfg.WriterID == "" {
 		e.parallel = &parallelHead{}
-		e.enableRetainedRegistry()
 		e.mu.EnableSharedWriters()
 	}
+	e.enableRetainedRegistry()
 	return e
 }
 
@@ -1717,7 +1719,7 @@ func (e *Engine) HeadSampleCount() int {
 	defer e.mu.RUnlock()
 
 	n := 0
-	for _, buf := range e.head.samples {
+	for _, buf := range e.head.sampleEntries() {
 		n += len(buf.ts)
 	}
 
@@ -1897,7 +1899,7 @@ func (e *Engine) flushAdmitted(ctx context.Context) (rows int, written int64, er
 	// remains intact, and the next commit carries these same outputs rather than rewriting rows.
 	e.parts, e.flushedEpoch = next, epoch
 	if e.recentEnabled() {
-		e.populateRecent(detached)
+		e.populateRecent(maps.All(detached))
 	}
 	e.flushing = nil
 	frozenMemory := e.head.frozenMemory
@@ -2167,16 +2169,17 @@ func (e *Engine) planFetch(ids []signal.SeriesID, r fetch.Request) *enginePlan {
 			}
 		}
 
-		if hb := e.head.batch(id, r.Start, r.End, e); hb != nil {
+		buffers := e.bufferedSamples(id)
+		if hb := bufBatch(buffers[0], id, p.series[i], r.Start, r.End, e); hb != nil {
 			p.headB[id] = hb
 		}
 
-		if buf := e.flushing[id]; buf != nil {
+		if buf := buffers[1]; buf != nil {
 			if fb := bufBatch(buf, id, p.series[i], r.Start, r.End, e); fb != nil {
 				p.flushB[id] = fb
 			}
 		}
-		if buf := e.flushingNext[id]; buf != nil {
+		if buf := buffers[2]; buf != nil {
 			if fb := bufBatch(buf, id, p.series[i], r.Start, r.End, e); fb != nil {
 				if p.nextFlushB == nil {
 					p.nextFlushB = e.getBatchMap(len(ids))
@@ -2226,9 +2229,10 @@ func (e *Engine) planExistence(ids []signal.SeriesID, r fetch.Request, withIdent
 			}
 		}
 
-		p.memActive[i] = bufHasInWindow(e.head.samples[id], r.Start, r.End) ||
-			bufHasInWindow(e.flushing[id], r.Start, r.End) ||
-			bufHasInWindow(e.flushingNext[id], r.Start, r.End) ||
+		buffers := e.bufferedSamples(id)
+		p.memActive[i] = bufHasInWindow(buffers[0], r.Start, r.End) ||
+			bufHasInWindow(buffers[1], r.Start, r.End) ||
+			bufHasInWindow(buffers[2], r.Start, r.End) ||
 			(recent && bufHasInWindow(e.recent[id], r.Start, r.End))
 	}
 

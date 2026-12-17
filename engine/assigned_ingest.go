@@ -30,7 +30,7 @@ func (e *Engine) resolvePreparedAssigned(ctx context.Context, raw []byte, finger
 	}
 	var historical signal.MetricSeriesID
 	var err error
-	if probe == nil || probe.skip {
+	if probe == nil {
 		historical, occupied, err = e.lookupAssigned(ctx, fingerprint, raw, occupied)
 	} else {
 		historical, occupied, err = probe.id, occupied || probe.occupied, probe.err
@@ -286,6 +286,7 @@ func (e *Engine) encodeAssignedBatch(b *walBatch, wire bool) error {
 		if !wire && e.cfg.WAL == nil {
 			continue
 		}
+		// The first row in a generation carries its descriptor even if the registry was retained.
 		if a.isNew || wire {
 			s := a.series
 			if !a.register {

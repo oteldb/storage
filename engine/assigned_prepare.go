@@ -16,6 +16,7 @@ const (
 	maxAssignedPrepareProbes  = 8192
 	maxAssignedPrepareBytes   = 2 << 20
 	assignedPrepareReserve    = 4 << 20
+	assignedPrepareWindow     = 64
 )
 
 type assignedLookupQueue struct {
@@ -37,7 +38,6 @@ type assignedProbe struct {
 	fingerprint       signal.MetricSeriesID
 	id                signal.MetricSeriesID
 	occupied          bool
-	skip              bool
 	err               error
 }
 
@@ -62,42 +62,78 @@ func (e *Engine) prepareAssignedLookup(ctx context.Context, points int,
 	snapshot.acquire()
 	e.mu.RUnlock()
 
-	p := &assignedPreparation{snapshot: snapshot, done: make(chan struct{})}
-	var scratch []byte
-	for i := 0; i < points; {
-		raw := descriptor(scratch[:0], i)
-		if len(p.probes) == maxAssignedPrepareProbes || len(raw) > maxAssignedPrepareBytes-len(p.raw) {
-			p.release(&e.assignedLookups)
-			return nil
-		}
-		scratch = raw
-		p.probes = append(p.probes, assignedProbe{
-			point: i, start: len(p.raw), end: len(p.raw) + len(raw),
-			fingerprint: signal.MetricFingerprint(raw),
-		})
-		p.raw = append(p.raw, raw...)
-		if len(runs) != 0 && runs[0].Start == i {
-			i, runs = runs[0].End, runs[1:]
-		} else {
-			i++
-		}
+	p := &assignedPreparation{snapshot: snapshot}
+	if !e.collectAssignedProbes(p, points, descriptor, runs) || len(p.probes) == 0 {
+		p.release(&e.assignedLookups)
+		return nil
 	}
 
+	p.done = make(chan struct{})
+	e.assignedLookups.submit(ctx, e.assignedBindings, p)
+	return p
+}
+
+func (e *Engine) collectAssignedProbes(p *assignedPreparation, points int,
+	descriptor func([]byte, int) []byte, runs []MetricSeriesRun,
+) bool {
+	var window [assignedPrepareWindow]assignedProbe
+	var packed []byte
+	var scanned int
+	for i := 0; i < points; {
+		packed = packed[:0]
+		n := 0
+		for i < points && n < len(window) && len(packed) < 64<<10 {
+			raw := descriptor(packed[len(packed):], i)
+			if scanned == maxAssignedPrepareProbes || len(raw) > maxAssignedPrepareBytes {
+				return false
+			}
+			window[n] = assignedProbe{
+				point: i, start: len(packed), end: len(packed) + len(raw),
+				fingerprint: signal.MetricFingerprint(raw),
+			}
+			packed = append(packed, raw...)
+			n++
+			scanned++
+			if len(runs) != 0 && runs[0].Start == i {
+				i, runs = runs[0].End, runs[1:]
+			} else {
+				i++
+			}
+		}
+
+		// Head membership only filters preparation. The writer still checks the exact
+		// descriptor, including collisions, against the head and catalog it sees.
+		resident := e.residentAssignedProbes(window[:n])
+		for i, probe := range window[:n] {
+			if resident&(uint64(1)<<i) != 0 {
+				continue
+			}
+			raw := packed[probe.start:probe.end]
+			if len(raw) > maxAssignedPrepareBytes-len(p.raw) {
+				return false
+			}
+			probe.start, probe.end = len(p.raw), len(p.raw)+len(raw)
+			p.raw = append(p.raw, raw...)
+			p.probes = append(p.probes, probe)
+		}
+	}
+	return true
+}
+
+func (e *Engine) residentAssignedProbes(probes []assignedProbe) uint64 {
 	e.mu.RLock()
-	for i := range p.probes {
-		probe := &p.probes[i]
+	defer e.mu.RUnlock()
+	var resident uint64
+	for i, probe := range probes {
 		id := assignedKey(probe.fingerprint)
 		for h := e.head; h != nil; h = h.frozen {
 			if h.series.Has(id) {
-				probe.skip = true
+				resident |= uint64(1) << i
 				break
 			}
 		}
 	}
-	e.mu.RUnlock()
-
-	e.assignedLookups.submit(ctx, e.assignedBindings, p)
-	return p
+	return resident
 }
 
 func (p *assignedPreparation) release(q *assignedLookupQueue) {
@@ -162,9 +198,6 @@ func probeAssignedGroup(ctx context.Context, snapshot *seriesSnapshot, cache *as
 	for _, p := range group {
 		for i := range p.probes {
 			probe := &p.probes[i]
-			if probe.skip {
-				continue
-			}
 			raw := p.raw[probe.start:probe.end]
 			if id := cache.lookup(lineage, probe.fingerprint, raw); id != 0 {
 				probe.id, probe.occupied = id, true

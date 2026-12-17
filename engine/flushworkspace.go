@@ -14,7 +14,7 @@ func (b *headPartBuilder) reserveHeadShape(ctx context.Context, samples map[sign
 	if !backend.StreamsWrites(b.e.cfg.Backend) {
 		return nil
 	}
-	denseBytes := order.view.DenseBudgetBytes(len(samples))
+	denseBytes := order.view.DenseBudgetBytes(b.sampleSeriesCount(samples))
 	n := buildbudget.Add(b.baseBytes(), denseBytes)
 	if b.input == nil || b.input.registry == nil {
 		n = buildbudget.Add(n, buildbudget.Mul(order.view.EncodingWorkspace(), 2))

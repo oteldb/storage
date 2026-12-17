@@ -126,13 +126,15 @@ func (e *Engine) streamHeadParallel(
 	ctx context.Context, samples map[signal.SeriesID]*sampleBuf, input ...*headBuildInput,
 ) ([]*part, int, error) {
 	plan := headPartPlan{}
-	plan.shared = buildbudget.Add(buildbudget.Mul(int64(len(samples)), memsize.Of[headRunEntry]()),
-		buildbudget.Mul(maxHeadPartJobs, memsize.Of[headPartJob]()+memsize.Of[headPartResult]()))
-	b := headPartBuilder{ctx: ctx, e: e, target: e.flushMemoryBytes(), plan: &plan, orderWorkspace: plan.shared}
+	b := headPartBuilder{ctx: ctx, e: e, target: e.flushMemoryBytes(), plan: &plan}
 	if len(input) > 0 {
 		b.input = input[0]
 	}
-	capacity := min(len(samples), max(1, int(b.target/1024)))
+	seriesCount := b.sampleSeriesCount(samples)
+	plan.shared = buildbudget.Add(buildbudget.Mul(int64(seriesCount), memsize.Of[headRunEntry]()),
+		buildbudget.Mul(maxHeadPartJobs, memsize.Of[headPartJob]()+memsize.Of[headPartResult]()))
+	b.orderWorkspace = plan.shared
+	capacity := min(seriesCount, max(1, int(b.target/1024)))
 	plan.workerRetained = buildbudget.Add(block.MaxStreamBuildScratchBytes, buildbudget.Mul(int64(capacity), 8))
 	buffers := buildbudget.Mul(int64(capacity), memsize.Of[headRunEntry]()+memsize.Of[uint32]())
 	b.reservationFloor = min(b.target, buildbudget.Add(b.baseBytes(), buffers))
@@ -149,7 +151,7 @@ func (e *Engine) streamHeadParallel(
 		b.release()
 	}()
 	b.entries, b.partRefs = make([]headRunEntry, 0, capacity), make([]uint32, 0, capacity)
-	plan.entries = make([]headRunEntry, 0, len(samples))
+	plan.entries = make([]headRunEntry, 0, seriesCount)
 	plan.jobs = make([]headPartJob, 0, maxHeadPartJobs)
 	order, err := e.prepareDetachedOrder(ctx, samples, func(bytes int64) error {
 		return b.reservePhase(max(b.reservationFloor, buildbudget.Add(b.baseBytes(), bytes)), "order")
@@ -163,13 +165,8 @@ func (e *Engine) streamHeadParallel(
 	if err := b.reserveHeadShape(ctx, samples, order); err != nil {
 		return nil, 0, err
 	}
-	if err := walkIdentityOrder(ctx, order.view, order.runs, func(id signal.SeriesID, ref uint32) error {
-		var buf *sampleBuf
-		if order.frozen != nil {
-			buf = order.frozen.buffers.get(order.stateRefs[ref])
-		} else {
-			buf = samples[id]
-		}
+	if err := walkIdentityOrder(ctx, order.view, order.runs, func(_ signal.SeriesID, ref uint32) error {
+		buf := order.sampleBuffer(samples, ref)
 		if buf != nil && len(buf.ts) > 0 {
 			return b.add(ref, buf)
 		}
@@ -190,10 +187,7 @@ func (e *Engine) streamHeadParallel(
 	if err != nil {
 		return nil, 0, err
 	}
-	expected := 0
-	for _, buf := range samples {
-		expected += len(buf.ts)
-	}
+	expected := b.expectedSampleRows(samples)
 	if rows != expected {
 		closePartReaders(parts)
 		return nil, 0, errors.Errorf("head has %d samples without identities", expected-rows)

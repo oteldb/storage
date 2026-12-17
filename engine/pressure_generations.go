@@ -14,13 +14,14 @@ import (
 )
 
 type headBuildInput struct {
-	names     *partid.Sequence
-	index     *series.Index
-	frozen    *head
-	following map[signal.SeriesID]*sampleBuf
-	registry  *retainedGenerationRegistry
-	proofs    descriptorProofs
-	retain    func([]*part)
+	names       *partid.Sequence
+	index       *series.Index
+	frozen      *head
+	following   *pressureGeneration
+	registry    *retainedGenerationRegistry
+	proofs      descriptorProofs
+	retain      func([]*part)
+	seriesCount int
 }
 
 type pressureGeneration struct {
@@ -32,6 +33,7 @@ type pressureGeneration struct {
 	readyAt         time.Time
 	head            *head
 	registry        *retainedGenerationRegistry
+	sampleRefs      []uint32
 	epoch           uint64
 	sequence        int
 	term            uint64
@@ -115,11 +117,18 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 	h := e.head
 	frozen := newHeadWithContexts(e.cfg.SeriesContexts, e.cfg.SeriesTemplates)
 	registry := e.freezeGenerationRegistry(frozen)
+	refs := h.sampleRefs
+	if h.samples == nil && registry == nil {
+		frozen.snapshotBytes += memsize.Slice(refs)
+	}
 	frozen.samples, frozen.memory, frozen.buffers = h.samples, h.memory, h.buffers
 	frozen.bytes, frozen.since = h.bytes, h.since
 	frozen.bufferedMin, frozen.bufferedKnown, frozen.newest = h.bufferedMin, h.bufferedKnown, h.newest
 	frozen.frozen, h.frozen = h.frozen, frozen
-	h.samples, h.memory, h.buffers = make(map[signal.SeriesID]*sampleBuf), sampleArena{}, headBuffers{}
+	h.memory, h.buffers = sampleArena{}, headBuffers{}
+	if h.samples != nil {
+		h.samples = make(map[signal.SeriesID]*sampleBuf)
+	}
 	if h.sampleRefs != nil {
 		h.sampleRefs = []uint32{}
 	}
@@ -129,7 +138,7 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 	mergeNames := partid.NewSequence()
 	g := &pressureGeneration{
 		mergeNames: mergeNames, names: partid.NewSequence(), started: time.Now(),
-		head: frozen, registry: registry, epoch: epoch, sequence: sequence, term: term,
+		head: frozen, registry: registry, sampleRefs: refs, epoch: epoch, sequence: sequence, term: term,
 	}
 	floor, _ := g.names.Next()
 	g.prefixFloor = e.cfg.Prefix + "/" + floor.String()
@@ -140,7 +149,6 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 }
 
 func (e *Engine) updateGenerationBuffersLocked() {
-	e.flushing, e.flushingNext = nil, nil
 	e.head.detachedMin, e.head.detachedKnown = maxInt64, len(e.pressureGenerations) > 0
 	for _, g := range e.pressureGenerations {
 		e.head.detachedKnown = e.head.detachedKnown && g.head.bufferedKnown
@@ -151,10 +159,6 @@ func (e *Engine) updateGenerationBuffersLocked() {
 		if g.atFront.IsZero() {
 			g.atFront = time.Now()
 		}
-		e.flushing = g.head.samples
-	}
-	if len(e.pressureGenerations) > 1 {
-		e.flushingNext = e.pressureGenerations[1].head.samples
 	}
 }
 
@@ -502,7 +506,7 @@ func (e *Engine) rememberPublishingWatermarks(ctx context.Context, generations [
 
 func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleArena {
 	if e.recentEnabled() {
-		e.populateRecent(g.head.samples)
+		e.populateRecent(g.sampleEntries())
 	}
 	e.head.detachedBytes -= g.head.bytes
 	for owner := e.head; owner.frozen != nil; owner = owner.frozen {
@@ -515,7 +519,7 @@ func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleAr
 	g.head.memory = sampleArena{}
 	g.head.buildRetained = 0
 	g.head.samples, g.head.frozen = nil, nil
-	g.head, g.parts, g.paired, g.registry = nil, nil, nil, nil
+	g.head, g.parts, g.paired, g.registry, g.sampleRefs = nil, nil, nil, nil, nil
 	return released
 }
 
@@ -549,7 +553,6 @@ func (e *Engine) releasePressureGenerationsLocked() {
 	}
 	clear(e.pressureGenerations)
 	e.pressureGenerations = nil
-	e.flushingNext = nil
 }
 
 func (e *Engine) generationRotationNeededLocked(force, pressureMode bool) bool {
@@ -582,7 +585,7 @@ func (e *Engine) buildFrozenGeneration(ctx context.Context, g *pressureGeneratio
 	defer e.pressure.generationBuilds.Add(-1)
 	e.cfg.Obs.Flush.GenerationStarted(ctx, metricSignal, active > 1)
 	input := &headBuildInput{
-		names: g.names, index: g.head.series, frozen: g.head, proofs: g.head.descriptorProofs,
+		names: g.names, index: g.head.series, frozen: g.head, proofs: g.head.descriptorProofs, seriesCount: g.sampleSeriesCount(),
 		retain: func(parts []*part) {
 			e.mu.LockState()
 			g.head.buildRetained = generationPartBytes(parts)

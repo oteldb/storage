@@ -201,7 +201,9 @@ func (h *head) setBuffer(id signal.SeriesID, ref uint32, buf *sampleBuf) {
 	if h.sampleRefs != nil {
 		h.sampleRefs = append(h.sampleRefs, ref)
 	}
-	h.samples[id] = buf
+	if h.samples != nil {
+		h.samples[id] = buf
+	}
 	h.buffers.set(h.stateRefs[ref], buf)
 }
 

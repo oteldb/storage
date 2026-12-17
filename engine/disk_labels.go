@@ -197,18 +197,16 @@ func (e *Engine) captureDiskLabelHead(ctx context.Context, r fetch.Request, c *d
 		return err
 	}
 	e.acquireWindowParts(c.plan, r.Start, r.End, false)
-	for _, buffers := range [3]map[signal.SeriesID]*sampleBuf{e.head.samples, e.flushing, e.flushingNext} {
-		for id, buf := range buffers {
-			if err := ctx.Err(); err != nil {
+	for id, buf := range e.bufferedSampleEntries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !bufHasInWindow(buf, r.Start, r.End) {
+			continue
+		}
+		if s, ok := e.head.getIdentity(id); ok {
+			if err := c.projectBroad(s); err != nil {
 				return err
-			}
-			if !bufHasInWindow(buf, r.Start, r.End) {
-				continue
-			}
-			if s, ok := e.head.getIdentity(id); ok {
-				if err := c.projectBroad(s); err != nil {
-					return err
-				}
 			}
 		}
 	}

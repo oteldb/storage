@@ -813,9 +813,9 @@ successful two-generation rotations by request trigger. Their time includes buil
 lifetime. `build_descriptor_preflight` measures descriptor work and `build_descriptor_join`
 measures how long the numeric builder waits for it after completing its own work.
 `retained_registry_generation` counts successful builds from sample-only rotations, with zero
-duration. `MetricRetainedHeadIdentityBytes` opts standalone metric engines into the bounded
-registry policy. Its actual allowance also reserves space for two rotation targets under the
-aggregate head limit.
+duration. Standalone assigned-ID engines with fixed two-generation rotation retain the registry
+by default within the resident head limit after reserving two rotation targets.
+`MetricRetainedHeadIdentityBytes` can lower that allowance or enable retention for canonical IDs.
 `publication_fifo_wait` measures ready output waiting for an earlier generation.
 `publication_warmer_wait` measures the time the oldest ready result waits for the previous
 watermark handoff. `publication_dispatch_wait` covers the coordinator delay after these waits.

@@ -259,7 +259,9 @@ type Options struct {
 	// MetricHeadRotationBytes sets a separate active head target for two frozen generations.
 	// Zero keeps the target at half the resident limit.
 	MetricHeadRotationBytes int64
-	// MetricRetainedHeadIdentityBytes opts into retaining the standalone metric head registry across sample rotations.
+	// MetricRetainedHeadIdentityBytes limits retained registry memory across standalone sample rotations.
+	// With fixed two-generation rotation, assigned IDs reserve two rotation targets and use the
+	// remaining resident head allowance by default. Canonical IDs use zero to disable retention.
 	MetricRetainedHeadIdentityBytes int64
 	// MetricSeriesCacheBytes bounds the historical ID/watermark cache per metric engine.
 	// Separate metadata mode shares this budget with retained sorted identity IDs.

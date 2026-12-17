@@ -19,7 +19,7 @@ func (e *Engine) tryBuildGenerationPairLocked(ctx context.Context, results chan<
 	if older.building || older.ready || older.triedPair || newer.building || newer.ready ||
 		older.term != newer.term || newer.epoch <= older.epoch || newer.epoch-older.epoch != 1 ||
 		!newer.head.bufferedKnown || older.head.newest >= newer.head.bufferedMin ||
-		len(newer.head.samples) > len(older.head.samples) {
+		newer.sampleSeriesCount() > older.sampleSeriesCount() {
 		return false
 	}
 	older.building, newer.building, older.triedPair = true, true, true
@@ -38,11 +38,11 @@ func (e *Engine) buildGenerationPair(ctx context.Context, older, newer *pressure
 	result := generationResult{generation: older, paired: newer}
 	// Reuse the older registry. A cold ID or unsorted tail falls back to
 	// independent builders without growing a union registry or copying rows.
-	for id, buf := range newer.head.samples {
+	for id, buf := range newer.sampleEntries() {
 		if result.err = ctx.Err(); result.err != nil {
 			return result
 		}
-		first := older.head.samples[id]
+		first := older.sampleBuffer(id)
 		if first == nil || len(first.ts) == 0 || !ascendingInt64(buf.ts) {
 			return result
 		}
@@ -56,7 +56,7 @@ func (e *Engine) buildGenerationPair(ctx context.Context, older, newer *pressure
 	}
 	input := &headBuildInput{
 		names: older.names, index: older.head.series, frozen: older.head,
-		proofs: older.head.descriptorProofs, following: newer.head.samples,
+		proofs: older.head.descriptorProofs, following: newer, seriesCount: older.sampleSeriesCount(),
 		retain: func(parts []*part) {
 			e.mu.LockState()
 			older.head.buildRetained = generationPartBytes(parts)

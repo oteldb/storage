@@ -1036,7 +1036,7 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		// A catalog successor must recheck membership and watermarks. Reuse empty
 		// buckets only when no background watermark writer can touch the old cache.
 		reuseBuckets := mode == loadReplica && e.cfg.Term != nil && e.term() == 0 &&
-			e.head.retiring.Load() == nil && e.flushing == nil
+			e.head.retiring.Load() == nil && !e.hasDetachedSamples()
 		if err := e.rebuildDiskState(ctx, seriesHistory, reuseBuckets); err != nil {
 			e.loadErr = err
 			return err
@@ -1074,7 +1074,7 @@ func (e *Engine) setRecoveryWALEpoch() {
 		return
 	}
 	epoch := e.flushedEpoch + 1
-	if e.flushing != nil || e.cfg.PrivateSeriesBackend && e.twoPressureGenerations() {
+	if e.hasDetachedSamples() || e.cfg.PrivateSeriesBackend && e.twoPressureGenerations() {
 		// A displaced owner may have rolled sealed generations back into its head.
 		epoch = max(epoch, e.cfg.WAL.Epoch())
 	}
