@@ -288,23 +288,31 @@ func (e *Engine) encodeAssignedBatch(b *walBatch, wire bool) error {
 		}
 		// The first row in a generation carries its descriptor even if the registry was retained.
 		if a.isNew || wire {
-			s := a.series
-			if !a.register {
-				s = b.identity(view, a)
-			}
-			if err := b.fw.WriteMetricRegistration(id, s); err != nil {
+			if err := b.writeAssignedRegistration(view, id, a); err != nil {
 				return err
 			}
 		}
-		var weights []float64
-		if a.sampled {
-			weights = a.sf
-		}
-		if err := b.fw.WriteMetricSamples(id, a.ts, a.values, weights); err != nil {
+		if err := b.writeAssignedSamples(id, a); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (b *walBatch) writeAssignedRegistration(view series.View, id signal.MetricSeriesID, a *walSeriesAcc) error {
+	s := a.series
+	if !a.register {
+		s = b.identity(view, a)
+	}
+	return b.fw.WriteMetricRegistration(id, s)
+}
+
+func (b *walBatch) writeAssignedSamples(id signal.MetricSeriesID, a *walSeriesAcc) error {
+	var weights []float64
+	if a.sampled {
+		weights = a.sf
+	}
+	return b.fw.WriteMetricSamples(id, a.ts, a.values, weights)
 }
 
 func (e *Engine) assignedReplayHandlers(ctx context.Context, h wal.Handlers) wal.Handlers {

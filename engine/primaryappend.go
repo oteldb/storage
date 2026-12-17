@@ -166,7 +166,7 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 	}
 
 	if wire || e.cfg.WAL != nil {
-		err = e.flushPrimaryWALLocked(ctx, batch)
+		err = e.flushPrimaryWALLocked(ctx, batch, wire)
 	} else {
 		err = e.flushWALLocked(false)
 	}
