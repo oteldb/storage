@@ -188,6 +188,10 @@ that window, so a client retry re-appends rows the store does not deduplicate (#
 
 ## Write path — primary-authoritative
 
+Metric writes routed within the receiving process borrow projected point identities through
+primary admission. Remote shard groups use the framed write request. Both paths check the
+current primary claim, apply the shard's limits, and use the accepted set for replication.
+
 A write is framed with its tenant + signal byte and routed to the shard's **ring-primary**, the
 single authority. Before applying data, the receiver requires its local ring to name it primary,
 a live lease and a tracked compaction claim. A cold shard attempts a targeted claim CAS before any

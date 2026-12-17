@@ -46,6 +46,7 @@ type primaryRun struct {
 	ts              []int64
 	values, weights []float64
 	counterStart    int64
+	point           *PrimaryMetricPoint
 	described       bool
 }
 
@@ -75,15 +76,7 @@ func (e *Engine) applyPrimary(ctx context.Context, data []byte, limits AppendLim
 			e.schedulePressureFlush()
 		}
 	}()
-	if err := e.refuseWrite(); err != nil {
-		return nil, AppendResult{}, err
-	}
-	if e.uses64BitMetricIDs() {
-		if err := e.prepareAssignedPrimary(ctx); err != nil {
-			return nil, AppendResult{}, err
-		}
-	}
-	if err := e.flushResidentHead(); err != nil {
+	if err := e.preparePrimaryWrite(ctx); err != nil {
 		return nil, AppendResult{}, err
 	}
 
@@ -107,6 +100,18 @@ func (e *Engine) applyPrimary(ctx context.Context, data []byte, limits AppendLim
 		}
 		return replayPrimary(data, make(map[signal.SeriesID]signal.Series), register, add)
 	})
+}
+
+func (e *Engine) preparePrimaryWrite(ctx context.Context) error {
+	if err := e.refuseWrite(); err != nil {
+		return err
+	}
+	if e.uses64BitMetricIDs() {
+		if err := e.prepareAssignedPrimary(ctx); err != nil {
+			return err
+		}
+	}
+	return e.flushResidentHead()
 }
 
 func (e *Engine) applyPreparedPrimary(ctx context.Context, data []byte, limits AppendLimits, p *primaryPreparation,
@@ -199,14 +204,24 @@ func (e *Engine) stagePrimaryRuns(ctx context.Context, batch *walBatch, limits A
 			return
 		}
 		var ref walAdmissionRef
+		materialize := func() signal.Series {
+			if p := run.point; p != nil {
+				return p.Source.Series(p.Point)
+			}
+			return run.series
+		}
 		if e.uses64BitMetricIDs() {
-			raw = run.series.AppendHashInput(raw[:0])
+			if p := run.point; p != nil {
+				raw = p.Source.AppendCanonical(raw[:0], p.Point)
+			} else {
+				raw = run.series.AppendHashInput(raw[:0])
+			}
 			run.id, ref, stageErr = e.resolvePrimaryAssigned(ctx, run, raw)
 			if stageErr != nil {
 				return
 			}
 		}
-		materialize := func() signal.Series { return run.series }
+
 		for i, ts := range run.ts {
 			weight := 1.0
 			if run.weights != nil {
