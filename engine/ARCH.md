@@ -2309,9 +2309,10 @@ A bounded queue sorts ready probes by fingerprint for each pinned immutable snap
 IDs reuse the same cursor and decoded page. Admission keeps request order within each batch and
 resolves the current head binding and watermark under the writer gate. A changed snapshot
 invalidates prepared history.
-A byte-bounded cache retains exact canonical descriptors and assigned IDs after a verified
-dictionary hit. Positive bindings survive append-only descriptor publication and full-union
-compaction. Catalog replacement starts a new lineage. A binding hit still needs the current
+A byte-bounded cache retains exact template-backed descriptors and assigned IDs after a verified
+dictionary hit. Its reusable lookup map shares fixed attributes and evicts whole descriptor
+generations so their interned values can be released. Positive bindings survive append-only
+descriptor publication and full-union compaction. Catalog replacement starts a new lineage. A binding hit still needs the current
 head and timestamp admission checks.
 
 Flush planning checks descriptors by bounded series-ID ranges before launching parallel numeric

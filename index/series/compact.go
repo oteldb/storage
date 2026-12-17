@@ -116,18 +116,7 @@ func (ix *Index) Add(s signal.Series) signal.SeriesID {
 // AddEntry registers an identity using its already computed canonical ID.
 // Callers must provide entry.ID == entry.Series.Hash(); use [Index.AddChecked] for untrusted identities.
 func (ix *Index) AddEntry(entry Entry) signal.SeriesID {
-	id, s := entry.ID, entry.Series
-	if _, ok := ix.byID.get(id, ix.rows); ok {
-		return id
-	}
-	if uint64(ix.Len()) > math.MaxUint32 {
-		panic("series: local reference exhausted")
-	}
-
-	context := ix.internContext(s.Resource, s.Scope)
-	keys, offset := ix.storeAttributes(s.Attributes)
-	ix.appendRow(id, shortRow{idLow: id.Lo, offset: offset, context: context, keys: keys})
-	return id
+	return ix.addWithKey(entry.ID, entry.Series)
 }
 
 // Ref returns the engine-local ordinal of id. References are scoped to this index.
@@ -191,6 +180,20 @@ func (ix *Index) SizeBytes() int64 {
 		memsize.Slice(ix.resources) + memsize.Slice(ix.scopes) + memsize.Slice(ix.contexts) + memsize.Slice(ix.encoded) + ix.encodedBytes +
 		memsize.Slice(ix.keys) + memsize.Slice(ix.buf) + memsize.Slice(ix.kbuf) + memsize.Slice(ix.vbuf) +
 		memsize.Slice(ix.templateRows) + memsize.Slice(ix.templateBuf) + memsize.Slice(ix.templateFields)
+}
+
+func (ix *Index) addWithKey(id signal.SeriesID, s signal.Series) signal.SeriesID {
+	if _, ok := ix.byID.get(id, ix.rows); ok {
+		return id
+	}
+	if uint64(ix.Len()) > math.MaxUint32 {
+		panic("series: local reference exhausted")
+	}
+
+	context := ix.internContext(s.Resource, s.Scope)
+	keys, offset := ix.storeAttributes(s.Attributes)
+	ix.appendRow(id, shortRow{idLow: id.Lo, offset: offset, context: context, keys: keys})
+	return id
 }
 
 func (ix *Index) appendRow(id signal.SeriesID, r shortRow) {
