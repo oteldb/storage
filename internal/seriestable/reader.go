@@ -19,6 +19,7 @@ type Reader struct {
 	run       *Run
 	ctx       context.Context //nolint:containedctx // Reader owns operation-local I/O and scratch.
 	raw       *seriesindex.RawReader
+	metric    *seriesindex.MetricDictionaryReader
 	budget    *readbudget.Budget
 	bytes     int64
 	streaming bool
@@ -52,6 +53,12 @@ func (r *Reader) LookupRaw(id signal.SeriesID) ([]byte, bool, error) {
 	if filter := r.run.idFilter; filter != nil && !filter.mayContain(id.Lo) {
 		return nil, false, nil
 	}
+	if r.run.Assigned() {
+		if id.Hi != 0 {
+			return nil, false, nil
+		}
+		return r.metricReader().Descriptor(signal.MetricSeriesID(id.Lo))
+	}
 	var ref int
 	var found bool
 	var raw []byte
@@ -77,6 +84,10 @@ func (r *Reader) LookupRaw(id signal.SeriesID) ([]byte, bool, error) {
 
 // HasID tests exact membership without touching any descriptor record.
 func (r *Reader) HasID(id signal.SeriesID) (bool, error) {
+	if r.run != nil && r.run.Assigned() {
+		_, found, err := r.LookupRaw(id)
+		return found, err
+	}
 	_, found, err := r.ordinalOf(id)
 	return found, err
 }
@@ -97,6 +108,16 @@ func (r *Reader) LookupOrdinal(id signal.SeriesID, ordinal uint32) ([]byte, erro
 	if err := r.ctx.Err(); err != nil {
 		return nil, err
 	}
+	if r.run.Assigned() {
+		entry, err := r.metricReader().IdentityAt(ordinal)
+		if err != nil {
+			return nil, err
+		}
+		if id.Hi != 0 || uint64(entry.ID) != id.Lo {
+			return nil, errors.Wrap(ErrCorrupt, "assigned descriptor ordinal mismatch")
+		}
+		return entry.Descriptor, nil
+	}
 	raw, meta, err := r.rawReader().LookupOrdinal(id, ordinal)
 	if err == nil && meta != (seriesindex.Metadata{}) {
 		err = errors.Wrap(ErrCorrupt, "descriptor sample metadata")
@@ -113,7 +134,7 @@ func (r *Reader) Close() error {
 	r.ids = nil
 	r.run.release()
 	r.budget.Release(r.bytes)
-	r.run, r.raw, r.ctx = nil, nil, nil
+	r.run, r.raw, r.metric, r.ctx = nil, nil, nil, nil
 	return nil
 }
 
@@ -122,6 +143,7 @@ type Iterator struct {
 	run    *Run
 	refs   postings.Postings
 	cursor *seriesindex.SeriesCursor
+	metric *seriesindex.MetricMatches
 	budget *readbudget.Budget
 	bytes  int64
 	id     signal.SeriesID
@@ -137,6 +159,18 @@ func (r *Run) Iterate(ctx context.Context) (*Iterator, error) { return r.Resolve
 func (r *Run) Resolve(ctx context.Context, matchers []fetch.Matcher) (*Iterator, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if r.Assigned() {
+		if err := r.acquire(); err != nil {
+			return nil, err
+		}
+		ctx = r.ReaderContext(ctx)
+		matches, err := r.metric.Resolve(ctx, matchers)
+		if err != nil {
+			r.release()
+			return nil, err
+		}
+		return &Iterator{run: r, metric: matches, ctx: ctx}, nil
 	}
 	count := int64(max(len(matchers), 1))
 	n := (count+3)*r.MaxPageBytes() + count*((int64(r.Count())+63)/64)*8 + 4096
@@ -175,6 +209,15 @@ func (it *Iterator) Next() bool {
 	if it.err = it.ctx.Err(); it.err != nil {
 		return false
 	}
+	if it.metric != nil {
+		if !it.metric.Next() {
+			it.err = it.metric.Err()
+			return false
+		}
+		entry := it.metric.At()
+		it.id, it.raw = signal.SeriesID{Lo: uint64(entry.ID)}, entry.Descriptor
+		return true
+	}
 	if !it.refs.Next() {
 		it.err = it.refs.Err()
 		return false
@@ -196,7 +239,12 @@ func (it *Iterator) Next() bool {
 func (it *Iterator) ID() signal.SeriesID { return it.id }
 
 // Ordinal returns the current descriptor's position in this immutable run.
-func (it *Iterator) Ordinal() uint32 { return uint32(it.refs.At().Lo) }
+func (it *Iterator) Ordinal() uint32 {
+	if it.metric != nil {
+		return it.metric.Ordinal()
+	}
+	return uint32(it.refs.At().Lo)
+}
 
 // Raw returns a descriptor borrowed until the next Next or Close.
 func (it *Iterator) Raw() []byte { return it.raw }
@@ -210,14 +258,22 @@ func (it *Iterator) Close() error {
 		return nil
 	}
 	it.run.release()
-	it.budget.Release(it.bytes)
-	it.run, it.refs, it.cursor, it.raw, it.ctx = nil, nil, nil, nil, nil
-	return nil
+	var err error
+	if it.metric != nil {
+		err = it.metric.Close()
+	} else {
+		it.budget.Release(it.bytes)
+	}
+	it.run, it.refs, it.cursor, it.metric, it.raw, it.ctx = nil, nil, nil, nil, nil, nil
+	return err
 }
 
 // StreamPages uses operation-local page buffers for ordered descriptor access.
 func (r *Reader) StreamPages() {
 	r.streaming = true
+	if r.metric != nil {
+		r.metric.StreamPages()
+	}
 	if r.raw != nil {
 		r.raw.StreamPages()
 	}
@@ -249,4 +305,14 @@ func (r *Reader) rawReader() *seriesindex.RawReader {
 		}
 	}
 	return r.raw
+}
+
+func (r *Reader) metricReader() *seriesindex.MetricDictionaryReader {
+	if r.metric == nil {
+		r.metric = r.run.MetricReader(r.ctx)
+		if r.streaming {
+			r.metric.StreamPages()
+		}
+	}
+	return r.metric
 }

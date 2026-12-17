@@ -132,30 +132,38 @@ func (b *walBatch) admit(
 	}
 
 	if !state.historical && limits.Overflow != nil && limits.MaxSeriesSoft > 0 && cardinality >= limits.MaxSeriesSoft {
-		ov := limits.Overflow(materialize())
-		oid := ov.Hash()
-		if k, ok := b.pos[oid]; ok {
-			b.add(k, ts, value, sf)
-		} else {
-			state := h.seriesState(oid)
-			a := walSeriesAcc{
-				buffer: state.buffer, priorNewest: state.newest, hadNewest: state.seen,
-				identityRef: state.ref, knownRef: state.known, historical: state.historical,
-			}
-			a.isNew = a.buffer == nil
-			if a.isNew {
-				a.register, a.series = !a.knownRef, ov
-			}
-			b.add(b.start(oid, a), ts, value, sf)
-		}
-
-		return admittedOverflow
+		return b.admitOverflow(h, ts, value, sf, limits.Overflow(materialize()), limits)
 	}
 
 	acc.register, acc.series = true, materialize()
 	b.addWithReset(b.start(id, acc), zero, ts, value, sf)
 
 	return admitted
+}
+
+func (b *walBatch) admitOverflow(h *head, ts int64, value, sf float64,
+	identity signal.Series, limits AppendLimits,
+) admitOutcome {
+	id, err := limits.overflowID(identity)
+	if err != nil {
+		b.lookupErr = err
+		return rejectCardinality
+	}
+	if k, found := b.pos[id]; found {
+		b.add(k, ts, value, sf)
+		return admittedOverflow
+	}
+	state := h.seriesState(id)
+	a := walSeriesAcc{
+		buffer: state.buffer, priorNewest: state.newest, hadNewest: state.seen,
+		identityRef: state.ref, knownRef: state.known, historical: state.historical,
+		isNew: state.buffer == nil,
+	}
+	if a.isNew {
+		a.register, a.series = !a.knownRef, identity
+	}
+	b.add(b.start(id, a), ts, value, sf)
+	return admittedOverflow
 }
 
 func (a *walSeriesAcc) admissionNewest() int64 {
@@ -227,6 +235,15 @@ func (e *Engine) flushBatchWALLocked(b *walBatch, everySeries bool) error {
 func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 	if b.lookupErr != nil {
 		return b.lookupErr
+	}
+	if e.cfg.AssignedMetricIDs {
+		if err := e.encodeAssignedBatch(b, everySeries); err != nil {
+			return err
+		}
+		if e.cfg.WAL != nil {
+			return e.cfg.WAL.WriteFrames(b.frames.Bytes())
+		}
+		return nil
 	}
 	view := b.encodingView(e.head, everySeries)
 	dictionary := e.compactWALDictionaryLocked(everySeries)

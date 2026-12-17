@@ -29,3 +29,7 @@ descriptor run. Forward lookups match the canonical 128-bit ID. Reverse lookups 
 cache or a bounded window over its validated fixed-width ID column, without reading descriptor
 pages. A value from one dictionary has meaning only within that dictionary. Sample parts still use
 canonical IDs.
+
+Assigned-ID runs bind the indexed metric dictionary to their manifest and
+cross-check its ordinal directory against a 64-bit column. They expose the
+same run leases and label predicates as canonical-hash runs.

@@ -252,6 +252,9 @@ type Options struct {
 	MetricPackedWAL bool
 	// MetricSeriesReferences enables compact metric indexes on separate-series catalogs.
 	MetricSeriesReferences bool
+	// MetricAssignedIDs enables stable 64-bit metric IDs on fresh durable catalogs.
+	// An existing catalog must be opened with the same setting.
+	MetricAssignedIDs bool
 	// MetricResidentHeadBytes overrides the disk-index resident head target per engine.
 	// Zero uses a share of the node budget in a cluster and 128 MiB otherwise.
 	// One atomic append may exceed the target; pressure flushes happen before subsequent writes.

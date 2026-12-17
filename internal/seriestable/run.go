@@ -30,6 +30,7 @@ type Run struct {
 	idFilter          *idRoutingFilter
 	part              *block.PartReader
 	index             *seriesindex.Index
+	metric            *seriesindex.MetricDictionary
 	mu                sync.Mutex
 	refs              int
 	closed            bool
@@ -73,16 +74,23 @@ func openRun(ctx context.Context, be backend.Backend, prefix string, cache *IDCa
 		}
 	}()
 	m := p.Manifest()
-	if len(m.Columns) != 1 || m.RowCount <= 0 || m.MinTime != 0 || m.MaxTime != 0 || m.Rollup != nil || m.BindingNonce == ([16]byte{}) {
+	if len(m.Columns) != 1 || m.RowCount <= 0 || m.Rollup != nil || m.BindingNonce == ([16]byte{}) {
 		return nil, errors.Wrap(ErrCorrupt, "metadata manifest schema")
 	}
+	if len(expected) == 1 && expected[0] != p.ManifestDigest() {
+		return nil, errors.Wrap(ErrCorrupt, "catalog manifest digest")
+	}
+	if m.RequiresAssignedMetricIDs() {
+		return openAssignedRun(ctx, be, prefix, p, cache)
+	}
+	if m.MinTime != 0 || m.MaxTime != 0 {
+		return nil, errors.Wrap(ErrCorrupt, "metadata manifest time range")
+	}
+
 	c := m.Columns[0]
 	if c.Name != IDColumn || c.Kind != block.KindInt128 || c.Codec != chunk.CodecID128 || c.Compress != compress.AlgorithmNone ||
 		c.Const || c.Blocked || !c.Checked || !c.HasSizing {
 		return nil, errors.Wrap(ErrCorrupt, "metadata ID column schema")
-	}
-	if len(expected) == 1 && expected[0] != p.ManifestDigest() {
-		return nil, errors.Wrap(ErrCorrupt, "catalog manifest digest")
 	}
 	indexBytes, err := requireObject(ctx, be, prefix+"/series-index", 0)
 	if err != nil {

@@ -47,7 +47,7 @@ func (p *partStreamWriter) openSamplePart(ctx context.Context) (*part, error) {
 		ctx = context.WithValue(ctx, compactSidxRootsKey{}, p.referencePlan.handles)
 	}
 	if r == nil {
-		return openPart(ctx, b, p.prefix, e.cfg.Obs.Corruption, e.readCompressors)
+		return e.openPart(ctx, p.prefix)
 	}
 	variable, shared, err := variableMetricSchema(r)
 	if err != nil {
@@ -64,7 +64,8 @@ func (p *partStreamWriter) openSamplePart(ctx context.Context) (*part, error) {
 func (p *partStreamWriter) openWrittenSampleIndex(ctx context.Context, b backend.Backend, r *block.PartReader) (partIndex, error) {
 	key := sidxKey(p.prefix)
 	n := len(p.runs)
-	if r.Manifest().RequiresMetricReferences() || !p.haveIndexCRC || n < indexPageEntries*2 || !backend.RangesNatively(ctx, b, key) {
+	if r.Manifest().RequiresMetricReferences() || r.Manifest().RequiresAssignedMetricIDs() ||
+		!p.haveIndexCRC || n < indexPageEntries*2 || !backend.RangesNatively(ctx, b, key) {
 		return openSamplePartIndex(ctx, b, p.prefix, r, p.e.cfg.Obs.Corruption)
 	}
 

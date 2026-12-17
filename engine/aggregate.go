@@ -84,7 +84,7 @@ func (e *Engine) AggregateRange(ctx context.Context, r fetch.Request) (map[signa
 
 	out := make(map[signal.SeriesID]SeriesAgg, len(ids))
 
-	for _, id := range ids {
+	for i, id := range ids {
 		var (
 			agg SeriesAgg
 			err error
@@ -101,6 +101,9 @@ func (e *Engine) AggregateRange(ctx context.Context, r fetch.Request) (map[signa
 		}
 
 		if agg.Rows > 0 {
+			if e.cfg.AssignedMetricIDs {
+				id = plan.series[i].Hash()
+			}
 			out[id] = agg
 		}
 	}
@@ -187,12 +190,15 @@ func (e *Engine) AggregateStep(ctx context.Context, r fetch.Request, step int64)
 	out := make(map[signal.SeriesID][]BucketAgg, len(ids))
 	grid := newStepGrid(plan, step)
 
-	for _, id := range ids {
+	for i, id := range ids {
 		if err := e.bucketSeries(ctx, plan, id, grid, safe); err != nil {
 			return nil, err
 		}
 
 		if buckets := grid.collect(nil); len(buckets) > 0 {
+			if e.cfg.AssignedMetricIDs {
+				id = plan.series[i].Hash()
+			}
 			out[id] = buckets
 		}
 	}

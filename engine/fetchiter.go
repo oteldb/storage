@@ -25,9 +25,10 @@ import (
 // the pooled plan buffers, and the fetch's span/profile/metric accounting (which counts what was
 // actually consumed — a consumer that stops early records fewer rows). It is idempotent.
 type fetchIter struct {
-	e    *Engine
-	plan *enginePlan
-	i    int
+	e     *Engine
+	plan  *enginePlan
+	order []exportedMetricSeries
+	i     int
 
 	recycle bool // Request.Recycle: hand out pooled result buffers with a release hook
 
@@ -61,6 +62,9 @@ func (it *fetchIter) Next(ctx context.Context) (*fetch.Batch, error) {
 	for it.i < len(p.ids) {
 		i := it.i
 		it.i++
+		if it.order != nil {
+			i = it.order[i].index
+		}
 
 		id := p.ids[i]
 
@@ -99,7 +103,11 @@ func (it *fetchIter) Next(ctx context.Context) (*fetch.Batch, error) {
 			continue
 		}
 
-		b := &fetch.Batch{ID: id, Series: p.series[i], Timestamps: ts, Values: values, ScaleFactors: sf}
+		exported := id
+		if it.order != nil {
+			exported = it.order[it.i-1].id
+		}
+		b := &fetch.Batch{ID: exported, Series: p.series[i], Timestamps: ts, Values: values, ScaleFactors: sf}
 		b.AmbiguousRollup = p.noteAmbiguous(it.ctx, &m) //nolint:contextcheck // the fetch's own span, as above
 		if it.recycle {
 			b.SetRelease(it.e.recycle) // caller will Release to recycle the ts/value buffers

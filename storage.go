@@ -1361,6 +1361,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		PressureGenerations:       s.opts.MetricPressureGenerations,
 		SeparateSeries:            separateSeries,
 		MetricSeriesReferences:    s.opts.MetricSeriesReferences,
+		AssignedMetricIDs:         s.opts.MetricAssignedIDs,
 		SharedSeriesBackend:       separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
 		PrivateSeriesBackend:      separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend,
 		RepairSeriesRoot:          s.descriptorRepairerFor(tid, prefix),
@@ -1396,21 +1397,35 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 	}
 	s.opts.applyMetricIngestionDefaults(&cfg)
 	e := engine.New(cfg)
-	if loadPrivate {
-		if err := e.LoadPartsUnclaimed(ctx); err != nil {
-			if autoHead {
-				s.metricHeadEngines.Add(-1)
-			}
-			//nolint:contextcheck // Releasing this WAL handle performs no context-dependent work.
-			return nil, errors.Join(err, e.CloseWAL())
+	if err := s.loadNewMetricEngine(ctx, e, tid, cfg.AssignedMetricIDs, loadPrivate); err != nil {
+		if autoHead {
+			s.metricHeadEngines.Add(-1)
 		}
-		if e.PartCount() > 0 {
-			s.noteReadGap(signal.Metric, tid, metricPartsMax(e))
-		}
+		//nolint:contextcheck // Releasing this WAL handle performs no context-dependent work.
+		return nil, errors.Join(err, e.CloseWAL())
 	}
 	s.tenants[tid] = e
 
 	return e, nil
+}
+
+func (s *Storage) loadNewMetricEngine(ctx context.Context, e *engine.Engine, tid signal.TenantID,
+	assigned, private bool,
+) error {
+	switch {
+	case private:
+		if err := e.LoadPartsUnclaimed(ctx); err != nil {
+			return err
+		}
+		if e.PartCount() > 0 {
+			s.noteReadGap(signal.Metric, tid, metricPartsMax(e))
+		}
+	case assigned && s.opts.ReadOnly:
+		return e.LoadPartsReadOnly(ctx)
+	case assigned:
+		return e.LoadParts(ctx)
+	}
+	return nil
 }
 
 // metricHeadTarget leaves space for every possible local shard of the first tenant.

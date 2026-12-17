@@ -212,6 +212,8 @@ type Config struct {
 	SeparateSeries bool
 	// MetricSeriesReferences assigns 64-bit ranges on separate-series engines.
 	MetricSeriesReferences bool
+	// AssignedMetricIDs uses stable 64-bit IDs on a fresh separate-series catalog.
+	AssignedMetricIDs bool
 	// SharedSeriesBackend permits separate series with fenced ownership on a shared durable backend.
 	SharedSeriesBackend bool
 	// PrivateSeriesBackend permits separate series with descriptor-aware part mirroring.
@@ -263,6 +265,9 @@ type Engine struct {
 	compactMetricMetadata bool
 	metricFeatures        bucketindex.MetricFeature
 	metricRefHighWater    bucketindex.MetricSeriesRef
+	assignedHighWater     atomic.Uint64
+	assignedReady         atomic.Bool
+	assignedAliases       map[signal.MetricSeriesID][]signal.MetricSeriesID
 	metricSeriesRanges    []bucketindex.MetricSeriesRange
 	pendingMetricRanges   []bucketindex.MetricSeriesRange
 	pendingMetricRefMark  bucketindex.MetricSeriesRef
@@ -516,7 +521,7 @@ func New(cfg Config) *Engine {
 		e.recentMin = maxInt64
 	}
 
-	if (cfg.WAL != nil || cfg.AsyncPressureFlush && cfg.DiskSeries) && cfg.Term == nil && cfg.WriterID == "" {
+	if !cfg.AssignedMetricIDs && (cfg.WAL != nil || cfg.AsyncPressureFlush && cfg.DiskSeries) && cfg.Term == nil && cfg.WriterID == "" {
 		e.parallel = &parallelHead{}
 		e.enableRetainedRegistry()
 		e.mu.EnableSharedWriters()
@@ -530,6 +535,11 @@ const metricSignal = "metric"
 // Append ingests one sample for series s, logging to the WAL when durable. It returns
 // whether the sample was accepted (false ⇒ rejected as out-of-order beyond the window).
 func (e *Engine) Append(s signal.Series, ts int64, value float64) (bool, error) {
+	if e.cfg.AssignedMetricIDs {
+		result, err := e.AppendBatch([]signal.SeriesID{{}}, []int64{ts}, []float64{value}, nil,
+			func(int) signal.Series { return s }, AppendLimits{})
+		return result.Accepted > 0, err
+	}
 	if err := e.refuseWrite(); err != nil {
 		return false, err
 	}
@@ -591,6 +601,9 @@ func (e *Engine) AppendBatch(
 
 	if err := e.flushResidentHead(); err != nil {
 		return AppendResult{}, err
+	}
+	if e.cfg.AssignedMetricIDs {
+		return e.appendAssignedBatch(ts, values, sf, materialize, limits)
 	}
 	eligible := (e.cfg.WAL != nil || e.parallel != nil) && (limits.Overflow == nil || limits.MaxSeriesSoft <= 0) &&
 		len(ids) >= minPreparedBatchSamples && len(ids) <= maxPreparedBatchSamples
@@ -1561,7 +1574,7 @@ func (e *Engine) Reset(ctx context.Context) error {
 			return err
 		})
 		if err == nil {
-			err = e.validateSeriesCatalog(ix)
+			err = e.validateMetricIDCatalog(ix, backend.VersionAbsent)
 		}
 		if err != nil {
 			e.mu.Unlock()

@@ -39,7 +39,12 @@ func WriteMetricDictionary(dst io.Writer, identities []MetricIdentity) error {
 
 // WriteIndexedMetricDictionary adds typed-label postings to an assigned-ID dictionary.
 func WriteIndexedMetricDictionary(dst io.Writer, identities []MetricIdentity) error {
-	return writeMetricRun(dst, identities, signal.MetricFingerprint, true)
+	return WriteMetricDictionaryBound(dst, identities, [32]byte{})
+}
+
+// WriteMetricDictionaryBound binds an indexed dictionary to its immutable manifest.
+func WriteMetricDictionaryBound(dst io.Writer, identities []MetricIdentity, parent [32]byte) error {
+	return writeBoundMetricRun(dst, identities, signal.MetricFingerprint, true, parent)
 }
 
 type metricAlias struct {
@@ -51,11 +56,18 @@ func writeMetricDictionary(dst io.Writer, identities []MetricIdentity, fingerpri
 }
 
 func writeMetricRun(dst io.Writer, identities []MetricIdentity, fingerprint func([]byte) signal.MetricSeriesID, indexed bool) error {
+	return writeBoundMetricRun(dst, identities, fingerprint, indexed, [32]byte{})
+}
+
+func writeBoundMetricRun(dst io.Writer, identities []MetricIdentity, fingerprint func([]byte) signal.MetricSeriesID,
+	indexed bool, parent [32]byte,
+) error {
 	if uint64(len(identities)) > math.MaxUint32 {
 		return errors.New("seriesindex: too many metric identities")
 	}
 	w := NewTableWriter(dst)
 	w.flags = metricDictionaryFlag
+	w.parentDigest = parent
 	var aliases []metricAlias
 	var last signal.MetricSeriesID
 	for _, entry := range identities {
@@ -113,8 +125,13 @@ func OpenMetricDictionary(ctx context.Context, be backend.Backend, key string) (
 	return &MetricDictionary{table: t}, nil
 }
 
-// MaxPageBytes bounds the scratch for one cursor over the dictionary.
-func (d *MetricDictionary) MaxPageBytes() int64 { return d.table.MaxPageBytes() }
+// PostingIndex exposes the label sections of an indexed dictionary.
+func (d *MetricDictionary) PostingIndex() (*Index, error) {
+	if d.table.flags&metricPostingsFlag == 0 {
+		return nil, errors.Wrap(ErrUnsupportedVersion, "metric dictionary has no label postings")
+	}
+	return &Index{table: d.table, count: d.table.seriesCount}, nil
+}
 
 // MetricDictionaryReader borrows an immutable run with reusable lookup cursors.
 type MetricDictionaryReader struct {
@@ -125,6 +142,14 @@ type MetricDictionaryReader struct {
 func (d *MetricDictionary) Reader(ctx context.Context) *MetricDictionaryReader {
 	return &MetricDictionaryReader{ids: d.table.Cursor(ctx), aliases: d.table.Cursor(ctx)}
 }
+
+// StreamPages uses writable page scratch for sequential reads.
+func (r *MetricDictionaryReader) StreamPages() {
+	r.ids.streaming, r.aliases.streaming = true, true
+}
+
+// MaxPageBytes bounds the scratch for one cursor over the dictionary.
+func (d *MetricDictionary) MaxPageBytes() int64 { return d.table.MaxPageBytes() }
 
 // Descriptor borrows the canonical descriptor until the reader's next lookup.
 func (r *MetricDictionaryReader) Descriptor(id signal.MetricSeriesID) ([]byte, bool, error) {
