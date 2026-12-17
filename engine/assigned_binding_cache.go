@@ -15,6 +15,19 @@ type assignedBindingCache struct {
 	misses  atomic.Int64
 }
 
+const maxAssignedBindingCacheBytes = 1 << 30
+
+func assignedBindingCacheBudget(seriesBytes, processBytes int64) int64 {
+	if seriesBytes <= 0 {
+		return 0
+	}
+	limit := 2 * min(seriesBytes, maxAssignedBindingCacheBytes/2)
+	if processBytes > 0 {
+		limit = min(limit, processBytes/8)
+	}
+	return limit
+}
+
 func newAssignedBindingCache(limit int64) *assignedBindingCache {
 	entries := series.NewLookupMap[signal.MetricSeriesID](limit,
 		[]byte("instance"), []byte("cpu"), []byte("mode"), []byte("device"),

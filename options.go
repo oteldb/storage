@@ -263,7 +263,9 @@ type Options struct {
 	MetricRetainedHeadIdentityBytes int64
 	// MetricSeriesCacheBytes bounds the historical ID/watermark cache per metric engine.
 	// Separate metadata mode shares this budget with retained sorted identity IDs.
-	// Zero uses 512 MiB, allocated on demand; negative disables the cache.
+	// Standalone assigned IDs use a separate binding cache limited to twice this budget,
+	// 1 GiB and one eighth of the process memory limit.
+	// Zero uses 512 MiB, allocated on demand; negative disables both caches.
 	MetricSeriesCacheBytes int64
 
 	// FlushInterval is the periodic cadence for flushing heads and running compaction and

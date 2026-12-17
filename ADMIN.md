@@ -123,9 +123,11 @@ the historical ID/watermark cache per engine (512 MiB default, allocated on dema
 The `storage_cache_bytes`, `storage_cache_requests_total` and `storage_cache_evictions_total`
 instruments expose it as `cache="metric_series_history"`, with the tenant and shard labels.
 Standalone assigned-ID engines report exact descriptor binding reuse as
-`cache="metric_assigned_binding"` with the same labels. The binding cache uses one sixteenth of
-the configured series-cache budget from the descriptor verification allowance. The map shares
-descriptor templates and interned values under that same allowance.
+`cache="metric_assigned_binding"` with the same labels. The separate per-engine binding cache is
+limited to the smallest of 1 GiB, twice the configured series-cache budget, and one eighth of
+the process memory limit when known. A negative series-cache budget disables it. Standalone
+assigned-ID engines use half of the usual allowance for verified ID membership. The binding map
+shares descriptor templates and interned values.
 Lookup and eviction counters survive cache replacement. Catalog invalidation is separate from eviction.
 `IdentityBytes` includes its retained bytes and the Bloom filter, but head pressure excludes them
 because flushing cannot reclaim them. Ordinary flushes and replica refreshes of an unchanged

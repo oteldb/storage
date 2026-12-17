@@ -21,6 +21,7 @@ import (
 	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/diskguard"
 	"github.com/oteldb/storage/internal/engineguard"
+	"github.com/oteldb/storage/internal/memlimit"
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/internal/repair"
 	"github.com/oteldb/storage/internal/replbatch"
@@ -199,8 +200,10 @@ type Config struct {
 	RetainedHeadIdentityBytes int64
 	// SeriesCacheBytes bounds historical ID/watermark cache memory per disk-indexed engine.
 	// SeparateSeries reserves one eighth each for sorted IDs and verified ID membership;
-	// the rest holds watermarks.
-	// Zero uses 512 MiB, allocated on demand; negative disables the cache.
+	// the rest holds watermarks. Standalone assigned-ID mode uses half its verified-ID
+	// allowance and a separate descriptor binding cache capped at twice SeriesCacheBytes,
+	// 1 GiB and one eighth of the process memory limit.
+	// Zero uses 512 MiB, allocated on demand; negative disables both caches.
 	SeriesCacheBytes int64
 	// SeriesContexts shares bounded immutable resource/scope payloads across engines.
 	// The caller owns its separate memory budget; nil keeps per-engine ownership.
@@ -504,9 +507,9 @@ func newEngine(cfg Config, ids64 bool) *Engine {
 		e.seriesIDs = seriestable.NewIDCache(cfg.SeriesCacheBytes / 8)
 		verificationBytes := cfg.SeriesCacheBytes / 8
 		if e.standaloneAssignedHeads() {
-			e.assignedBindings = newAssignedBindingCache(verificationBytes / 2)
+			e.assignedBindings = newAssignedBindingCache(assignedBindingCacheBudget(cfg.SeriesCacheBytes, memlimit.Bytes()))
 			if e.assignedBindings != nil {
-				verificationBytes -= e.assignedBindings.limit
+				verificationBytes /= 2
 			}
 		}
 		e.verifiedIdentities = newVerifiedIdentityCache(verificationBytes)

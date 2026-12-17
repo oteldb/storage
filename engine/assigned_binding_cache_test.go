@@ -23,3 +23,22 @@ func TestAssignedBindingCacheExactProof(t *testing.T) {
 	require.Zero(t, cache.lookup(1, fingerprint, raw))
 	require.Zero(t, cache.sizeBytes())
 }
+
+func TestAssignedBindingCacheBudget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                      string
+		series, process, expected int64
+	}{
+		{"tested default at 14 GiB", 512 << 20, 14 << 30, 1 << 30},
+		{"small node", 512 << 20, 1 << 30, 128 << 20},
+		{"smaller series cache", 64 << 20, 14 << 30, 128 << 20},
+		{"unknown process limit", 512 << 20, 0, 1 << 30},
+		{"series cache disabled", -1, 14 << 30, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.expected, assignedBindingCacheBudget(tc.series, tc.process))
+		})
+	}
+}
