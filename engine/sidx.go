@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"hash/crc32"
+	"math"
 	"sync/atomic"
 
 	"github.com/go-faster/errors"
@@ -130,7 +131,9 @@ func parseSeriesIndex(data []byte, checkCRC bool) (entries []byte, numSeries, to
 		return nil, 0, 0, errors.Wrap(errSidxCorrupt, "magic")
 	}
 
-	if body[4] != sidxVersion && body[4] != sidxSingletonVersion && body[4] != sidxPackedRowsVersion {
+	switch body[4] {
+	case sidxVersion, sidxSingletonVersion, sidxPackedRowsVersion, sidxAssignedVersion:
+	default:
 		return nil, 0, 0, errors.Wrap(errSidxCorrupt, "version")
 	}
 
@@ -167,6 +170,15 @@ func parseSeriesIndex(data []byte, checkCRC bool) (entries []byte, numSeries, to
 		}
 		width = sidxIDBytes
 	}
+	if body[4] == sidxAssignedVersion {
+		if n == 0 || n > total || total > math.MaxUint32 {
+			return nil, 0, 0, errors.Wrap(errSidxCorrupt, "invalid assigned series counts")
+		}
+		width = sidxAssignedEntryBytes
+		if n == total {
+			width = sidxAssignedIDBytes
+		}
+	}
 	if n > uint64(len(rest))/width || total > uint64(maxInt) {
 		return nil, 0, 0, errors.Wrap(errSidxCorrupt, "entry count")
 	}
@@ -186,6 +198,9 @@ func sidxEntryID(entries []byte, k int) signal.SeriesID {
 }
 
 func sidxIDAt(entries []byte, k, width int) signal.SeriesID {
+	if width == sidxAssignedIDBytes || width == sidxAssignedEntryBytes {
+		return signal.SeriesID{Lo: binary.BigEndian.Uint64(entries[k*width:])}
+	}
 	e := (*[sidxIDBytes]byte)(entries[k*width:])
 	return signal.SeriesID{Hi: binary.BigEndian.Uint64(e[:8]), Lo: binary.BigEndian.Uint64(e[8:])}
 }
@@ -220,6 +235,7 @@ type pagedIndex struct {
 	first, last signal.SeriesID
 	bounded     bool
 	singletons  bool
+	assigned    bool
 	packedRows  sidxRowLayout
 	compact     []*compactSidxReader
 
@@ -256,8 +272,9 @@ func (p *pagedIndex) entries(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 
+	singletons := data[4] == sidxSingletonVersion || data[4] == sidxAssignedVersion && n == total
 	if n != p.n || total != p.total || [4]byte(data[len(data)-4:]) != p.crc ||
-		(data[4] == sidxSingletonVersion) != p.singletons ||
+		singletons != p.singletons || (data[4] == sidxAssignedVersion) != p.assigned ||
 		(data[4] == sidxPackedRowsVersion) != p.packedRows.enabled() {
 		return nil, errors.Wrap(errSidxCorrupt, "reload mismatch")
 	}
@@ -286,6 +303,9 @@ func (p *pagedIndex) drop() {
 
 // search returns the entry index of id, or (0, false).
 func (p *pagedIndex) search(entries []byte, id signal.SeriesID) (int, bool) {
+	if p.assigned {
+		return searchAssignedSidx(entries, p.n, p.entryWidth(), id)
+	}
 	lo, hi := 0, p.n
 	width := p.entryWidth()
 	for lo < hi {
@@ -322,11 +342,20 @@ func (p *pagedIndex) entryAt(entries []byte, k, width int) *[sidxIDBytes]byte {
 }
 
 func (p *pagedIndex) idAt(entries []byte, k int) signal.SeriesID {
+	if p.assigned {
+		return sidxIDAt(entries, k, p.entryWidth())
+	}
 	entry := p.entryAt(entries, k, p.entryWidth())
 	return signal.SeriesID{Hi: binary.BigEndian.Uint64(entry[:8]), Lo: binary.BigEndian.Uint64(entry[8:])}
 }
 
 func (p *pagedIndex) entryWidth() int {
+	if p.assigned {
+		if p.singletons {
+			return sidxAssignedIDBytes
+		}
+		return sidxAssignedEntryBytes
+	}
 	if p.singletons || p.packedRows.enabled() {
 		return sidxIDBytes
 	}
@@ -348,10 +377,17 @@ func (p *pagedIndex) rangeAt(entries []byte, k int) rowRange {
 	}
 	end := p.total
 	if k+1 < p.n {
-		end = sidxEntryStart(entries, k+1)
+		end = p.flatStartAt(entries, k+1)
 	}
 
-	return rowRange{start: sidxEntryStart(entries, k), end: end}
+	return rowRange{start: p.flatStartAt(entries, k), end: end}
+}
+
+func (p *pagedIndex) flatStartAt(entries []byte, k int) int {
+	if p.assigned {
+		return int(binary.BigEndian.Uint32(entries[k*sidxAssignedEntryBytes+sidxAssignedIDBytes:]))
+	}
+	return sidxEntryStart(entries, k)
 }
 
 // validSidxEntries checks the invariants every derived row range relies on — ids strictly
@@ -409,8 +445,8 @@ func openPagedIndex(
 	ctx context.Context, b backend.Backend, prefix string, manifestRows int, corrupt *obs.Corruption,
 ) (*pagedIndex, bool) {
 	index, err := loadPagedIndex(ctx, b, prefix, manifestRows)
-	if err == nil && index.packedRows.enabled() {
-		err = errors.Wrap(errSidxCorrupt, "packed index without primary manifest")
+	if err == nil && (index.packedRows.enabled() || index.assigned) {
+		err = errors.Wrap(errSidxCorrupt, "index requires primary manifest")
 	}
 	if errors.Is(err, errSidxCorrupt) {
 		corrupt.Detected(ctx, "series_index", obs.CorruptTolerated)
@@ -442,14 +478,17 @@ func loadPagedIndex(ctx context.Context, b backend.Backend, prefix string, manif
 	var layout sidxRowLayout
 	var maxRows int
 	var valid bool
-	if data[4] == sidxPackedRowsVersion {
+	switch data[4] {
+	case sidxPackedRowsVersion:
 		layout, err = readSidxRowLayout(ents, n, total)
 		if err != nil {
 			return nil, err
 		}
 		maxRows, valid = layout.validate(ents, n, total)
 		layout.dir = bytes.Clone(layout.dir)
-	} else {
+	case sidxAssignedVersion:
+		maxRows, valid = assignedRunBounds(ents, n, total)
+	default:
 		maxRows, valid = sidxRunBounds(ents, n, total)
 	}
 	if !valid {
@@ -460,7 +499,8 @@ func loadPagedIndex(ctx context.Context, b backend.Backend, prefix string, manif
 
 	p := &pagedIndex{
 		be: b, key: key, n: n, maxRows: maxRows, total: total, keep: !viewer,
-		singletons: data[4] == sidxSingletonVersion, packedRows: layout,
+		singletons: data[4] == sidxSingletonVersion || data[4] == sidxAssignedVersion && n == total,
+		assigned:   data[4] == sidxAssignedVersion, packedRows: layout,
 		crc: [4]byte(data[len(data)-4:]), offset: int64(len(data) - 4 - len(ents)),
 	}
 	if n > 0 {

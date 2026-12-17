@@ -77,7 +77,7 @@ func (p *pagedIndex) lookupPositionCursor(
 		return 0, rowRange{}, false, err
 	}
 
-	local := pagedIndex{n: n, total: p.total, singletons: p.singletons}
+	local := pagedIndex{n: n, total: p.total, singletons: p.singletons, assigned: p.assigned}
 	k, ok := local.search(data, id)
 	if !ok {
 		return 0, rowRange{}, false, nil
@@ -87,9 +87,9 @@ func (p *pagedIndex) lookupPositionCursor(
 	}
 	end := p.total
 	if k+1 < readN {
-		end = sidxEntryStart(data, k+1)
+		end = p.flatStartAt(data, k+1)
 	}
-	return start + k, rowRange{start: sidxEntryStart(data, k), end: end}, true, nil
+	return start + k, rowRange{start: p.flatStartAt(data, k), end: end}, true, nil
 }
 
 func (p *pagedIndex) pageStart(id signal.SeriesID, pageEntries int) int {

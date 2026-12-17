@@ -492,6 +492,10 @@ func openPart(
 	if err != nil {
 		return nil, err
 	}
+	if r.Manifest().RequiresAssignedMetricIDs() {
+		_ = r.Close()
+		return nil, errors.Wrap(block.ErrCorrupt, "assigned metric part requires an assigned-ID engine")
+	}
 	variable, shared, err := variableMetricSchema(r)
 	if err != nil {
 		_ = r.Close()
@@ -574,6 +578,9 @@ func openPrimarySeriesIndex(ctx context.Context, b backend.Backend, prefix strin
 	}
 	if err != nil {
 		return partIndex{}, err
+	}
+	if paged.assigned != r.Manifest().RequiresAssignedMetricIDs() {
+		return partIndex{}, errors.Wrap(block.ErrCorrupt, "manifest and assigned series index disagree")
 	}
 	keep := false
 	defer func() {
