@@ -260,8 +260,8 @@ func (e *Engine) installSeriesSnapshotLocked(next *seriesSnapshot, retired []buc
 }
 
 func (e *Engine) validateSeparateSeries() error {
-	if e.cfg.AssignedMetricIDs && (!e.cfg.SeparateSeries || e.cfg.PackedWAL || e.cfg.MetricSeriesReferences || e.cfg.Term != nil) {
-		return errors.New("engine: assigned metric IDs require standalone separate series")
+	if e.cfg.AssignedMetricIDs && (!e.cfg.SeparateSeries || e.cfg.PackedWAL || e.cfg.MetricSeriesReferences) {
+		return errors.New("engine: assigned metric IDs require separate series without legacy reference formats")
 	}
 
 	if e.cfg.MetricSeriesReferences && !e.cfg.SeparateSeries {

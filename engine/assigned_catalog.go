@@ -31,6 +31,35 @@ func (e *Engine) initializeAssignedCatalog(ctx context.Context, mode loadMode) e
 			return err
 		}
 	}
-	e.assignedReady.Store(e.metricFeatures&bucketindex.MetricFeatureAssignedIDs != 0)
+	// A fresh replica can receive an assigned head before the owner publishes parts.
+	e.assignedReady.Store(e.cfg.Term != nil || e.metricFeatures&bucketindex.MetricFeatureAssignedIDs != 0)
 	return nil
+}
+
+// prepareAssignedPrimary closes the writer-tenure fence before assigning IDs.
+func (e *Engine) prepareAssignedPrimary(ctx context.Context) error {
+	if e.cfg.Term == nil {
+		return nil
+	}
+	e.mu.RLock()
+	term := e.term()
+	established := e.established == term
+	e.mu.RUnlock()
+	if term == 0 {
+		return errors.Wrap(bucketindex.ErrSuperseded, "no assigned metric writer tenure")
+	}
+	if established {
+		return nil
+	}
+	return e.establishTenure(ctx)
+}
+
+func (e *Engine) checkAssignedTenure(term uint64) error {
+	if e.cfg.Term == nil {
+		return nil
+	}
+	if term == 0 || term < e.assignedReplicaTerm {
+		return errors.Wrap(bucketindex.ErrSuperseded, "assigned metric writer tenure replaced")
+	}
+	return e.tenureLocked(term)
 }

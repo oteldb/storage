@@ -19,23 +19,24 @@ func assignedKey(id signal.MetricSeriesID) signal.SeriesID { return signal.Serie
 // of the staged WAL and head, so rejected or failed samples publish no binding.
 func (e *Engine) resolveAssigned(ctx context.Context, s signal.Series, raw []byte) (signal.SeriesID, error) {
 	fingerprint := signal.MetricFingerprint(raw)
-	primary := assignedKey(fingerprint)
-	current, occupied := e.assignedIdentity(primary)
-	if occupied && current.Equal(s) {
-		return primary, nil
-	}
-	for _, alias := range e.assignedAliases[fingerprint] {
-		id := assignedKey(alias)
-		if current, ok := e.assignedIdentity(id); ok && current.Equal(s) {
-			return id, nil
-		}
+	current, occupied := e.assignedHeadBinding(fingerprint, s, raw)
+	if current.Lo != 0 {
+		return current, nil
 	}
 	historical, occupied, err := e.lookupAssigned(ctx, fingerprint, raw, occupied)
-	if err != nil || historical != 0 {
-		return assignedKey(historical), err
+	if err != nil {
+		return signal.SeriesID{}, err
+	}
+	if historical != 0 {
+		id := assignedKey(historical)
+		if equal, present := e.matchAssignedIdentity(id, s, raw); present && !equal {
+			return signal.SeriesID{}, errors.Wrap(wal.ErrCorrupt, "historical assigned metric ID conflicts with the head")
+		}
+		return id, e.preloadOneDiskSeriesLocked(id)
 	}
 	if !occupied {
-		return primary, nil
+		id := assignedKey(fingerprint)
+		return id, e.preloadOneDiskSeriesLocked(id)
 	}
 
 	mark := e.assignedHighWater.Load()
@@ -44,7 +45,23 @@ func (e *Engine) resolveAssigned(ctx context.Context, s signal.Series, raw []byt
 	}
 	id := max(signal.MetricCollisionBit, signal.MetricSeriesID(mark)+1)
 	e.noteAssignedAlias(fingerprint, id)
-	return assignedKey(id), nil
+	key := assignedKey(id)
+	return key, e.preloadOneDiskSeriesLocked(key)
+}
+
+func (e *Engine) assignedHeadBinding(fingerprint signal.MetricSeriesID, s signal.Series, raw []byte) (signal.SeriesID, bool) {
+	primary := assignedKey(fingerprint)
+	equal, occupied := e.matchAssignedIdentity(primary, s, raw)
+	if equal {
+		return primary, occupied
+	}
+	for _, alias := range e.assignedAliases[fingerprint] {
+		id := assignedKey(alias)
+		if equal, _ := e.matchAssignedIdentity(id, s, raw); equal {
+			return id, occupied
+		}
+	}
+	return signal.SeriesID{}, occupied
 }
 
 func (e *Engine) lookupAssigned(ctx context.Context, fingerprint signal.MetricSeriesID, raw []byte,
@@ -54,27 +71,36 @@ func (e *Engine) lookupAssigned(ctx context.Context, fingerprint signal.MetricSe
 		return 0, occupied, nil
 	}
 	for _, root := range e.seriesTable.roots {
-		reader := root.run.MetricReader(ctx)
-		id, found, err := reader.Lookup(raw)
-		if err != nil || found {
-			return id, true, err
-		}
-		if occupied {
+		if root.run.CollisionHighWater() == 0 && !root.run.MayContainID(assignedKey(fingerprint)) {
 			continue
 		}
-		_, occupied, err = reader.Descriptor(fingerprint)
-		if err != nil {
-			return 0, false, err
+		reader := root.run.MetricReader(ctx)
+		id, taken, err := reader.Probe(fingerprint, raw)
+		if err != nil || id != 0 {
+			return id, true, err
 		}
+		occupied = occupied || taken
 	}
 	return 0, occupied, nil
 }
 
-func (e *Engine) assignedIdentity(id signal.SeriesID) (signal.Series, bool) {
+func (e *Engine) matchAssignedIdentity(id signal.SeriesID, s signal.Series, raw []byte) (equal, present bool) {
 	if k, found := e.walB.pos[id]; found && e.walB.accs[k].register {
-		return e.walB.accs[k].series, true
+		return e.walB.accs[k].series.Equal(s), true
 	}
-	return e.head.getIdentity(id)
+	for head := e.head; head != nil; head = head.frozen {
+		ref, found := head.series.Ref(id)
+		if !found {
+			continue
+		}
+		view := head.series.View()
+		if encoded := view.EncodedDescriptor(int(ref)); encoded != nil {
+			return bytes.Equal(encoded, raw), true
+		}
+		var scratch [512]byte
+		return bytes.Equal(view.AppendCanonical(scratch[:0], int(ref)), raw), true
+	}
+	return false, false
 }
 
 func (e *Engine) noteAssignedAlias(fingerprint, id signal.MetricSeriesID) {
@@ -94,16 +120,26 @@ func (e *Engine) noteAssignedAlias(fingerprint, id signal.MetricSeriesID) {
 func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 	materialize func(int) signal.Series, limits AppendLimits,
 ) (AppendResult, error) {
+	ctx := context.Background()
+	if err := e.prepareAssignedPrimary(ctx); err != nil {
+		return AppendResult{}, err
+	}
 	e.mu.LockWriter()
 	defer e.mu.UnlockWriter()
+	term := e.term()
+	if err := e.checkAssignedTenure(term); err != nil {
+		return AppendResult{}, err
+	}
 	if err := e.flushResidentHeadLocked(); err != nil {
+		return AppendResult{}, err
+	}
+	if err := e.checkDiskAdmissionLocked(); err != nil {
 		return AppendResult{}, err
 	}
 	defer e.clearDiskPendingLocked()
 
 	batch := e.walB
 	defer batch.reset()
-	ctx := context.Background()
 	limits = e.assignedOverflowLimits(ctx, limits)
 	var result AppendResult
 	var raw []byte
@@ -113,9 +149,6 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 		raw = s.AppendHashInput(raw[:0])
 		id, err := e.resolveAssigned(ctx, s, raw)
 		if err != nil {
-			return AppendResult{}, err
-		}
-		if err := e.preloadOneDiskSeriesLocked(id); err != nil {
 			return AppendResult{}, err
 		}
 		weight := 1.0
@@ -129,6 +162,9 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 	if err := e.flushWALLocked(false); err != nil {
 		return AppendResult{}, err
 	}
+	if err := e.checkAssignedTenure(term); err != nil {
+		return AppendResult{}, err
+	}
 	batch.apply(e.head)
 	return result, nil
 }
@@ -136,11 +172,7 @@ func (e *Engine) appendAssignedBatch(ts []int64, values, weights []float64,
 func (e *Engine) assignedOverflowLimits(ctx context.Context, limits AppendLimits) AppendLimits {
 	if limits.Overflow != nil {
 		limits.resolveOverflow = func(s signal.Series) (signal.SeriesID, error) {
-			id, err := e.resolveAssigned(ctx, s, s.AppendHashInput(nil))
-			if err == nil {
-				err = e.preloadOneDiskSeriesLocked(id)
-			}
-			return id, err
+			return e.resolveAssigned(ctx, s, s.AppendHashInput(nil))
 		}
 	}
 	return limits
@@ -218,8 +250,19 @@ func (e *Engine) assignedReplayHandlers(ctx context.Context, h wal.Handlers) wal
 
 func (e *Engine) checkAssignedBinding(ctx context.Context, id signal.MetricSeriesID, s signal.Series, raw []byte) error {
 	key := assignedKey(id)
-	if current, ok := e.assignedIdentity(key); ok && !current.Equal(s) {
+	if equal, present := e.matchAssignedIdentity(key, s, raw); present && !equal {
 		return errors.Wrap(wal.ErrCorrupt, "conflicting assigned metric descriptor")
+	}
+	fingerprint := signal.MetricFingerprint(raw)
+	if prior, _ := e.assignedHeadBinding(fingerprint, s, raw); prior.Lo != 0 && prior != key {
+		return errors.Wrap(wal.ErrCorrupt, "assigned metric descriptor changed ID")
+	}
+	if e.seriesTable != nil {
+		if prior, _, err := e.lookupAssigned(ctx, fingerprint, raw, false); err != nil {
+			return err
+		} else if prior != 0 && prior != id {
+			return errors.Wrap(wal.ErrCorrupt, "published metric descriptor changed ID")
+		}
 	}
 	if _, err := e.seriesTable.lookup(ctx, key, func(known []byte) error {
 		if !bytes.Equal(known, raw) {

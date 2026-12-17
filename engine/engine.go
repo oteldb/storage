@@ -267,6 +267,7 @@ type Engine struct {
 	metricRefHighWater    bucketindex.MetricSeriesRef
 	assignedHighWater     atomic.Uint64
 	assignedReady         atomic.Bool
+	assignedReplicaTerm   uint64
 	assignedAliases       map[signal.MetricSeriesID][]signal.MetricSeriesID
 	metricSeriesRanges    []bucketindex.MetricSeriesRange
 	pendingMetricRanges   []bucketindex.MetricSeriesRange
@@ -1671,6 +1672,14 @@ func (e *Engine) Replay(ctx context.Context, dir string) error {
 // replicas hold identical data. A replica holds the unflushed head this way; after a flush the
 // shared object store reconciles them. Safe for concurrent use.
 func (e *Engine) ApplyReplicated(data []byte) error {
+	return e.ApplyReplicatedContext(context.Background(), data)
+}
+
+// ApplyReplicatedContext applies a replicated write with its optional batch tag.
+func (e *Engine) ApplyReplicatedContext(ctx context.Context, data []byte) error {
+	if e.cfg.AssignedMetricIDs {
+		return e.applyAssignedReplica(ctx, data)
+	}
 	if err := e.flushResidentHead(); err != nil {
 		return err
 	}

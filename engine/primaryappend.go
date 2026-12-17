@@ -46,6 +46,7 @@ type primaryRun struct {
 	ts              []int64
 	values, weights []float64
 	counterStart    int64
+	described       bool
 }
 
 // ApplyPrimary admits samples on the shard primary and returns self-contained WAL frames
@@ -77,6 +78,11 @@ func (e *Engine) applyPrimary(ctx context.Context, data []byte, limits AppendLim
 	if err := e.refuseWrite(); err != nil {
 		return nil, AppendResult{}, err
 	}
+	if e.cfg.AssignedMetricIDs {
+		if err := e.prepareAssignedPrimary(ctx); err != nil {
+			return nil, AppendResult{}, err
+		}
+	}
 	if err := e.flushResidentHead(); err != nil {
 		return nil, AppendResult{}, err
 	}
@@ -95,7 +101,11 @@ func (e *Engine) applyPrimary(ctx context.Context, data []byte, limits AppendLim
 	}
 	defer e.mu.UnlockWriter()
 	return e.applyPrimaryLocked(ctx, limits, tag, wire, func(add func(primaryRun)) error {
-		return replayPrimary(data, make(map[signal.SeriesID]signal.Series), e.preloadOneDiskSeriesLocked, add)
+		register := e.preloadOneDiskSeriesLocked
+		if e.cfg.AssignedMetricIDs {
+			register = func(signal.SeriesID) error { return nil }
+		}
+		return replayPrimary(data, make(map[signal.SeriesID]signal.Series), register, add)
 	})
 }
 
@@ -103,7 +113,7 @@ func (e *Engine) applyPreparedPrimary(ctx context.Context, data []byte, limits A
 	tag *replbatch.Tag, wire bool,
 ) ([]byte, AppendResult, error) {
 	if err := replayPrimary(data, p.seen, func(id signal.SeriesID) error {
-		if e.cfg.DiskSeries {
+		if e.cfg.DiskSeries && !e.cfg.AssignedMetricIDs {
 			p.ids = append(p.ids, id)
 		}
 		return nil
@@ -139,9 +149,62 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 
 	batch := e.walB
 	defer batch.reset()
-	limits = e.diskOverflowLimits(limits, batch, true)
+	if e.cfg.AssignedMetricIDs {
+		if err := e.checkAssignedTenure(term); err != nil {
+			return nil, AppendResult{}, err
+		}
+		if err := e.checkDiskAdmissionLocked(); err != nil {
+			return nil, AppendResult{}, err
+		}
+		limits = e.assignedOverflowLimits(ctx, limits)
+	} else {
+		limits = e.diskOverflowLimits(limits, batch, true)
+	}
+	result, err := e.stagePrimaryRuns(ctx, batch, limits, stage)
+	if err != nil {
+		return nil, AppendResult{}, err
+	}
+
+	if wire || e.cfg.WAL != nil {
+		err = e.flushPrimaryWALLocked(ctx, batch)
+	} else {
+		err = e.flushWALLocked(false)
+	}
+	if err != nil {
+		return nil, AppendResult{}, err
+	}
+	if e.cfg.AssignedMetricIDs {
+		if err := e.checkAssignedTenure(term); err != nil {
+			return nil, AppendResult{}, err
+		}
+	}
+	batch.apply(e.head)
+	if tag != nil && result.Accepted > 0 && e.term() == term {
+		*tag = e.primaryBatches.Next(term)
+	}
+	if !wire {
+		return nil, result, nil
+	}
+	return bytes.Clone(batch.frames.Bytes()), result, nil
+}
+
+func (e *Engine) stagePrimaryRuns(ctx context.Context, batch *walBatch, limits AppendLimits,
+	stage func(func(primaryRun)) error,
+) (AppendResult, error) {
 	var result AppendResult
+	var raw []byte
+	var stageErr error
 	if err := stage(func(run primaryRun) {
+		if stageErr != nil {
+			return
+		}
+		if e.cfg.AssignedMetricIDs {
+			raw = run.series.AppendHashInput(raw[:0])
+			run.id, stageErr = e.resolvePrimaryAssigned(ctx, run, raw)
+			if stageErr != nil {
+				return
+			}
+		}
 		materialize := func() signal.Series { return run.series }
 		for i, ts := range run.ts {
 			weight := 1.0
@@ -155,26 +218,14 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 			result = result.with(batch.admit(e.head, run.id, ts, run.values[i], weight, e.cfg.OOOWindow, limits, materialize))
 		}
 	}); err != nil {
-		return nil, AppendResult{}, err
+		return AppendResult{}, err
 	}
 
-	var err error
-	if wire || e.cfg.WAL != nil {
-		err = e.flushPrimaryWALLocked(ctx, batch)
-	} else {
-		err = e.flushWALLocked(false)
+	if stageErr != nil {
+		return AppendResult{}, stageErr
 	}
-	if err != nil {
-		return nil, AppendResult{}, err
-	}
-	batch.apply(e.head)
-	if tag != nil && result.Accepted > 0 && e.term() == term {
-		*tag = e.primaryBatches.Next(term)
-	}
-	if !wire {
-		return nil, result, nil
-	}
-	return bytes.Clone(batch.frames.Bytes()), result, nil
+
+	return result, nil
 }
 
 func replayPrimary(
@@ -188,7 +239,8 @@ func replayPrimary(
 		if len(ts) == 0 {
 			return // A counter-start hint applies to the next sample, not the next frame.
 		}
-		run := primaryRun{id: id, series: byID[id], ts: ts, values: values, weights: weights}
+		series, described := byID[id]
+		run := primaryRun{id: id, series: series, described: described, ts: ts, values: values, weights: weights}
 		if hint.start != 0 {
 			if hint.id == id && hint.timestamp == ts[0] {
 				run.counterStart = hint.start

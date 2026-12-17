@@ -504,7 +504,7 @@ func openMetricPart(ctx context.Context, b backend.Backend, prefix string, assig
 	}
 	if r.Manifest().RequiresAssignedMetricIDs() != assigned {
 		_ = r.Close()
-		return nil, errors.Wrap(block.ErrCorrupt, "assigned metric part requires an assigned-ID engine")
+		return nil, errors.Wrap(bucketindex.ErrCorrupt, "assigned metric part requires a matching assigned-ID engine")
 	}
 	variable, shared, err := variableMetricSchema(r)
 	if err != nil {

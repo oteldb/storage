@@ -9,6 +9,9 @@ func (e *Engine) flushPrimaryWALLocked(ctx context.Context, batch *walBatch) err
 		if batch.lookupErr != nil {
 			return batch.lookupErr
 		}
+		if e.cfg.AssignedMetricIDs {
+			return e.flushAssignedPrimaryWAL(batch)
+		}
 		writer := e.cfg.WAL
 		segment := 0
 		if writer != nil {
@@ -58,4 +61,14 @@ func (b *walBatch) encodePrimaryWire(h *head, segment int) ([]byte, int, error) 
 	}
 	b.localFrames = append(b.localFrames, b.frames.Bytes()[start:]...)
 	return b.localFrames, omitted, nil
+}
+
+func (e *Engine) flushAssignedPrimaryWAL(batch *walBatch) error {
+	if err := e.encodeAssignedBatch(batch, true); err != nil {
+		return err
+	}
+	if e.cfg.WAL == nil || batch.frames.Len() == 0 {
+		return nil
+	}
+	return e.cfg.WAL.WriteFrames(batch.frames.Bytes())
 }
