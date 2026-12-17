@@ -2281,6 +2281,11 @@ which fences the load without opening a repair hole.
 numeric parts carry SIDX, coverage watermarks and aggregate statistics, with a manifest-bound
 `series-ref` marker instead of identities/postings. Numeric compaction never rebuilds descriptors.
 
+Standalone descriptor publication can opt into `MetricSeriesReferences`. The catalog CAS
+assigns each unbound run a contiguous range in canonical ID order. A conflict retries above the
+winner's high-water mark. The range count must match the immutable descriptor run on reopen.
+The allocation changes catalog metadata only. Numeric parts and the WAL still carry canonical IDs.
+
 Flush planning checks descriptors by bounded series-ID ranges before launching parallel numeric
 builders. Native descriptor builders borrow the pinned series view and spill sorted postings from
 oversized batches. Native preflight can grow the builder past the soft spill threshold within

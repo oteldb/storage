@@ -154,7 +154,7 @@ func validateSeriesCatalog(ix *Index) error {
 	if len(active) != len(ix.SeriesRoots) {
 		return errors.Wrap(ErrCorrupt, "active series root is retired")
 	}
-	return nil
+	return ix.validateMetricSeriesRanges()
 }
 
 func decodeSeriesCatalogTail(ix *Index, buf []byte, ver uint8) error {
@@ -171,6 +171,12 @@ func decodeSeriesCatalogTail(ix *Index, buf []byte, ver uint8) error {
 	}
 	if ver >= 12 {
 		buf, err = decodeMetricFeatures(ix, buf)
+		if err != nil {
+			return err
+		}
+	}
+	if ver >= 13 {
+		ix.MetricSeriesRanges, buf, err = decodeMetricSeriesRanges(buf)
 		if err != nil {
 			return err
 		}

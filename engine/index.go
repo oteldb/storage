@@ -104,6 +104,9 @@ func (e *Engine) commitIndexLocked(ctx context.Context, parts []*part, epoch, st
 // whether it landed; a lost race is not an error. Caller holds e.mu.
 func (e *Engine) commitOnceLocked(ctx context.Context, parts []*part, epoch uint64, guarded bool) (bool, error) {
 	ix := e.nextIndexLocked(ctx, parts, epoch)
+	if err := e.assignMetricSeriesRangesLocked(ix); err != nil {
+		return false, err
+	}
 
 	var version backend.Version
 	save := func() (err error) {
@@ -128,6 +131,7 @@ func (e *Engine) commitOnceLocked(ctx context.Context, parts []*part, epoch uint
 	e.compactMetricMetadata = ix.CompactMetricMetadata
 	e.metricFeatures = ix.MetricFeatures
 	e.metricRefHighWater = ix.MetricRefHighWater
+	e.metricSeriesRanges = ix.MetricSeriesRanges
 	// Only a commit that landed discharges a want: the obligation is dropped from the engine's own
 	// list here, never while building an index that may not be written.
 	e.wants = ix.Wanted
@@ -171,7 +175,11 @@ func (e *Engine) adoptIndexLocked(ctx context.Context) error {
 	if err := e.validateSeriesCatalog(ix); err != nil {
 		return err
 	}
-	if err := e.installSeriesRootsLocked(ctx, ix.SeriesRoots, ix.RetiredSeriesRoots); err != nil {
+	roots, err := e.prepareCatalogSeriesRoots(ctx, ix)
+	if err != nil {
+		return err
+	}
+	if err := e.installSeriesSnapshotLocked(roots, ix.RetiredSeriesRoots); err != nil {
 		return err
 	}
 
@@ -179,6 +187,7 @@ func (e *Engine) adoptIndexLocked(ctx context.Context) error {
 	e.compactMetricMetadata = ix.CompactMetricMetadata
 	e.metricFeatures = ix.MetricFeatures
 	e.metricRefHighWater = max(e.metricRefHighWater, ix.MetricRefHighWater)
+	e.metricSeriesRanges = ix.MetricSeriesRanges
 	if ix.Generation.Compare(e.generation) > 0 {
 		e.generation = ix.Generation
 	}
@@ -682,6 +691,9 @@ func (e *Engine) validateSeriesCatalog(ix *bucketindex.Index) error {
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
 	}
+	if e.cfg.Term != nil && len(ix.MetricSeriesRanges) != 0 {
+		return errors.Wrap(bucketindex.ErrCorrupt, "metric reference ranges require standalone storage")
+	}
 	if ix.HasSeparateSeries() {
 		if !e.cfg.SeparateSeries {
 			return errors.New("engine: separate series catalog requires SeparateSeries")
@@ -709,7 +721,7 @@ func (e *Engine) readIndexLocked(ctx context.Context) (*indexLoad, []string, err
 	if err := e.validateSeriesCatalog(ix); err != nil {
 		return nil, nil, err
 	}
-	roots, err := e.prepareSeriesRoots(ctx, ix.SeriesRoots, ix.RetiredSeriesRoots)
+	roots, err := e.prepareCatalogSeriesRoots(ctx, ix)
 	if err != nil {
 		return &indexLoad{ix: ix}, nil, err
 	}
@@ -860,6 +872,7 @@ func (e *Engine) adoptLoadLocked(l *indexLoad) {
 	e.compactMetricMetadata = l.ix.CompactMetricMetadata
 	e.metricFeatures = l.ix.MetricFeatures
 	e.metricRefHighWater = max(e.metricRefHighWater, l.ix.MetricRefHighWater)
+	e.metricSeriesRanges = l.ix.MetricSeriesRanges
 	e.foreign, e.foreignParts = nil, nil
 
 	e.holes, e.lostParts, e.allocated = l.holes, l.ix.LostParts, l.ix.AllocatedBlocks

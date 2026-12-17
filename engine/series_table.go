@@ -219,15 +219,17 @@ func (e *Engine) openSeriesRoot(ctx context.Context, binding bucketindex.SeriesR
 	return seriestable.OpenWithIDCache(ctx, e.cfg.Backend, binding.Prefix, e.seriesIDs, binding.ManifestDigest)
 }
 
-func (e *Engine) installSeriesRootsLocked(
-	ctx context.Context, bindings []bucketindex.SeriesRoot, retired ...[]bucketindex.SeriesRoot,
-) error {
-	next, err := e.prepareSeriesRoots(ctx, bindings, retired...)
+func (e *Engine) installSeriesRootsLocked(ctx context.Context, bindings []bucketindex.SeriesRoot) error {
+	next, err := e.prepareSeriesRoots(ctx, bindings)
 	if err != nil {
 		return err
 	}
+	return e.installSeriesSnapshotLocked(next, nil)
+}
+
+func (e *Engine) installSeriesSnapshotLocked(next *seriesSnapshot, retired []bucketindex.SeriesRoot) error {
 	if len(retired) > 0 {
-		merged, err := bucketindex.MergeSeriesRoots(e.seriesRetired, retired[0])
+		merged, err := bucketindex.MergeSeriesRoots(e.seriesRetired, retired)
 		if err != nil {
 			next.release()
 			return err
@@ -241,6 +243,9 @@ func (e *Engine) installSeriesRootsLocked(
 }
 
 func (e *Engine) validateSeparateSeries() error {
+	if e.cfg.MetricSeriesReferences && (!e.cfg.SeparateSeries || e.cfg.Term != nil || e.cfg.WriterID != "") {
+		return errors.New("engine: metric series references require standalone separate series")
+	}
 	if !e.cfg.SeparateSeries {
 		return nil
 	}
