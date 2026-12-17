@@ -54,7 +54,8 @@ func withCompactSidxRoots(ctx context.Context, roots *seriesSnapshot) context.Co
 
 func (p *partStreamWriter) planCompactSidx(ctx context.Context) error {
 	e := p.e
-	if !p.indexOnly || !e.cfg.MetricSeriesReferences || p.sidecarWriterBytes == 0 || uint64(p.rows) > math.MaxUint32 {
+	if !p.indexOnly || !e.cfg.MetricSeriesReferences || p.sidecarWriterBytes == 0 && !p.bufferedOrdinalCoverage() ||
+		uint64(p.rows) > math.MaxUint32 {
 		return nil
 	}
 	e.mu.RLock()
@@ -138,15 +139,24 @@ func (p *partStreamWriter) writeCompactSidx(ctx context.Context) ([4]byte, error
 	header := appendCompactSidxHeader(scratch[:0], len(refs), p.rows, p.referencePlan.binding)
 	singletons := len(refs) == p.rows
 	start := 0
-	return sidecar.WriteWithCRC(ctx, p.e.cfg.Backend, sidxKey(p.prefix), header, len(refs), compactSidxWriteBytes,
-		func(dst []byte, i int) []byte {
-			dst = binary.BigEndian.AppendUint64(dst, uint64(refs[i]))
-			if !singletons {
-				dst = binary.BigEndian.AppendUint32(dst, uint32(start))
-				start += p.runs[i].Count
-			}
-			return dst
-		})
+	entry := func(dst []byte, i int) []byte {
+		dst = binary.BigEndian.AppendUint64(dst, uint64(refs[i]))
+		if !singletons {
+			dst = binary.BigEndian.AppendUint32(dst, uint32(start))
+			start += p.runs[i].Count
+		}
+		return dst
+	}
+	be, key := p.e.cfg.Backend, sidxKey(p.prefix)
+	if p.sidecarWriterBytes != 0 {
+		return sidecar.WriteWithCRC(ctx, be, key, header, len(refs), compactSidxWriteBytes, entry)
+	}
+	data := slices.Grow(header, len(refs)*compactSidxWidth(singletons)+4)
+	for i := range refs {
+		data = entry(data, i)
+	}
+	data = binary.BigEndian.AppendUint32(data, crc32.Checksum(data, sidxCRC))
+	return [4]byte(data[len(data)-4:]), backend.WriteDeferred(ctx, be, key, data)
 }
 
 func loadPrimaryPagedIndex(

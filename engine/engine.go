@@ -210,7 +210,7 @@ type Config struct {
 	SeriesTemplates *series.AttributeTemplates
 	// SeparateSeries stores immutable identity/postings deltas separately from numeric parts.
 	SeparateSeries bool
-	// MetricSeriesReferences assigns 64-bit ranges to standalone separate-series descriptor runs.
+	// MetricSeriesReferences assigns 64-bit ranges on standalone or shared-backend separate-series engines.
 	MetricSeriesReferences bool
 	// SharedSeriesBackend permits separate series with fenced ownership on a shared durable backend.
 	SharedSeriesBackend bool

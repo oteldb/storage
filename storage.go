@@ -1327,11 +1327,8 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 	if err != nil {
 		return nil, err
 	}
-	if s.opts.MetricPackedWAL && !separateSeries {
-		return nil, errors.New("storage: MetricPackedWAL requires a separate-series catalog")
-	}
-	if s.opts.MetricAsyncPressureFlush && !diskSeries {
-		return nil, errors.New("storage: MetricAsyncPressureFlush requires bounded metadata reads")
+	if err := s.opts.validateMetricCatalog(diskSeries, separateSeries); err != nil {
+		return nil, err
 	}
 
 	w, err := s.walFor(prefix)
@@ -1363,6 +1360,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		AsyncPressureFlush:        s.opts.MetricAsyncPressureFlush,
 		PressureGenerations:       s.opts.MetricPressureGenerations,
 		SeparateSeries:            separateSeries,
+		MetricSeriesReferences:    s.opts.MetricSeriesReferences,
 		SharedSeriesBackend:       separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
 		PrivateSeriesBackend:      separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend,
 		RepairSeriesRoot:          s.descriptorRepairerFor(tid, prefix),
