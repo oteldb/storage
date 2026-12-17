@@ -35,6 +35,30 @@ func (r *MetricRegistration) Resolve(descriptor []byte) (signal.MetricSeriesID, 
 	return r.resolve(signal.MetricFingerprint(descriptor), descriptor)
 }
 
+// Restore replays a recorded assignment. Repeated bindings are idempotent.
+func (r *MetricRegistration) Restore(id signal.MetricSeriesID, descriptor []byte) error {
+	return r.restore(id, signal.MetricFingerprint(descriptor), descriptor)
+}
+
+// Descriptor borrows the descriptor visible to this registration stage.
+func (r *MetricRegistration) Descriptor(id signal.MetricSeriesID) ([]byte, bool, error) {
+	raw, found := r.byID[id]
+	for _, reader := range r.readers {
+		entry, ok, err := reader.Descriptor(id)
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			continue
+		}
+		if found && !bytes.Equal(raw, entry) {
+			return nil, false, errors.Wrap(ErrCorrupt, "metric ID is bound to different descriptors")
+		}
+		raw, found = entry, true
+	}
+	return raw, found, nil
+}
+
 // CollisionHighWater returns the mark the owner must persist with the bindings.
 func (r *MetricRegistration) CollisionHighWater() signal.MetricSeriesID { return r.collisionHighWater }
 
@@ -71,6 +95,41 @@ func (r *MetricRegistration) resolve(fingerprint signal.MetricSeriesID, descript
 				return 0, false, errors.Wrap(ErrCorrupt, "metric collision high-water mark is stale")
 			}
 		}
+	}
+	r.stage(id, fingerprint, descriptor)
+	return id, true, nil
+}
+
+func (r *MetricRegistration) restore(id, fingerprint signal.MetricSeriesID, descriptor []byte) error {
+	if id == 0 || len(descriptor) == 0 {
+		return errors.Wrap(ErrCorrupt, "empty metric assignment")
+	}
+	known, occupied, err := r.find(fingerprint, descriptor)
+	if err != nil || known == id {
+		return err
+	}
+	if known != 0 {
+		return errors.Wrap(ErrCorrupt, "metric descriptor changed ID")
+	}
+	if id < signal.MetricCollisionBit {
+		if id != fingerprint || occupied {
+			return errors.Wrap(ErrCorrupt, "invalid recorded metric fingerprint assignment")
+		}
+	} else if !occupied || id <= r.collisionHighWater {
+		return errors.Wrap(ErrCorrupt, "invalid recorded metric collision assignment")
+	}
+	if _, found, err := r.Descriptor(id); err != nil || found {
+		if err != nil {
+			return err
+		}
+		return errors.Wrap(ErrCorrupt, "reused metric ID")
+	}
+	r.stage(id, fingerprint, descriptor)
+	return nil
+}
+
+func (r *MetricRegistration) stage(id, fingerprint signal.MetricSeriesID, descriptor []byte) {
+	if id >= signal.MetricCollisionBit {
 		r.collisionHighWater = id
 		if r.aliases == nil {
 			r.aliases = make(map[signal.MetricSeriesID][]signal.MetricSeriesID)
@@ -81,7 +140,6 @@ func (r *MetricRegistration) resolve(fingerprint signal.MetricSeriesID, descript
 		r.byID = make(map[signal.MetricSeriesID][]byte)
 	}
 	r.byID[id] = bytes.Clone(descriptor)
-	return id, true, nil
 }
 
 func (r *MetricRegistration) find(fingerprint signal.MetricSeriesID, descriptor []byte) (signal.MetricSeriesID, bool, error) {

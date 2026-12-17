@@ -261,3 +261,8 @@ per record: the name a record needs is already durable by the time it is written
 
 The claim stops at the filesystem. A drive that lies about its write cache is outside what any
 placement of fsync can cover.
+
+Assigned metric records carry an eight-byte stable ID. A new series logs its descriptor
+before any samples reference that ID. Recovery checks the descriptor binding and preserves
+the registered collision ID. The catalog capability fences readers before these record
+tags appear in a segment.

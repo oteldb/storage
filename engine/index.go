@@ -699,6 +699,9 @@ func (e *Engine) loadReferencedPart(
 }
 
 func (e *Engine) validateSeriesCatalog(ix *bucketindex.Index) error {
+	if ix.MetricFeatures&bucketindex.MetricFeatureAssignedIDs != 0 {
+		return errors.Wrap(bucketindex.ErrCorrupt, "assigned metric IDs require an assigned-ID engine")
+	}
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
 	}
