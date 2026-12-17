@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"maps"
 	"slices"
 
 	"github.com/go-faster/errors"
@@ -32,8 +31,11 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 	// removes a head-only descriptor without samples, recount the membership.
 	rebuild = h.hasUnprovedEmptyIdentities()
 	count, idAt := view.Len(), view.ID
-	if len(h.samples) <= maxReplicaTrimOrderIDs {
-		ids := slices.AppendSeq(make([]signal.SeriesID, 0, len(h.samples)), maps.Keys(h.samples))
+	if n := h.sampleSeriesCount(); n <= maxReplicaTrimOrderIDs {
+		ids := make([]signal.SeriesID, 0, n)
+		for id := range h.sampleEntries() {
+			ids = append(ids, id)
+		}
 		if err := e.mu.WithWriters(func() error {
 			slices.SortFunc(ids, signal.SeriesID.Compare)
 			return ctx.Err()
@@ -92,7 +94,7 @@ func captureReplicaTrimBatch(h *head, rows []replicaSampleProof, work []replicaT
 	var empty bool
 	for i := start; i < end; i++ {
 		id := idAt(i)
-		buf := h.samples[id]
+		buf := h.sampleBuffer(id)
 		if buf == nil {
 			if ref, ok := h.series.Ref(id); ok && h.replicaRetired.has(ref) {
 				continue
@@ -121,7 +123,7 @@ func captureReplicaTrimBatch(h *head, rows []replicaSampleProof, work []replicaT
 func (h *head) applyReplicaTrimBatch(rows []replicaSampleProof, work []replicaTrimWork) {
 	for i := range work {
 		item := &work[i]
-		buf := h.samples[item.id]
+		buf := h.sampleBuffer(item.id)
 		// Appends may extend a buffer or introduce conflicting values at a proved timestamp.
 		if !item.supported || buf != item.buffer || len(buf.ts) != item.rowCount {
 			continue

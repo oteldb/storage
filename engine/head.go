@@ -514,7 +514,7 @@ func (h *head) trimBelowCovered(covered map[signal.SeriesID]int64) {
 func (h *head) recountBytes() {
 	h.bufferedKnown = false
 	var n int64
-	for _, buf := range h.samples {
+	for _, buf := range h.sampleEntries() {
 		n += int64(len(buf.ts))
 		for _, ts := range buf.ts {
 			if !h.bufferedKnown || ts < h.bufferedMin {

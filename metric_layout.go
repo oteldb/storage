@@ -61,7 +61,12 @@ func (o *Options) applyMetricIngestionDefaults(cfg *engine.Config) {
 		if cfg.ResidentHeadTarget != nil {
 			head = cfg.ResidentHeadTarget()
 		}
-		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, max(head/2, 1))
+		rotation := max(head/2, 1)
+		if cfg.SeparateSeries {
+			// Leave room for the registry and two generations of samples.
+			rotation = max(head/8, 1)
+		}
+		cfg.HeadRotationBytes = cmp.Or(cfg.HeadRotationBytes, rotation)
 		cfg.PackedWAL = !o.uses64BitMetricIDs() && o.Cluster == nil && cfg.SeparateSeries && cfg.WAL != nil && cfg.HeadRotationBytes > 0
 	}
 }

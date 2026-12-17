@@ -31,7 +31,7 @@ func TestMetricIngestionDefaults(t *testing.T) {
 		{name: "memory", run: Options{Backend: backend.Memory()}},
 		{
 			name: "shared WAL", run: Options{Backend: files, WALDir: "wal"},
-			disk: true, shared: true, chunks: true, async: true, packed: true, generations: 2, rotation: 64 << 20,
+			disk: true, shared: true, chunks: true, async: true, packed: true, generations: 2, rotation: 16 << 20,
 		},
 		{
 			name: "legacy WAL", run: Options{Backend: files, WALDir: "wal"},
@@ -39,7 +39,7 @@ func TestMetricIngestionDefaults(t *testing.T) {
 		},
 		{
 			name: "WAL off", run: Options{Backend: files, WALSync: WALNone}, disk: true, shared: true,
-			chunks: true, async: true, generations: 2, rotation: 64 << 20,
+			chunks: true, async: true, generations: 2, rotation: 16 << 20,
 		},
 		{
 			name: "one generation", run: Options{Backend: files, WALDir: "wal", MetricPressureGenerations: 1},

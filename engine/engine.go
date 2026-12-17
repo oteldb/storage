@@ -194,12 +194,11 @@ type Config struct {
 	ResidentHeadBytes int64
 	// ResidentHeadTarget supplies a positive, concurrency-safe target for a shared node budget.
 	ResidentHeadTarget func() int64
-	// HeadRotationBytes sets the active generation target in the standalone two-generation pipeline.
+	// HeadRotationBytes sets the active generation target in the two-generation pipeline.
 	// Zero derives the target from ResidentHeadBytes.
 	HeadRotationBytes int64
-	// RetainedHeadIdentityBytes limits registry memory across standalone sample rotations.
-	// With fixed two-generation rotation, assigned IDs use the resident allowance after two
-	// rotation targets when this is zero. Canonical IDs use zero to disable retention.
+	// RetainedHeadIdentityBytes limits registry memory across sample rotations.
+	// Zero uses the resident allowance remaining after two rotation targets.
 	RetainedHeadIdentityBytes int64
 	// SeriesCacheBytes bounds historical ID/watermark cache memory per disk-indexed engine.
 	// SeparateSeries reserves one eighth each for sorted IDs and verified ID membership;
