@@ -13,6 +13,7 @@ import (
 )
 
 const referencePageIDs = 128
+const referenceStreamPageIDs = 4096
 
 // ReferenceRange binds an allocation to one immutable descriptor run in canonical ID order.
 type ReferenceRange struct {
@@ -23,10 +24,16 @@ type ReferenceRange struct {
 
 // ReferenceReader translates references against one pinned descriptor run until Close.
 type ReferenceReader struct {
-	reader *Reader
-	first  bucketindex.MetricSeriesRef
-	base   uint32
-	page   []byte
+	reader  *Reader
+	first   bucketindex.MetricSeriesRef
+	base    uint32
+	page    []byte
+	pageIDs uint32
+}
+
+// MayContainID tests whether the immutable run's routing filter allows this ID.
+func (r *Run) MayContainID(id signal.SeriesID) bool {
+	return r.idFilter == nil || r.idFilter.mayContain(id.Lo)
 }
 
 // OpenReferences opens the exact dictionary named by refs.
@@ -76,16 +83,47 @@ func (r *ReferenceReader) Close() error {
 	return r.reader.Close()
 }
 
+// ScanIDs visits the dictionary in canonical order using a bounded sequential read window.
+func (r *ReferenceReader) ScanIDs(visit func(bucketindex.MetricSeriesRef, signal.SeriesID) bool) error {
+	if r.reader.run == nil {
+		return ErrClosed
+	}
+	const scratch = referenceStreamPageIDs * referenceIDWidth
+	if err := r.reader.budget.Reserve(scratch); err != nil {
+		return err
+	}
+	defer r.reader.budget.Release(scratch)
+	r.page, r.pageIDs = nil, referenceStreamPageIDs
+	defer func() { r.page, r.pageIDs = nil, 0 }()
+	for i := range r.reader.run.Count() {
+		ref := r.first + bucketindex.MetricSeriesRef(i)
+		id, err := r.ID(ref)
+		if err != nil {
+			return err
+		}
+		if !visit(ref, id) {
+			break
+		}
+	}
+	return nil
+}
+
+const referenceIDWidth = 17 // 16-byte canonical ID followed by the singleton run length.
+
 func (r *ReferenceReader) readID(index uint32) (signal.SeriesID, error) {
-	const runWidth = 17 // 16-byte canonical ID followed by the singleton run length.
+	const runWidth = referenceIDWidth
 	reader := r.reader
 	run := reader.run
-	base := index / referencePageIDs * referencePageIDs
+	pageIDs := r.pageIDs
+	if pageIDs == 0 {
+		pageIDs = referencePageIDs
+	}
+	base := index / pageIDs * pageIDs
 	if r.base != base || len(r.page) == 0 {
 		var header [binary.MaxVarintLen64]byte
 		// The validated ID column begins with the compression marker and run-count varint.
 		offset := 1 + int64(binary.PutUvarint(header[:], uint64(run.Count()))) + runWidth*int64(base)
-		length := int64(min(referencePageIDs, run.Count()-base)) * runWidth
+		length := int64(min(pageIDs, run.Count()-base)) * runWidth
 		ctx := run.ReaderContext(reader.ctx)
 		data, err := backend.ReadAtAppend(ctx, run.idBackend, r.page[:0], run.idKey, offset, length)
 		if err != nil || int64(len(data)) != length {

@@ -37,22 +37,23 @@ func columnKey(prefix string, i int) string {
 // [PartWriter] and the incremental [StreamWriter] so both accept the same options and lay a part
 // out identically.
 type partConfig struct {
-	sortKey            string
-	granuleSize        int
-	compressBytes      int
-	defaultComp        compress.Algorithm
-	level              compress.Level
-	dictCap            int64
-	sizing             bool
-	independentGroups  bool
-	sharedRows         bool
-	rawFloatGroupRows  int
-	primarySeriesIndex bool
-	metricReferences   bool
-	pagedCoverage      bool
-	scaledCoverage     bool
-	packedSeriesRows   bool
-	rollup             *Rollup
+	sortKey                 string
+	granuleSize             int
+	compressBytes           int
+	defaultComp             compress.Algorithm
+	level                   compress.Level
+	dictCap                 int64
+	sizing                  bool
+	independentGroups       bool
+	sharedRows              bool
+	rawFloatGroupRows       int
+	primarySeriesIndex      bool
+	metricReferences        bool
+	multiMetricDictionaries bool
+	pagedCoverage           bool
+	scaledCoverage          bool
+	packedSeriesRows        bool
+	rollup                  *Rollup
 
 	// given are compressors the caller hands in to share across writers; comps is what this writer
 	// compresses through, per algorithm. givenFrames are the ones a [StreamWriter] compresses its
@@ -96,19 +97,20 @@ func WithPrimarySeriesIndex() PartOption {
 }
 
 func (c *partConfig) manifestVersion(cols []ColumnDesc) uint32 {
-	if c.primarySeriesIndex {
-		if c.metricReferences {
-			return manifestVersionMetricReferences
-		}
-		if c.scaledCoverage {
-			return manifestVersionScaledCoverage
-		}
-		if c.pagedCoverage {
-			return manifestVersionPagedCoverage
-		}
+	switch {
+	case !c.primarySeriesIndex:
+		return writerVersion(cols)
+	case c.metricReferences && c.multiMetricDictionaries:
+		return manifestVersionMultipleMetricDictionaries
+	case c.metricReferences:
+		return manifestVersionMetricReferences
+	case c.scaledCoverage:
+		return manifestVersionScaledCoverage
+	case c.pagedCoverage:
+		return manifestVersionPagedCoverage
+	default:
 		return manifestVersionPrimarySeriesIndex
 	}
-	return writerVersion(cols)
 }
 
 // WithIndependentGroups makes streaming numeric groups independently readable.

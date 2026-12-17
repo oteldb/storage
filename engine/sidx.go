@@ -221,7 +221,7 @@ type pagedIndex struct {
 	bounded     bool
 	singletons  bool
 	packedRows  sidxRowLayout
-	compact     *compactSidxReader
+	compact     []*compactSidxReader
 
 	view atomic.Pointer[[]byte] // validated entries region; nil ⇒ load on next use
 }

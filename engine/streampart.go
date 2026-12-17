@@ -450,8 +450,8 @@ func (p *partStreamWriter) finishWithIdentities(ctx context.Context, identities 
 		return nil, err
 	}
 	if p.referencePlan.refs != nil {
-		defer p.referencePlan.handle.release()
-		p.w.RequireMetricReferences()
+		defer p.referencePlan.release()
+		p.w.RequireMetricReferences(len(p.referencePlan.bindings) > 1)
 	} else if p.indexOnly && p.sidecarWriterBytes > 0 {
 		p.sidxRows = planSidxRows(p.runs, p.rows)
 		if p.sidxRows.enabled() {

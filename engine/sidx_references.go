@@ -3,8 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/binary"
-	"hash/crc32"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -15,28 +13,9 @@ import (
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/internal/seriestable"
-	"github.com/oteldb/storage/internal/sidecar"
 	"github.com/oteldb/storage/readbudget"
 	"github.com/oteldb/storage/signal"
 )
-
-const (
-	sidxReferenceVersion  byte = 4
-	compactSidxRefBytes        = 8
-	compactSidxWriteBytes      = compactSidxRefBytes + 4
-)
-
-type compactSidxBinding struct {
-	seriestable.ReferenceRange
-
-	root string
-}
-
-type compactSidxPlan struct {
-	binding compactSidxBinding
-	refs    []bucketindex.MetricSeriesRef
-	handle  *seriesRootHandle
-}
 
 type compactSidxReader struct {
 	run     *seriestable.Run
@@ -45,6 +24,7 @@ type compactSidxReader struct {
 }
 
 type compactSidxRootsKey struct{}
+type compactSidxRepairKey struct{}
 
 func withCompactSidxRoots(ctx context.Context, roots *seriesSnapshot) context.Context {
 	if roots == nil {
@@ -53,111 +33,11 @@ func withCompactSidxRoots(ctx context.Context, roots *seriesSnapshot) context.Co
 	return context.WithValue(ctx, compactSidxRootsKey{}, roots.roots)
 }
 
-func (p *partStreamWriter) planCompactSidx(ctx context.Context) error {
-	e := p.e
-	if !p.indexOnly || !e.cfg.MetricSeriesReferences || p.sidecarWriterBytes == 0 && !p.bufferedOrdinalCoverage() ||
-		uint64(p.rows) > math.MaxUint32 {
-		return nil
+func withCompactSidxRepair(ctx context.Context, repair func(context.Context, bucketindex.SeriesRoot) error) context.Context {
+	if repair == nil {
+		return ctx
 	}
-	e.mu.RLock()
-	snapshot, ranges := e.seriesTable, e.metricSeriesRanges
-	snapshot.acquire()
-	e.mu.RUnlock()
-	defer snapshot.release()
-	if snapshot == nil || len(ranges) == 0 {
-		return nil
-	}
-	for _, root := range snapshot.roots {
-		i, found := slices.BinarySearchFunc(ranges, root.binding.Prefix, compareMetricSeriesRange)
-		if !found || uint64(ranges[i].Count) < uint64(len(p.runs)) {
-			continue
-		}
-		rng := ranges[i]
-		binding := compactSidxBinding{root: rng.Root, ReferenceRange: seriestable.ReferenceRange{
-			Digest: root.binding.ManifestDigest, First: rng.First, Count: rng.Count,
-		}}
-		// Compare against the smallest legacy entry before committing to a dictionary scan.
-		width := compactSidxWidth(len(p.runs) == p.rows)
-		bindingBytes := len(binding.root) + len(binding.Digest) + 3*binary.MaxVarintLen64
-		if len(p.runs)*(sidxIDBytes-width) <= bindingBytes {
-			continue
-		}
-		refs, err := p.refsInDictionary(ctx, root.run, binding)
-		if err != nil {
-			return err
-		}
-		if refs != nil {
-			root.acquire()
-			p.referencePlan = compactSidxPlan{binding: binding, refs: refs, handle: root}
-			return nil
-		}
-	}
-	return nil
-}
-
-func (p *partStreamWriter) refsInDictionary(
-	ctx context.Context, run *seriestable.Run, binding compactSidxBinding,
-) (_ []bucketindex.MetricSeriesRef, err error) {
-	reader, err := run.OpenReferences(ctx, binding.ReferenceRange)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, reader.Close()) }()
-	first, ok, err := reader.ReferenceOf(u128ToID(p.runs[0].Value))
-	if err != nil || !ok {
-		return nil, err
-	}
-	if _, ok, err := reader.ReferenceOf(u128ToID(p.runs[len(p.runs)-1].Value)); err != nil || !ok {
-		return nil, err
-	}
-	refs := make([]bucketindex.MetricSeriesRef, len(p.runs))
-	refs[0] = first
-	for i := 1; i < len(refs); i++ {
-		ref, found, err := reader.ReferenceOf(u128ToID(p.runs[i].Value))
-		if err != nil || !found {
-			return nil, err
-		}
-		refs[i] = ref
-	}
-	return refs, nil
-}
-
-func appendCompactSidxHeader(dst []byte, n, rows int, binding compactSidxBinding) []byte {
-	dst = binary.BigEndian.AppendUint32(dst, sidxMagic)
-	dst = append(dst, sidxReferenceVersion)
-	dst = binary.AppendUvarint(dst, uint64(n))
-	dst = binary.AppendUvarint(dst, uint64(rows))
-	dst = binary.AppendUvarint(dst, uint64(len(binding.root)))
-	dst = append(dst, binding.root...)
-	dst = append(dst, binding.Digest[:]...)
-	dst = binary.AppendUvarint(dst, uint64(binding.First))
-	return binary.AppendUvarint(dst, uint64(binding.Count))
-}
-
-func (p *partStreamWriter) writeCompactSidx(ctx context.Context) ([4]byte, error) {
-	var scratch [256]byte
-	refs := p.referencePlan.refs
-	header := appendCompactSidxHeader(scratch[:0], len(refs), p.rows, p.referencePlan.binding)
-	singletons := len(refs) == p.rows
-	start := 0
-	entry := func(dst []byte, i int) []byte {
-		dst = binary.BigEndian.AppendUint64(dst, uint64(refs[i]))
-		if !singletons {
-			dst = binary.BigEndian.AppendUint32(dst, uint32(start))
-			start += p.runs[i].Count
-		}
-		return dst
-	}
-	be, key := p.e.cfg.Backend, sidxKey(p.prefix)
-	if p.sidecarWriterBytes != 0 {
-		return sidecar.WriteWithCRC(ctx, be, key, header, len(refs), compactSidxWriteBytes, entry)
-	}
-	data := slices.Grow(header, len(refs)*compactSidxWidth(singletons)+4)
-	for i := range refs {
-		data = entry(data, i)
-	}
-	data = binary.BigEndian.AppendUint32(data, crc32.Checksum(data, sidxCRC))
-	return [4]byte(data[len(data)-4:]), backend.WriteDeferred(ctx, be, key, data)
+	return context.WithValue(ctx, compactSidxRepairKey{}, repair)
 }
 
 func loadPrimaryPagedIndex(
@@ -166,91 +46,40 @@ func loadPrimaryPagedIndex(
 	if !manifest.RequiresMetricReferences() {
 		return loadPagedIndex(ctx, b, prefix, manifest.RowCount)
 	}
-	return loadCompactSidx(ctx, b, prefix, manifest.RowCount)
+	return loadCompactSidx(ctx, b, prefix, manifest.RowCount, manifest.RequiresMultipleMetricDictionaries())
 }
 
-func readCompactSidx(
-	raw []byte, prefix string, rows int,
-) ([]byte, int, compactSidxBinding, error) {
-	var binding compactSidxBinding
-	if len(raw) < 9 || binary.BigEndian.Uint32(raw) != sidxMagic || raw[4] != sidxReferenceVersion {
-		return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference index header")
-	}
-	data := raw[:len(raw)-4]
-	if crc32.Checksum(data, sidxCRC) != binary.BigEndian.Uint32(raw[len(raw)-4:]) {
-		return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference index checksum")
-	}
-	data = data[5:]
-	var numbers [3]uint64
-	for i := range numbers {
-		value, n := binary.Uvarint(data)
-		if n <= 0 {
-			return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference index counts")
-		}
-		numbers[i], data = value, data[n:]
-	}
-	n, total, rootLen := numbers[0], numbers[1], numbers[2]
-	if n == 0 || total != uint64(rows) || total > math.MaxUint32 || n > total ||
-		len(data) < len(binding.Digest) || rootLen > uint64(len(data)-len(binding.Digest)) {
-		return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference index geometry")
-	}
-	binding.root = string(data[:rootLen])
-	parent := prefix[:strings.LastIndex(prefix, "/")+1]
-	root, ok := strings.CutPrefix(binding.root, parent+"s-")
-	if !ok || root == "" || strings.ContainsAny(root, "/\\\x00") {
-		return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference root scope")
-	}
-	data = data[rootLen:]
-	copy(binding.Digest[:], data)
-	data = data[len(binding.Digest):]
-	first, width := binary.Uvarint(data)
-	if width <= 0 {
-		return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference range start")
-	}
-	data = data[width:]
-	count, width := binary.Uvarint(data)
-	if width <= 0 || first == 0 || count == 0 || count > math.MaxUint32 || n > count {
-		return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference range length")
-	}
-	data = data[width:]
-	binding.First, binding.Count = bucketindex.MetricSeriesRef(first), uint32(count)
-	entryWidth := compactSidxWidth(n == total)
-	if uint64(len(data)) != n*uint64(entryWidth) || n > uint64(maxInt/sidxEntryW) {
-		return nil, 0, binding, errors.Wrap(errSidxCorrupt, "metric reference index size")
-	}
-	return data, int(n), binding, nil
-}
-
-func compactSidxWidth(singletons bool) int {
-	if singletons {
-		return compactSidxRefBytes
-	}
-	return compactSidxWriteBytes
-}
-
-func loadCompactSidx(ctx context.Context, b backend.Backend, prefix string, rows int) (_ *pagedIndex, err error) {
+func loadCompactSidx(
+	ctx context.Context, b backend.Backend, prefix string, rows int, multi bool,
+) (_ *pagedIndex, err error) {
 	key := sidxKey(prefix)
 	raw, err := backend.ReadUncached(ctx, b, key)
 	if err != nil {
 		return nil, err
 	}
-	data, n, binding, err := readCompactSidx(raw, prefix, rows)
+	data, n, bindings, err := readCompactSidx(raw, prefix, rows)
 	if err != nil {
 		return nil, err
 	}
-	dictionary, err := openCompactSidxRun(ctx, b, binding)
-	if err != nil {
-		return nil, errors.Join(errSharedSeriesReference, err)
+	if (len(bindings) > 1) != multi {
+		return nil, errors.Wrap(errSidxCorrupt, "manifest and metric reference dictionaries disagree")
 	}
-	defer func() {
-		if err != nil {
-			dictionary.release()
-		}
-	}()
 	p := &pagedIndex{
 		be: b, key: key, n: n, total: rows, singletons: n == rows, bounded: true,
 		crc: [4]byte(raw[len(raw)-4:]), offset: int64(len(raw) - 4 - len(data)),
-		compact: dictionary,
+		compact: make([]*compactSidxReader, 0, len(bindings)),
+	}
+	defer func() {
+		if err != nil {
+			p.closeCompact()
+		}
+	}()
+	for _, binding := range bindings {
+		dictionary, err := openCompactSidxRun(ctx, b, binding)
+		if err != nil {
+			return nil, errors.Join(errSharedSeriesReference, err)
+		}
+		p.compact = append(p.compact, dictionary)
 	}
 	if err := p.validateCompactEntries(ctx, data); err != nil {
 		return nil, err
@@ -268,18 +97,22 @@ func openCompactSidxRun(ctx context.Context, b backend.Backend, binding compactS
 		}
 	}
 	run, err := seriestable.Open(ctx, b, binding.root, binding.Digest)
+	if repair, ok := ctx.Value(compactSidxRepairKey{}).(func(context.Context, bucketindex.SeriesRoot) error); ok &&
+		unavailableSeriesRoot(err) {
+		root := bucketindex.SeriesRoot{Prefix: binding.root, ManifestDigest: binding.Digest}
+		if repairErr := repair(ctx, root); repairErr != nil {
+			return nil, errors.Join(err, repairErr)
+		}
+		run, err = seriestable.Open(ctx, b, binding.root, binding.Digest)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &compactSidxReader{run: run, binding: binding, release: func() { _ = run.Close() }}, nil
 }
 
-//nolint:contextcheck // The dictionary reader owns the context passed to its constructor.
 func (p *pagedIndex) validateCompactEntries(ctx context.Context, data []byte) error {
-	reader, err := p.openCompactDictionary(ctx)
-	if err != nil {
-		return err
-	}
+	reader := p.compactResolver()
 	defer func() { _ = reader.Close() }()
 	ranged := p.n >= 2*indexPageEntries && backend.RangesNatively(ctx, p.be, p.key)
 	if ranged {
@@ -290,7 +123,7 @@ func (p *pagedIndex) validateCompactEntries(ctx context.Context, data []byte) er
 	var lastStart int
 	for i := range p.n {
 		entry := data[i*width:][:width]
-		id, err := reader.ID(bucketindex.MetricSeriesRef(binary.BigEndian.Uint64(entry)))
+		id, err := reader.ID(ctx, bucketindex.MetricSeriesRef(binary.BigEndian.Uint64(entry)))
 		if err != nil {
 			return errors.Join(errSharedSeriesReference, err)
 		}
@@ -317,27 +150,56 @@ func (p *pagedIndex) validateCompactEntries(ctx context.Context, data []byte) er
 	return nil
 }
 
-func (p *pagedIndex) openCompactDictionary(ctx context.Context) (*seriestable.ReferenceReader, error) {
-	r, err := p.compact.run.OpenReferences(ctx, p.compact.binding.ReferenceRange)
-	if err != nil {
-		return nil, errors.Join(errSharedSeriesReference, err)
-	}
-	return r, nil
+type compactSidxResolver struct {
+	dictionaries []*compactSidxReader
+	readers      []*seriestable.ReferenceReader
 }
 
-//nolint:contextcheck // The dictionary reader owns the context passed to its constructor.
-func (p *pagedIndex) expandCompactEntries(ctx context.Context, dst, data []byte) (_ []byte, err error) {
-	reader, err := p.openCompactDictionary(ctx)
-	if err != nil {
-		return nil, err
+func (p *pagedIndex) compactResolver() compactSidxResolver {
+	return compactSidxResolver{dictionaries: p.compact, readers: make([]*seriestable.ReferenceReader, len(p.compact))}
+}
+
+//nolint:contextcheck // Each lazy dictionary reader is bound to the operation context.
+func (s compactSidxResolver) ID(ctx context.Context, ref bucketindex.MetricSeriesRef) (signal.SeriesID, error) {
+	i := 0
+	if len(s.dictionaries) > 1 {
+		i = sort.Search(len(s.dictionaries), func(i int) bool { return s.dictionaries[i].binding.First > ref }) - 1
 	}
+	if i < 0 {
+		return signal.SeriesID{}, errors.Wrap(errSidxCorrupt, "unbound metric reference")
+	}
+	r := s.readers[i]
+	if r == nil {
+		var err error
+		d := s.dictionaries[i]
+		r, err = d.run.OpenReferences(ctx, d.binding.ReferenceRange)
+		if err != nil {
+			return signal.SeriesID{}, errors.Join(errSharedSeriesReference, err)
+		}
+		s.readers[i] = r
+	}
+	return r.ID(ref)
+}
+
+func (s compactSidxResolver) Close() error {
+	var err error
+	for _, r := range s.readers {
+		if r != nil {
+			err = errors.Join(err, r.Close())
+		}
+	}
+	return err
+}
+
+func (p *pagedIndex) expandCompactEntries(ctx context.Context, dst, data []byte) (_ []byte, err error) {
+	reader := p.compactResolver()
 	defer func() { err = errors.Join(err, reader.Close()) }()
 	width := compactSidxWidth(p.singletons)
 	count := len(data) / width
 	dst = slices.Grow(dst, count*p.entryWidth())
 	for i := range count {
 		entry := data[i*width:][:width]
-		id, err := reader.ID(bucketindex.MetricSeriesRef(binary.BigEndian.Uint64(entry)))
+		id, err := reader.ID(ctx, bucketindex.MetricSeriesRef(binary.BigEndian.Uint64(entry)))
 		if err != nil {
 			return nil, errors.Join(errSharedSeriesReference, err)
 		}
@@ -371,14 +233,8 @@ func (p *pagedIndex) compactRawPage(ctx context.Context, start, n int) ([]byte, 
 func (p *pagedIndex) lookupCompactPosition(
 	ctx context.Context, id signal.SeriesID, pageEntries int, cursor *sidxPositionCursor,
 ) (int, rowRange, bool, error) {
-	dictionary, err := p.openCompactDictionary(ctx)
-	if err != nil {
-		return 0, rowRange{}, false, err
-	}
-	ref, found, err := dictionary.ReferenceOf(id)
-	err = errors.Join(err, dictionary.Close())
-	if err != nil || !found {
-		return 0, rowRange{}, false, err
+	if len(p.compact) > 1 {
+		pageEntries = sparseIndexPageEntries
 	}
 	start, entries := 0, p.n
 	if len(p.fences) != 0 {
@@ -392,17 +248,14 @@ func (p *pagedIndex) lookupCompactPosition(
 	if err != nil {
 		return 0, rowRange{}, false, err
 	}
-	width := compactSidxWidth(p.singletons)
-	refAt := func(i int) bucketindex.MetricSeriesRef {
-		return bucketindex.MetricSeriesRef(binary.BigEndian.Uint64(raw[i*width:]))
-	}
-	k := sort.Search(entries, func(i int) bool { return refAt(i) >= ref })
-	if k == entries || refAt(k) != ref {
-		return 0, rowRange{}, false, nil
+	k, err := p.compactReferencePosition(ctx, id, raw[:entries*compactSidxWidth(p.singletons)])
+	if err != nil || k < 0 {
+		return 0, rowRange{}, false, err
 	}
 	if p.singletons {
 		return start + k, rowRange{start: start + k, end: start + k + 1}, true, nil
 	}
+	width := compactSidxWidth(p.singletons)
 	lo := int(binary.BigEndian.Uint32(raw[k*width+compactSidxRefBytes:]))
 	hi := p.total
 	if k+1 < len(raw)/width {
@@ -412,6 +265,48 @@ func (p *pagedIndex) lookupCompactPosition(
 		return 0, rowRange{}, false, errors.Wrap(errSidxCorrupt, "metric reference page row bounds")
 	}
 	return start + k, rowRange{start: lo, end: hi}, true, nil
+}
+
+func (p *pagedIndex) compactReferencePosition(ctx context.Context, id signal.SeriesID, data []byte) (int, error) {
+	width := compactSidxWidth(p.singletons)
+	count := len(data) / width
+	for _, dictionary := range p.compact {
+		if !dictionary.run.MayContainID(id) {
+			continue
+		}
+		ref, found, err := dictionary.referenceOf(ctx, id)
+		if err != nil {
+			return -1, err
+		}
+		if !found {
+			continue
+		}
+		if len(p.compact) == 1 {
+			i := sort.Search(count, func(i int) bool {
+				return binary.BigEndian.Uint64(data[i*width:]) >= uint64(ref)
+			})
+			if i != count && binary.BigEndian.Uint64(data[i*width:]) == uint64(ref) {
+				return i, nil
+			}
+			return -1, nil
+		}
+		// Canonical ID order can interleave numeric ranges from different dictionaries.
+		for i := range count {
+			if binary.BigEndian.Uint64(data[i*width:]) == uint64(ref) {
+				return i, nil
+			}
+		}
+	}
+	return -1, nil
+}
+
+func (d *compactSidxReader) referenceOf(ctx context.Context, id signal.SeriesID) (ref bucketindex.MetricSeriesRef, found bool, err error) {
+	reader, err := d.run.OpenReferences(ctx, d.binding.ReferenceRange)
+	if err != nil {
+		return 0, false, errors.Join(errSharedSeriesReference, err)
+	}
+	defer func() { err = errors.Join(err, reader.Close()) }()
+	return reader.ReferenceOf(id)
 }
 
 func (p *pagedIndex) compactPositionPage(ctx context.Context, start, n int, cursor *sidxPositionCursor) ([]byte, error) {
@@ -442,18 +337,23 @@ func (p *pagedIndex) compactEntries(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, n, binding, err := readCompactSidx(raw, strings.TrimSuffix(p.key, "/sidx"), p.total)
+	entries, n, bindings, err := readCompactSidx(raw, strings.TrimSuffix(p.key, "/sidx"), p.total)
 	if err != nil {
 		return nil, err
 	}
-	if n != p.n || binding != p.compact.binding || [4]byte(raw[len(raw)-4:]) != p.crc {
+	if n != p.n || len(bindings) != len(p.compact) || [4]byte(raw[len(raw)-4:]) != p.crc {
 		return nil, errors.Wrap(errSidxCorrupt, "metric reference reload mismatch")
+	}
+	for i, binding := range bindings {
+		if binding != p.compact[i].binding {
+			return nil, errors.Wrap(errSidxCorrupt, "metric reference reload binding")
+		}
 	}
 	return p.expandCompactEntries(ctx, nil, entries)
 }
 
 func (p *pagedIndex) closeCompact() {
-	if p.compact != nil {
-		p.compact.release()
+	for _, dictionary := range p.compact {
+		dictionary.release()
 	}
 }

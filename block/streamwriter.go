@@ -90,7 +90,9 @@ func (w *StreamWriter) RequireScaledCoverage() { w.scaledCoverage = true }
 func (w *StreamWriter) RequirePackedSeriesRows() { w.packedSeriesRows = true }
 
 // RequireMetricReferences fences readers that predate dictionary-backed metric series indexes.
-func (w *StreamWriter) RequireMetricReferences() { w.metricReferences = true }
+func (w *StreamWriter) RequireMetricReferences(multi bool) {
+	w.metricReferences, w.multiMetricDictionaries = true, multi
+}
 
 // Abort releases every object a streaming writer has under way without publishing any of them. It
 // is idempotent, and a no-op on a writer that finished or never streamed, so `defer w.Abort()` is

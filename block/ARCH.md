@@ -18,6 +18,7 @@ how a holder of an already-open part asks whether the part still exists without 
 A metric part with scaled ordinal coverage uses manifest version 7 so earlier readers can fence
 it before validating its sidecars. The primary series index still supplies its row ranges.
 Version 8 requires a primary series index that resolves 64-bit references against a descriptor run.
+Version 9 requires an index that can resolve references across multiple descriptor runs.
 
 ## Columns
 

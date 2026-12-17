@@ -206,15 +206,17 @@ func (h *repairHost) checkReferenceRepair(p *part, catalog *bucketindex.Index) e
 	if p.index.paged == nil || p.index.paged.compact == nil {
 		return nil
 	}
-	binding := p.index.paged.compact.binding
-	matches := func(ranges []bucketindex.MetricSeriesRange) bool {
+	matches := func(binding compactSidxBinding, ranges []bucketindex.MetricSeriesRange) bool {
 		i, ok := slices.BinarySearchFunc(ranges, binding.root, compareMetricSeriesRange)
 		return ok && ranges[i].First == binding.First && ranges[i].Count == binding.Count
 	}
-	if matches(h.e.metricSeriesRanges) || catalog != nil && matches(catalog.MetricSeriesRanges) {
-		return nil
+	for _, dictionary := range p.index.paged.compact {
+		binding := dictionary.binding
+		if !matches(binding, h.e.metricSeriesRanges) && (catalog == nil || !matches(binding, catalog.MetricSeriesRanges)) {
+			return errors.Wrap(bucketindex.ErrCorrupt, "repair did not prove the metric reference range")
+		}
 	}
-	return errors.Wrap(bucketindex.ErrCorrupt, "repair did not prove the metric reference range")
+	return nil
 }
 
 func (h *repairHost) closeUnused() {
