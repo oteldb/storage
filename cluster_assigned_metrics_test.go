@@ -1,3 +1,5 @@
+//go:build oteldb_metric_series_ids_64
+
 package storage
 
 import (
@@ -49,7 +51,7 @@ func testAssignedMetricHandoff(t *testing.T, private bool) {
 		t.Helper()
 		be := newBackend()
 		s, err := Open(ctx, Options{
-			Backend: be, WALDir: t.TempDir(), FlushInterval: -1, MetricAssignedIDs: true,
+			Backend: be, WALDir: t.TempDir(), FlushInterval: -1,
 			Cluster: &cluster.Config{
 				Etcd: []string{endpoint}, Self: etcd.Member{ID: id, Addr: "127.0.0.1:0"},
 				RF: 2, PrivateBackend: private,

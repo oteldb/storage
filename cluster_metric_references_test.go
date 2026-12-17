@@ -33,6 +33,9 @@ func TestPrivateMetricReferencesHandoff(t *testing.T) {
 
 func testMetricReferencesHandoff(t *testing.T, private bool) {
 	t.Helper()
+	if signal.MetricSeriesIDBits == 64 {
+		t.Skip("this fixture checks the 128-bit catalog with compact references")
+	}
 	ctx := t.Context()
 	endpoint := etcdtest.Start(t)
 	var newBackend func() backend.Backend

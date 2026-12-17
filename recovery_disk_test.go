@@ -29,6 +29,9 @@ type diskStartupFixture struct {
 
 func corruptDiskStartupFixture(t *testing.T, withWAL bool) diskStartupFixture {
 	t.Helper()
+	if signal.MetricSeriesIDBits == 64 {
+		t.Skip("this fixture corrupts the inline 128-bit series index")
+	}
 	ctx := t.Context()
 	b, err := file.New(t.TempDir())
 	require.NoError(t, err)

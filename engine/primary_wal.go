@@ -9,7 +9,7 @@ func (e *Engine) flushPrimaryWALLocked(ctx context.Context, batch *walBatch) err
 		if batch.lookupErr != nil {
 			return batch.lookupErr
 		}
-		if e.cfg.AssignedMetricIDs {
+		if e.uses64BitMetricIDs() {
 			return e.flushAssignedPrimaryWAL(batch)
 		}
 		writer := e.cfg.WAL

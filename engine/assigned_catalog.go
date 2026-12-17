@@ -7,12 +7,20 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
+	"github.com/oteldb/storage/signal"
 )
+
+func uses64BitMetricIDs(cfg Config) bool {
+	return signal.MetricSeriesIDBits == 64 && cfg.SeparateSeries &&
+		cfg.Backend != nil && !cfg.Backend.IsEphemeral()
+}
+
+func (e *Engine) uses64BitMetricIDs() bool { return signal.MetricSeriesIDBits == 64 && e.metricIDs64 }
 
 func (e *Engine) validateMetricIDCatalog(ix *bucketindex.Index, version backend.Version) error {
 	assigned := ix.MetricFeatures&bucketindex.MetricFeatureAssignedIDs != 0
-	if assigned && !e.cfg.AssignedMetricIDs || !assigned && e.cfg.AssignedMetricIDs && version != backend.VersionAbsent {
-		return errors.Wrap(bucketindex.ErrCorrupt, "metric catalog and configured ID format disagree")
+	if assigned && !e.uses64BitMetricIDs() || !assigned && e.uses64BitMetricIDs() && version != backend.VersionAbsent {
+		return errors.Wrap(bucketindex.ErrCorrupt, "metric catalog and build-selected ID format disagree")
 	}
 	return e.validateSeriesCatalog(ix)
 }
@@ -23,7 +31,7 @@ func (e *Engine) adoptAssignedHighWater(ix *bucketindex.Index) {
 
 // initializeAssignedCatalog writes the format capability before any WAL appends.
 func (e *Engine) initializeAssignedCatalog(ctx context.Context, mode loadMode) error {
-	if !e.cfg.AssignedMetricIDs {
+	if !e.uses64BitMetricIDs() {
 		return nil
 	}
 	if e.metricFeatures&bucketindex.MetricFeatureAssignedIDs == 0 && mode == loadOwner {
@@ -34,6 +42,16 @@ func (e *Engine) initializeAssignedCatalog(ctx context.Context, mode loadMode) e
 	// A fresh replica can receive an assigned head before the owner publishes parts.
 	e.assignedReady.Store(e.cfg.Term != nil || e.metricFeatures&bucketindex.MetricFeatureAssignedIDs != 0)
 	return nil
+}
+
+// preparePrivateWALRecovery retains the checkpoint and verified layout while reads are fenced.
+func (e *Engine) preparePrivateWALRecovery(ix *bucketindex.Index) {
+	if e.uses64BitMetricIDs() {
+		e.adoptAssignedHighWater(ix)
+		e.assignedReady.Store(true)
+	}
+	e.flushedEpoch = ix.WriterEpoch(e.cfg.WriterID)
+	e.setRecoveryWALEpoch()
 }
 
 // prepareAssignedPrimary closes the writer-tenure fence before assigning IDs.

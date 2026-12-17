@@ -46,7 +46,7 @@ func TestConstantTimestampSingletonChunkSeek(t *testing.T) {
 				Backend: probe, Prefix: "constant-chunks", DiskSeries: true, SeparateSeries: true,
 				MetricSeriesChunks: true, DecodeCacheBytes: 8 << 20, DecodeBudget: NewDecodeBudget(8 << 20),
 			}
-			e := New(cfg)
+			e := newCanonicalTestEngine(cfg)
 			series := sparseChunkFixture(4096)
 			const ts, target = int64(100), 35
 			for i, s := range series {
@@ -60,7 +60,7 @@ func TestConstantTimestampSingletonChunkSeek(t *testing.T) {
 			}
 			require.NoError(t, e.Flush(ctx))
 			require.NoError(t, e.Close(ctx))
-			e = New(cfg)
+			e = newCanonicalTestEngine(cfg)
 			require.NoError(t, e.LoadParts(ctx))
 			t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 			require.Len(t, e.parts, 1)
@@ -107,7 +107,7 @@ func TestConstantTimestampMultipleRowsKeepTieGrouping(t *testing.T) {
 	ctx := t.Context()
 	files, err := backendfile.New(t.TempDir())
 	require.NoError(t, err)
-	e := New(Config{
+	e := newCanonicalTestEngine(Config{
 		Backend: files, Prefix: "constant-ties", DiskSeries: true, SeparateSeries: true,
 		MetricSeriesChunks: true, MetricBlockRows: 2, DecodeCacheBytes: 8 << 20,
 	})

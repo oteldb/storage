@@ -13,7 +13,7 @@ import (
 var ErrMetricProjectionUnsupported = errors.New("storage: projected metrics require local storage")
 
 // Uses64BitMetricSeriesIDs reports whether metric writes register 64-bit series IDs.
-func (s *Storage) Uses64BitMetricSeriesIDs() bool { return s.opts.MetricAssignedIDs }
+func (s *Storage) Uses64BitMetricSeriesIDs() bool { return s.opts.uses64BitMetricIDs() }
 
 // WriteProjectedMetrics ingests trusted projected metric batches without exemplars through normal admission.
 // Sources remain valid until return. Assigned-ID stores accept batches without precomputed IDs.

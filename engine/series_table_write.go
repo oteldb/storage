@@ -156,7 +156,7 @@ func (e *Engine) writeSeriesDelta(ctx context.Context, entries identitySnapshot,
 		return err
 	}
 
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		return e.writeAssignedSeriesDelta(ctx, entries, known, snapshot, base, reserve)
 	}
 	if _, priced := backend.WriterMemory(e.cfg.Backend, e.cfg.Prefix+"/series-index"); priced && backend.StreamsWrites(e.cfg.Backend) {

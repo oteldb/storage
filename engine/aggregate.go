@@ -101,7 +101,7 @@ func (e *Engine) AggregateRange(ctx context.Context, r fetch.Request) (map[signa
 		}
 
 		if agg.Rows > 0 {
-			if e.cfg.AssignedMetricIDs {
+			if e.uses64BitMetricIDs() {
 				id = plan.series[i].Hash()
 			}
 			out[id] = agg
@@ -196,7 +196,7 @@ func (e *Engine) AggregateStep(ctx context.Context, r fetch.Request, step int64)
 		}
 
 		if buckets := grid.collect(nil); len(buckets) > 0 {
-			if e.cfg.AssignedMetricIDs {
+			if e.uses64BitMetricIDs() {
 				id = plan.series[i].Hash()
 			}
 			out[id] = buckets

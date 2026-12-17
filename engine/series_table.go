@@ -210,7 +210,7 @@ func (e *Engine) prepareSeriesRoots(
 			}
 			return nil, errors.Wrap(err, "open shared series root")
 		}
-		if run.Assigned() != e.cfg.AssignedMetricIDs {
+		if run.Assigned() != e.uses64BitMetricIDs() {
 			_ = run.Close()
 			for _, r := range opened {
 				_ = r.Close()
@@ -260,7 +260,7 @@ func (e *Engine) installSeriesSnapshotLocked(next *seriesSnapshot, retired []buc
 }
 
 func (e *Engine) validateSeparateSeries() error {
-	if e.cfg.AssignedMetricIDs && (!e.cfg.SeparateSeries || e.cfg.PackedWAL || e.cfg.MetricSeriesReferences) {
+	if e.uses64BitMetricIDs() && (!e.cfg.SeparateSeries || e.cfg.PackedWAL || e.cfg.MetricSeriesReferences) {
 		return errors.New("engine: assigned metric IDs require separate series without legacy reference formats")
 	}
 

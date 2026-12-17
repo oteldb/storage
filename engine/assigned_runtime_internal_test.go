@@ -1,3 +1,5 @@
+//go:build oteldb_metric_series_ids_64
+
 package engine
 
 import (
@@ -21,7 +23,7 @@ func TestAssignedRuntimeFlushReplayAndMerge(t *testing.T) {
 	log, err := wal.Create(dir, 0)
 	require.NoError(t, err)
 	cfg := Config{Backend: be, Prefix: "assigned", WAL: log, DiskSeries: true,
-		MetricSeriesChunks: true, SeparateSeries: true, AssignedMetricIDs: true}
+		MetricSeriesChunks: true, SeparateSeries: true}
 	e := New(cfg)
 	require.NoError(t, e.LoadParts(ctx))
 
@@ -40,8 +42,8 @@ func TestAssignedRuntimeFlushReplayAndMerge(t *testing.T) {
 	require.NoError(t, e.CloseWAL())
 	cfg.WAL = nil
 	readonly := cfg
-	readonly.AssignedMetricIDs = false
-	require.ErrorContains(t, New(readonly).LoadPartsReadOnly(ctx), "configured ID format")
+	readonly.SeparateSeries = false
+	require.ErrorContains(t, New(readonly).LoadPartsReadOnly(ctx), "build-selected ID format")
 
 	recovered := New(cfg)
 	require.NoError(t, recovered.LoadParts(ctx))

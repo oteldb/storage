@@ -35,7 +35,7 @@ func TestSparseMetricChunks(t *testing.T) {
 		MetricSeriesChunks: true,
 		DecodeCacheBytes:   1 << 20, DecodeBudget: NewDecodeBudget(8 << 20),
 	}
-	e := New(cfg)
+	e := newCanonicalTestEngine(cfg)
 	const target, dense = 4, 35
 	series := sparseChunkFixture(67)
 	for i, s := range series {
@@ -77,7 +77,7 @@ func TestSparseMetricChunks(t *testing.T) {
 
 	// Reopen and select just one series from the packed part.
 	require.NoError(t, e.Close(ctx))
-	e = New(cfg)
+	e = newCanonicalTestEngine(cfg)
 	require.NoError(t, e.LoadParts(ctx))
 	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 	req := fetch.Request{Start: 100, End: 1150, Matchers: []fetch.Matcher{{
@@ -126,7 +126,7 @@ func TestSparseChunkMergeSharedFrames(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	be := backend.Memory()
-	e := New(Config{Backend: be, MetricSeriesChunks: true})
+	e := newCanonicalTestEngine(Config{Backend: be, MetricSeriesChunks: true})
 	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 	const dense = sparseMetricChunkRows
 	series := sparseChunkFixture(2*sparseMetricChunkRows + 1)
@@ -184,7 +184,7 @@ func BenchmarkSparseMetricChunkFlush(b *testing.B) {
 	var numericBytes int64
 	for b.Loop() {
 		b.StopTimer()
-		e := New(Config{Backend: backend.Memory(), MetricSeriesChunks: true})
+		e := newCanonicalTestEngine(Config{Backend: backend.Memory(), MetricSeriesChunks: true})
 		for i := range points {
 			_, err := e.Append(points[i], 1700000000000000000+int64(i%500)*1_000_000, float64(i%31))
 			require.NoError(b, err)

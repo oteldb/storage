@@ -252,9 +252,6 @@ type Options struct {
 	MetricPackedWAL bool
 	// MetricSeriesReferences enables compact metric indexes on separate-series catalogs.
 	MetricSeriesReferences bool
-	// MetricAssignedIDs enables stable 64-bit metric IDs on fresh durable catalogs.
-	// An existing catalog must be opened with the same setting.
-	MetricAssignedIDs bool
 	// MetricResidentHeadBytes overrides the disk-index resident head target per engine.
 	// Zero uses a share of the node budget in a cluster and 128 MiB otherwise.
 	// One atomic append may exceed the target; pressure flushes happen before subsequent writes.
@@ -680,6 +677,9 @@ func (o *Options) validateMetricLayout() error {
 	if o.MetricPackedWAL && (o.Cluster != nil || o.MetricHeadRotationBytes <= 0 ||
 		!o.MetricAsyncPressureFlush || !o.walEnabled()) {
 		return errOptionInvalid("MetricPackedWAL requires standalone separate series, fixed pressure rotation and an enabled WAL")
+	}
+	if o.uses64BitMetricIDs() && (o.MetricPackedWAL || o.MetricSeriesReferences) {
+		return errOptionInvalid("the 64-bit metric ID build excludes MetricPackedWAL and MetricSeriesReferences")
 	}
 	if o.MetricAsyncPressureFlush && !o.canOverlapMetricFlush() {
 		return errOptionInvalid("MetricAsyncPressureFlush requires writable disk series with a WALDir, or standalone WALNone")

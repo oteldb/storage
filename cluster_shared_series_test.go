@@ -16,6 +16,7 @@ import (
 	"github.com/oteldb/storage/engine"
 	"github.com/oteldb/storage/internal/watermark"
 	"github.com/oteldb/storage/query/fetch"
+	"github.com/oteldb/storage/signal"
 )
 
 //nolint:paralleltest // Owns an embedded etcd.
@@ -53,7 +54,7 @@ func TestClusterSharedMetricSeries(t *testing.T) {
 		t.Helper()
 		ix, err := bucketindex.Load(ctx, be, indexKey)
 		require.NoError(t, err)
-		require.Equal(t, bucketindex.MetricFeatureSharedSeries, ix.MetricFeatures)
+		require.NotZero(t, ix.MetricFeatures&bucketindex.MetricFeatureSharedSeries)
 		return ix
 	}
 	write := func(s *Storage, name string, ts int64, value float64) {
@@ -161,10 +162,17 @@ func TestSharedMetricSeriesLayoutSelection(t *testing.T) {
 	ix := bucketindex.Index{Generation: bucketindex.Generation{Term: 1, Counter: 1}}
 	require.NoError(t, be.Write(ctx, prefix+"/"+bucketindex.Object, ix.AppendBinary(nil)))
 	_, separate, err = s.selectMetricSeriesLayout(ctx, be, prefix)
-	require.NoError(t, err)
-	require.False(t, separate, "an existing inline catalog retains its layout even when empty")
+	if signal.MetricSeriesIDBits == 64 {
+		require.ErrorContains(t, err, "build-selected ID format disagree")
+	} else {
+		require.NoError(t, err)
+		require.False(t, separate, "an existing inline catalog retains its layout even when empty")
+	}
 
 	ix.MetricFeatures = bucketindex.MetricFeatureSharedSeries
+	if signal.MetricSeriesIDBits == 64 {
+		ix.MetricFeatures |= bucketindex.MetricFeatureAssignedIDs
+	}
 	require.NoError(t, be.Write(ctx, prefix+"/"+bucketindex.Object, ix.AppendBinary(nil)))
 	_, separate, err = s.selectMetricSeriesLayout(ctx, be, prefix)
 	require.NoError(t, err)

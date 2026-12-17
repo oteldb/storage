@@ -132,6 +132,9 @@ func lossCases() []lossCase {
 // a part the backend says does not exist — the one fact a want is minted from.
 func seedLoss(t *testing.T, c lossCase) (be *faultbackend.Backend, dir, lost string) {
 	t.Helper()
+	if c.sig == signal.Metric && signal.MetricSeriesIDBits == 64 {
+		t.Skip("faultbackend hides the native ranged reads required by the 64-bit catalog")
+	}
 	ctx := context.Background()
 	dir = t.TempDir()
 

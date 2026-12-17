@@ -9,6 +9,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/file"
+	"github.com/oteldb/storage/backend/s3/s3test"
 	"github.com/oteldb/storage/cluster"
 	"github.com/oteldb/storage/cluster/etcd"
 	"github.com/oteldb/storage/cluster/etcd/etcdtest"
@@ -115,15 +116,21 @@ func TestClusterRestartedReplicaFailsOverInsteadOfServingAHole(t *testing.T) {
 
 	// A negative flush interval disables the background loop: the flushes below are driven by hand,
 	// so "flushed" and "still only in the head" stay exact.
-	open := func(id string) *Storage {
+	newBackend := func() backend.Backend {
+		t.Helper()
 		be, err := file.New(dataDir)
 		require.NoError(t, err)
-
 		// Declared shared, which is what an object store reports and what this directory is *here*:
 		// both nodes are one process, so the file backend's process-local CompareAndSwap really is
 		// atomic between them. Across processes it would not be, which is why a shared mount is not
 		// a supported deployment (#408) and Open refuses the undeclared form.
-		s, err := Open(ctx, Options{}, WithBackend(&sharedStore{be}), WithWALDir(walDirs[id]),
+		return &sharedStore{be}
+	}
+	if signal.MetricSeriesIDBits == 64 {
+		newBackend = s3test.Shared(t, "restart-assigned-metrics")
+	}
+	open := func(id string) *Storage {
+		s, err := Open(ctx, Options{}, WithBackend(newBackend()), WithWALDir(walDirs[id]),
 			WithFlushInterval(-1),
 			WithCluster(&cluster.Config{
 				Etcd: []string{endpoint},

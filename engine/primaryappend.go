@@ -78,7 +78,7 @@ func (e *Engine) applyPrimary(ctx context.Context, data []byte, limits AppendLim
 	if err := e.refuseWrite(); err != nil {
 		return nil, AppendResult{}, err
 	}
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		if err := e.prepareAssignedPrimary(ctx); err != nil {
 			return nil, AppendResult{}, err
 		}
@@ -102,7 +102,7 @@ func (e *Engine) applyPrimary(ctx context.Context, data []byte, limits AppendLim
 	defer e.mu.UnlockWriter()
 	return e.applyPrimaryLocked(ctx, limits, tag, wire, func(add func(primaryRun)) error {
 		register := e.preloadOneDiskSeriesLocked
-		if e.cfg.AssignedMetricIDs {
+		if e.uses64BitMetricIDs() {
 			register = func(signal.SeriesID) error { return nil }
 		}
 		return replayPrimary(data, make(map[signal.SeriesID]signal.Series), register, add)
@@ -113,7 +113,7 @@ func (e *Engine) applyPreparedPrimary(ctx context.Context, data []byte, limits A
 	tag *replbatch.Tag, wire bool,
 ) ([]byte, AppendResult, error) {
 	if err := replayPrimary(data, p.seen, func(id signal.SeriesID) error {
-		if e.cfg.DiskSeries && !e.cfg.AssignedMetricIDs {
+		if e.cfg.DiskSeries && !e.uses64BitMetricIDs() {
 			p.ids = append(p.ids, id)
 		}
 		return nil
@@ -149,7 +149,7 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 
 	batch := e.walB
 	defer batch.reset()
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		if err := e.checkAssignedTenure(term); err != nil {
 			return nil, AppendResult{}, err
 		}
@@ -173,7 +173,7 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 	if err != nil {
 		return nil, AppendResult{}, err
 	}
-	if e.cfg.AssignedMetricIDs {
+	if e.uses64BitMetricIDs() {
 		if err := e.checkAssignedTenure(term); err != nil {
 			return nil, AppendResult{}, err
 		}
@@ -198,7 +198,7 @@ func (e *Engine) stagePrimaryRuns(ctx context.Context, batch *walBatch, limits A
 		if stageErr != nil {
 			return
 		}
-		if e.cfg.AssignedMetricIDs {
+		if e.uses64BitMetricIDs() {
 			raw = run.series.AppendHashInput(raw[:0])
 			run.id, stageErr = e.resolvePrimaryAssigned(ctx, run, raw)
 			if stageErr != nil {

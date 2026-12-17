@@ -66,7 +66,7 @@ func TestCompactMetricWALReplaysRetiredReferences(t *testing.T) {
 	require.Len(t, e.seriesRetired, 2)
 	cfg := e.cfg
 	cfg.WAL, cfg.PackedWAL, cfg.MetricSeriesReferences = nil, false, false
-	reopened := New(cfg)
+	reopened := newCanonicalTestEngine(cfg)
 	t.Cleanup(func() { require.NoError(t, reopened.CloseWAL()) })
 	require.NoError(t, reopened.LoadPartsReadOnly(ctx))
 	require.NoError(t, reopened.replayMetricWAL(ctx, "", func(h wal.Handlers) error { return wal.Replay(payload, h) }))

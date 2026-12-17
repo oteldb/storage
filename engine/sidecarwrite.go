@@ -36,7 +36,7 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 	if p.sidecarWriterBytes == 0 {
 		return p.writeBufferedSeriesSidecars(ctx)
 	}
-	if p.e.cfg.AssignedMetricIDs && p.indexOnly {
+	if p.e.uses64BitMetricIDs() && p.indexOnly {
 		if err := p.writeAssignedSampleIndex(ctx); err != nil {
 			return err
 		}
@@ -70,7 +70,7 @@ func (p *partStreamWriter) writeSeriesSidecars(ctx context.Context) error {
 func (p *partStreamWriter) writeBufferedSeriesSidecars(ctx context.Context) error {
 	var crc [4]byte
 	switch {
-	case p.e.cfg.AssignedMetricIDs && p.indexOnly:
+	case p.e.uses64BitMetricIDs() && p.indexOnly:
 		if err := p.writeAssignedSampleIndex(ctx); err != nil {
 			return err
 		}
@@ -92,7 +92,7 @@ func (p *partStreamWriter) writeBufferedSeriesSidecars(ctx context.Context) erro
 	if err := p.writeBufferedCoverage(ctx); err != nil {
 		return err
 	}
-	if p.e.cfg.AssignedMetricIDs && p.hasExactStats() {
+	if p.e.uses64BitMetricIDs() && p.hasExactStats() {
 		return p.writeBufferedAssignedStats(ctx)
 	}
 	if p.hasExactStats() {
@@ -172,7 +172,7 @@ func (p *partStreamWriter) writeBufferedAssignedStats(ctx context.Context) error
 }
 
 func (p *partStreamWriter) bufferedOrdinalCoverage() bool {
-	return p.indexOnly && (p.e.cfg.SharedSeriesBackend || p.e.cfg.AssignedMetricIDs) && p.sidecarWriterBytes == 0
+	return p.indexOnly && (p.e.cfg.SharedSeriesBackend || p.e.uses64BitMetricIDs()) && p.sidecarWriterBytes == 0
 }
 
 func (p *partStreamWriter) writeBufferedCoverage(ctx context.Context) error {

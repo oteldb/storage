@@ -23,7 +23,7 @@ import (
 func sharedReadFixture(t *testing.T, missing bool) (*part, backend.Backend, []signal.Series) {
 	t.Helper()
 	be := backend.Memory()
-	e := New(Config{Backend: be, Prefix: "numeric", AggregateStats: true})
+	e := newCanonicalTestEngine(Config{Backend: be, Prefix: "numeric", AggregateStats: true})
 	t.Cleanup(func() { require.NoError(t, e.Close(t.Context())) })
 	identities := []signal.Series{benchSeries(0), benchSeries(1), benchSeries(2)}
 	for i := range 2 {
@@ -168,7 +168,7 @@ func TestSharedSeriesQueryResolvesPredicatesOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			be := backend.Memory()
-			e := New(Config{Backend: be, Prefix: "shared-query", DiskSeries: true, SeparateSeries: true,
+			e := newCanonicalTestEngine(Config{Backend: be, Prefix: "shared-query", DiskSeries: true, SeparateSeries: true,
 				MetricSeriesChunks: true, AggregateStats: true})
 			t.Cleanup(func() { require.NoError(t, e.Close(t.Context())) })
 			identity := benchSeries(0)
@@ -219,7 +219,7 @@ func TestSharedAggregateWithoutStatsSkipsWatermarks(t *testing.T) {
 	files, err := file.New(t.TempDir())
 	require.NoError(t, err)
 	counter := backendtest.NewSizedByteCounter(files)
-	e := New(Config{Backend: counter, Prefix: "aggregate-raw", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true})
+	e := newCanonicalTestEngine(Config{Backend: counter, Prefix: "aggregate-raw", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true})
 	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 	id := benchSeries(0)
 	for i := range 2 {
@@ -288,7 +288,7 @@ func TestSharedPartCoverageProofFollowsBinding(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	be := backend.Memory()
-	e := New(Config{Backend: be, Prefix: "proof", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true})
+	e := newCanonicalTestEngine(Config{Backend: be, Prefix: "proof", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true})
 	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 	_, err := e.Append(benchSeries(1), 100, 1)
 	require.NoError(t, err)

@@ -492,7 +492,7 @@ func openPart(
 }
 
 func (e *Engine) openPart(ctx context.Context, prefix string) (*part, error) {
-	return openMetricPart(ctx, e.cfg.Backend, prefix, e.cfg.AssignedMetricIDs, e.cfg.Obs.Corruption, e.readCompressors)
+	return openMetricPart(ctx, e.cfg.Backend, prefix, e.uses64BitMetricIDs(), e.cfg.Obs.Corruption, e.readCompressors)
 }
 
 func openMetricPart(ctx context.Context, b backend.Backend, prefix string, assigned bool,

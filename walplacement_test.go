@@ -134,6 +134,11 @@ func TestOpenRefusesWALOverlappingFileRoot(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = s.WriteMetrics(ctx, gaugeBatch("api", "m", []int64{1}, []float64{1}))
+			if signal.MetricSeriesIDBits == 64 && tt.name == "backend without a directory" {
+				require.ErrorContains(t, err, "requires a durable separate-series catalog")
+				require.NoError(t, s.Close(ctx))
+				return
+			}
 			require.NoError(t, err)
 			require.NoError(t, s.Close(ctx))
 		})
