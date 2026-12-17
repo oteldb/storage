@@ -2302,7 +2302,9 @@ WAL enabled may also use 64-bit references for singleton blocks wholly covered b
 descriptor run. The catalog capability must be committed before writing those frames.
 Clustered writers can send a compact replica batch for returning singleton series that share a
 committed dictionary. The receiver resolves and validates the whole batch before staging samples.
-The primary's WAL and the fallback replica payload remain self-contained.
+Assigned primary WAL segments log a registration before the first samples for a series in that
+segment. The replica payload carries its own registrations. RF=1 can write the local sample frames
+without building the replica payload.
 
 Standalone assigned-ID writes can prepare historical dictionary probes before writer admission.
 A small reusable descriptor window checks head membership before copying a candidate into the batch.
