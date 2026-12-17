@@ -161,6 +161,9 @@ func (s *Storage) observeCacheHealth(o otelmetric.Observer, cacheSize otelmetric
 		if capacity, stats, ok := eng.HistoricalSeriesCacheStats(); ok {
 			observeCache("metric_series_history", "tenant", capacity, stats, tenantLabel, shardLabel)
 		}
+		if capacity, stats, ok := eng.AssignedBindingCacheStats(); ok {
+			observeCache("metric_assigned_binding", "tenant", capacity, stats, tenantLabel, shardLabel)
+		}
 	}
 }
 

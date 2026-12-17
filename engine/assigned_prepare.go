@@ -96,7 +96,7 @@ func (e *Engine) prepareAssignedLookup(ctx context.Context, points int,
 	}
 	e.mu.RUnlock()
 
-	e.assignedLookups.submit(ctx, p)
+	e.assignedLookups.submit(ctx, e.assignedBindings, p)
 	return p
 }
 
@@ -115,18 +115,18 @@ func (q *assignedLookupQueue) reserve(limit int32) bool {
 }
 
 // Only requests ready at dispatch share dictionary cursors. There is no batching timer.
-func (q *assignedLookupQueue) submit(ctx context.Context, p *assignedPreparation) {
+func (q *assignedLookupQueue) submit(ctx context.Context, cache *assignedBindingCache, p *assignedPreparation) {
 	q.mu.Lock()
 	q.pending = append(q.pending, p)
 	if !q.running {
 		q.running = true
-		go q.drain(ctx)
+		go q.drain(ctx, cache)
 	}
 	q.mu.Unlock()
 	<-p.done
 }
 
-func (q *assignedLookupQueue) drain(ctx context.Context) {
+func (q *assignedLookupQueue) drain(ctx context.Context, cache *assignedBindingCache) {
 	var group [maxAssignedPrepareBatches]*assignedPreparation
 	for {
 		q.mu.Lock()
@@ -144,7 +144,7 @@ func (q *assignedLookupQueue) drain(ctx context.Context) {
 		q.pending = slices.Delete(q.pending, 0, n)
 		q.mu.Unlock()
 
-		probeAssignedGroup(ctx, snapshot, group[:n])
+		probeAssignedGroup(ctx, snapshot, cache, group[:n])
 		for _, p := range group[:n] {
 			close(p.done)
 		}
@@ -152,19 +152,29 @@ func (q *assignedLookupQueue) drain(ctx context.Context) {
 	}
 }
 
-func probeAssignedGroup(ctx context.Context, snapshot *seriesSnapshot, group []*assignedPreparation) {
+func probeAssignedGroup(ctx context.Context, snapshot *seriesSnapshot, cache *assignedBindingCache, group []*assignedPreparation) {
 	type candidate struct {
 		probe *assignedProbe
 		raw   []byte
 	}
+	lineage := snapshot.membershipLineage()
 	var candidates []candidate
 	for _, p := range group {
 		for i := range p.probes {
 			probe := &p.probes[i]
-			if !probe.skip {
-				candidates = append(candidates, candidate{probe, p.raw[probe.start:probe.end]})
+			if probe.skip {
+				continue
 			}
+			raw := p.raw[probe.start:probe.end]
+			if id := cache.lookup(lineage, probe.fingerprint, raw); id != 0 {
+				probe.id, probe.occupied = id, true
+				continue
+			}
+			candidates = append(candidates, candidate{probe, raw})
 		}
+	}
+	if len(candidates) == 0 {
+		return
 	}
 	slices.SortFunc(candidates, func(a, b candidate) int {
 		return cmp.Compare(a.probe.fingerprint, b.probe.fingerprint)
@@ -179,6 +189,9 @@ func probeAssignedGroup(ctx context.Context, snapshot *seriesSnapshot, group []*
 			}
 			id, taken, err := reader.Probe(p.fingerprint, item.raw)
 			p.id, p.occupied, p.err = id, p.occupied || taken, err
+			if err == nil {
+				cache.remember(lineage, p.fingerprint, id, item.raw)
+			}
 		}
 	}
 }

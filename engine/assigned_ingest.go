@@ -78,16 +78,24 @@ func (e *Engine) assignedHeadBinding(fingerprint signal.MetricSeriesID, raw []by
 func (e *Engine) lookupAssigned(ctx context.Context, fingerprint signal.MetricSeriesID, raw []byte,
 	occupied bool,
 ) (signal.MetricSeriesID, bool, error) {
-	if e.seriesTable == nil {
+	snapshot := e.seriesTable
+	if snapshot == nil {
 		return 0, occupied, nil
 	}
-	for _, root := range e.seriesTable.roots {
+	lineage := snapshot.membershipLineage()
+	if id := e.assignedBindings.lookup(lineage, fingerprint, raw); id != 0 {
+		return id, true, nil
+	}
+	for _, root := range snapshot.roots {
 		if root.run.CollisionHighWater() == 0 && !root.run.MayContainID(assignedKey(fingerprint)) {
 			continue
 		}
 		reader := root.run.MetricReader(ctx)
 		id, taken, err := reader.Probe(fingerprint, raw)
 		if err != nil || id != 0 {
+			if err == nil {
+				e.assignedBindings.remember(lineage, fingerprint, id, raw)
+			}
 			return id, true, err
 		}
 		occupied = occupied || taken
@@ -198,10 +206,11 @@ func (e *Engine) stageAssignedSamples(ctx context.Context, ts []int64, values, w
 	var runID signal.SeriesID
 	var runRef walAdmissionRef
 	var probes []assignedProbe
-	var preparationCurrent bool
+	var preparationCurrent, positiveCurrent bool
 	if prepared != nil {
 		probes = prepared.probes
 		preparationCurrent = prepared.snapshot == e.seriesTable
+		positiveCurrent = prepared.snapshot.membershipLineage() == e.seriesTable.membershipLineage()
 	}
 	for i, t := range ts {
 		limits.selectCounterStart(i)
@@ -227,7 +236,7 @@ func (e *Engine) stageAssignedSamples(ctx context.Context, ts []int64, values, w
 			probe := &probes[0]
 			probes = probes[1:]
 			var hint *assignedProbe
-			if preparationCurrent {
+			if preparationCurrent || positiveCurrent && probe.id != 0 {
 				hint = probe
 			}
 			id, ref, err = e.resolvePreparedAssigned(ctx, prepared.raw[probe.start:probe.end], probe.fingerprint, hint)
