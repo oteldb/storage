@@ -2288,7 +2288,9 @@ The next owner loads the same catalog before its term CAS, preserving both assig
 An indexed part uses compact SIDX if one committed descriptor dictionary covers its output and
 the binding saves space. The checksum binds the dictionary to the manifest. Lookups translate
 only the requested page. Compaction compares canonical IDs across both versions.
-Fresh identities and outputs spanning dictionaries keep full IDs; the WAL keeps its existing format.
+Fresh identities and outputs spanning dictionaries keep full IDs. A standalone engine with packed
+WAL enabled may also use 64-bit references for singleton blocks wholly covered by one cached
+descriptor run. The catalog capability must be committed before writing those frames.
 
 Flush planning checks descriptors by bounded series-ID ranges before launching parallel numeric
 builders. Native descriptor builders borrow the pinned series view and spill sorted postings from

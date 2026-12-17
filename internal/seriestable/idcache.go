@@ -26,6 +26,17 @@ type cachedIDs struct {
 	pins   int
 }
 
+// WithCachedIDs lends the validated IDs to visit for the duration of the call.
+// The slice is read-only. A cache miss supplies nil without reading the backend.
+func (r *Run) WithCachedIDs(visit func([]signal.SeriesID) error) error {
+	entry := r.idCache.acquire(r)
+	if entry == nil {
+		return visit(nil)
+	}
+	defer r.idCache.release(entry)
+	return visit(entry.ids)
+}
+
 // NewIDCache creates an empty cache; a nonpositive limit disables retention.
 func NewIDCache(limit int64) *IDCache {
 	return newIDCache(limit, limit/2)

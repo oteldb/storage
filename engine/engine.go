@@ -1641,7 +1641,9 @@ func (e *Engine) Replay(ctx context.Context, dir string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return wal.ReplayDirFrom(dir, e.flushedEpoch, e.salvageHandlers(ctx, dir))
+	return e.replayMetricWAL(ctx, dir, func(h wal.Handlers) error {
+		return wal.ReplayDirFrom(dir, e.flushedEpoch, h)
+	})
 }
 
 // ApplyReplicated applies a replicated write from the shard's primary to this secondary's head:
