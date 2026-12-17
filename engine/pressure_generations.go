@@ -277,9 +277,9 @@ func (e *Engine) startGenerationBuilds(
 	return started, froze, err
 }
 
-// commitOwnedRotation is scoped to the standalone two-generation pipeline.
+// commitOwnedRotation uses the shared append pipeline's commit owner.
 func (e *Engine) commitOwnedRotation() bool {
-	return e.twoPressureGenerations() && e.cfg.Term == nil && e.cfg.WriterID == ""
+	return e.parallel != nil && e.twoPressureGenerations() && e.cfg.Term == nil && e.cfg.WriterID == ""
 }
 
 func (e *Engine) startCommitOwnedGenerationBuilds(ctx context.Context, force, pressureMode bool,
