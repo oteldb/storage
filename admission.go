@@ -126,7 +126,15 @@ func (a *tenantAdmission) sample(budgetPerSec, nowNs int64, ids []signal.SeriesI
 func (a *tenantAdmission) sampleWithFloor(
 	budgetPerSec, nowNs int64, ids []signal.SeriesID, ts []int64, floor writeTimeFloor,
 ) (weights []float64, active bool) {
-	eligible := len(ids)
+	return a.sampleRows(budgetPerSec, nowNs, ts, floor, func(i int) uint64 {
+		return sampleHash(ids[i], ts[i])
+	})
+}
+
+func (a *tenantAdmission) sampleRows(
+	budgetPerSec, nowNs int64, ts []int64, floor writeTimeFloor, hash func(int) uint64,
+) (weights []float64, active bool) {
+	eligible := len(ts)
 	if floor.enabled {
 		for _, t := range ts {
 			if t < floor.timestamp {
@@ -135,7 +143,6 @@ func (a *tenantAdmission) sampleWithFloor(
 		}
 	}
 	a.smu.Lock()
-	defer a.smu.Unlock()
 
 	if a.winStart == 0 || nowNs-a.winStart >= 1e9 {
 		a.winSF = 1
@@ -149,17 +156,18 @@ func (a *tenantAdmission) sampleWithFloor(
 	a.winCount += int64(eligible) // Expired points never feed the sampling rate estimate.
 
 	sf := a.winSF
+	a.smu.Unlock()
 	if sf <= 1 {
 		return nil, false // under budget this window: keep everything, no scale factors
 	}
 
-	weights = make([]float64, len(ids))
-	for i := range ids {
+	weights = make([]float64, len(ts))
+	for i := range ts {
 		if floor.enabled && ts[i] < floor.timestamp {
 			weights[i] = 1
 			continue
 		}
-		if sampleHash(ids[i], ts[i])%uint64(sf) == 0 {
+		if hash(i)%uint64(sf) == 0 {
 			weights[i] = float64(sf) // kept; its weight represents the sf-1 dropped peers
 		}
 	}
@@ -186,11 +194,15 @@ func (a *tenantAdmission) sampleBatch(
 func (a *tenantAdmission) sampleBatchWithFloor(
 	budgetPerSec, nowNs int64, ids []signal.SeriesID, ts []int64, floor writeTimeFloor,
 ) (weights []float64, dropped int64) {
-	w, active := a.sampleWithFloor(budgetPerSec, nowNs, ids, ts, floor)
+	return a.accountSampleWeights(a.sampleWithFloor(budgetPerSec, nowNs, ids, ts, floor))
+}
+
+func (a *tenantAdmission) accountSampleWeights(w []float64, active bool) ([]float64, int64) {
 	if !active {
 		return nil, 0
 	}
 
+	var dropped int64
 	for _, x := range w {
 		if x == 0 {
 			dropped++

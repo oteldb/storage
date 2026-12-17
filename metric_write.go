@@ -19,7 +19,7 @@ type metricWriter struct {
 }
 
 func (w *metricWriter) flush() error {
-	if len(w.buffer.ids) == 0 {
+	if len(w.buffer.ts) == 0 {
 		return nil
 	}
 	res, err := w.buffer.flush(w.run.eng, engine.AppendLimits{MinTimestamp: w.run.floor.timestamp, EnforceMinTimestamp: w.run.floor.enabled})
@@ -56,7 +56,7 @@ func (w *metricWriter) write(ctx context.Context, b *metric.Batch) {
 		return
 	}
 	if w.run.canBatch() && b.Len() <= metricAppendPoints {
-		weights, dropped := w.run.admit.sampleBatch(0, w.store.now(), b.IDs, b.Ts)
+		weights, dropped := w.sample(b, writeTimeFloor{})
 		if weights == nil {
 			w.appendBuffered(b)
 		} else if w.err = w.flush(); w.err == nil {
@@ -71,13 +71,17 @@ func (w *metricWriter) write(ctx context.Context, b *metric.Batch) {
 }
 
 func (w *metricWriter) appendBuffered(b *metric.Batch) {
-	if len(w.buffer.ids)+b.Len() > metricAppendPoints {
+	if len(w.buffer.ts)+b.Len() > metricAppendPoints {
 		if w.err = w.flush(); w.err != nil {
 			return
 		}
 	}
-	w.buffer.append(b)
-	if len(w.buffer.ids) == metricAppendPoints {
+	if w.store.opts.MetricAssignedIDs {
+		w.buffer.appendSamples(b)
+	} else {
+		w.buffer.append(b)
+	}
+	if len(w.buffer.ts) == metricAppendPoints {
 		w.err = w.flush()
 	}
 }
@@ -94,7 +98,7 @@ func (w *metricWriter) appendDirect(b *metric.Batch) {
 		return
 	}
 
-	weights, dropped := run.admit.sampleBatch(run.sampling, w.store.now(), b.IDs, b.Ts)
+	weights, dropped := w.sample(b, writeTimeFloor{})
 	w.appendSampled(b, weights, dropped)
 }
 
@@ -104,51 +108,38 @@ func (w *metricWriter) appendSampled(b *metric.Batch, weights []float64, dropped
 	// scale factor so the embedder's count/sum/rate stays unbiased. Under budget this window the
 	// sampler returns no weights and the batch passes through unchanged (no scale-factor column).
 	ids, tss, vals, sf := b.IDs, b.Ts, b.Values, []float64(nil)
+	assigned := w.store.opts.MetricAssignedIDs
+	if assigned {
+		ids = nil
+	}
 	w.buffer.starts = appendCounterStarts(w.buffer.starts[:0], 0, b)
 	starts := w.buffer.starts
 	source := b.Source()
 	mat := func(i int) signal.Series { return w.buffer.arena.Materialize(source.Identity(i)) }
+	descriptor := source.AppendCanonical
 	defer w.buffer.arena.Reset()
 	defer func() { w.buffer.starts = w.buffer.starts[:0] }()
 
 	if weights != nil {
-		fids := make([]signal.SeriesID, 0, len(weights))
-		fts := make([]int64, 0, len(weights))
-		fvals := make([]float64, 0, len(weights))
-		fsf := make([]float64, 0, len(weights))
-		kept := make([]int, 0, len(weights))
-
-		for i, w := range weights {
-			if w == 0 {
-				continue
-			}
-
-			fids = append(fids, b.IDs[i])
-			fts = append(fts, b.Ts[i])
-			fvals = append(fvals, b.Values[i])
-			fsf = append(fsf, w)
-			if len(starts) > 0 {
-				starts[len(kept)] = starts[i]
-			}
-			kept = append(kept, i)
-		}
-
-		ids, tss, vals, sf = fids, fts, fvals, fsf
+		retained := collectSampledMetrics(ids, b, weights, starts)
+		ids, tss, vals, sf = retained.ids, retained.ts, retained.values, retained.weights
 		if len(starts) > 0 {
-			starts = starts[:len(kept)]
+			starts = starts[:len(retained.kept)]
 		}
-		mat = func(j int) signal.Series { return w.buffer.arena.Materialize(source.Identity(kept[j])) }
+		mat = func(i int) signal.Series { return w.buffer.arena.Materialize(source.Identity(retained.kept[i])) }
+		descriptor = func(dst []byte, i int) []byte { return source.AppendCanonical(dst, retained.kept[i]) }
 		w.sampledDropped += dropped
 	}
 
-	res, err := run.eng.AppendBatch(ids, tss, vals, sf, mat, engine.AppendLimits{
+	limits := engine.AppendLimits{
 		CounterStarts: starts,
 		MinTimestamp:  run.floor.timestamp, EnforceMinTimestamp: run.floor.enabled,
 		MaxSeries:        run.limits.MaxSeries,
 		MaxSeriesSoft:    run.limits.MaxSeriesSoft,
 		Overflow:         metricOverflow,
 		MaxInFlightBytes: run.limits.MaxInFlightBytes,
-	})
+	}
+	res, err := w.appendPrepared(ids, tss, vals, sf, mat, descriptor, limits)
 	if err != nil {
 		w.err = err
 
@@ -170,6 +161,62 @@ func (w *metricWriter) appendSampled(b *metric.Batch, weights []float64, dropped
 	w.store.pokeFlush(run.eng)
 }
 
+type sampledMetricRows struct {
+	ids             []signal.SeriesID
+	ts              []int64
+	values, weights []float64
+	kept            []int
+}
+
+func collectSampledMetrics(ids []signal.SeriesID, b *metric.Batch, weights []float64, starts []int64) sampledMetricRows {
+	rows := sampledMetricRows{
+		ts: make([]int64, 0, len(weights)), values: make([]float64, 0, len(weights)),
+		weights: make([]float64, 0, len(weights)), kept: make([]int, 0, len(weights)),
+	}
+	if len(ids) != 0 {
+		rows.ids = make([]signal.SeriesID, 0, len(weights))
+	}
+	for i, w := range weights {
+		if w == 0 {
+			continue
+		}
+		if len(ids) != 0 {
+			rows.ids = append(rows.ids, ids[i])
+		}
+		rows.ts = append(rows.ts, b.Ts[i])
+		rows.values = append(rows.values, b.Values[i])
+		rows.weights = append(rows.weights, w)
+		if len(starts) > 0 {
+			starts[len(rows.kept)] = starts[i]
+		}
+		rows.kept = append(rows.kept, i)
+	}
+	return rows
+}
+
+func (w *metricWriter) appendPrepared(ids []signal.SeriesID, ts []int64, values, weights []float64,
+	materialize func(int) signal.Series, descriptor func([]byte, int) []byte, limits engine.AppendLimits,
+) (engine.AppendResult, error) {
+	if w.store.opts.MetricAssignedIDs {
+		return w.run.eng.AppendMetricBatch(ts, values, weights, descriptor, materialize, limits)
+	}
+	return w.run.eng.AppendBatch(ids, ts, values, weights, materialize, limits)
+}
+
+func (w *metricWriter) sample(b *metric.Batch, floor writeTimeFloor) ([]float64, int64) {
+	a, budget, now := w.run.admit, w.run.sampling, w.store.now()
+	if !w.store.opts.MetricAssignedIDs {
+		return a.sampleRetained(budget, now, b.IDs, b.Ts, floor)
+	}
+	source := b.Source()
+	var raw []byte
+	return a.accountSampleWeights(a.sampleRows(budget, now, b.Ts, floor, func(i int) uint64 {
+		raw = source.AppendCanonical(raw[:0], i)
+		fp := signal.MetricFingerprint(raw)
+		return sampleHash(signal.SeriesID{Lo: uint64(fp)}, b.Ts[i])
+	}))
+}
+
 func (w *metricWriter) writeFiltered(b *metric.Batch) bool {
 	expired := 0
 	for _, ts := range b.Ts {
@@ -188,7 +235,7 @@ func (w *metricWriter) writeFiltered(b *metric.Batch) bool {
 		w.run.admit.addRate(int64(b.Len()))
 		return true
 	}
-	weights, dropped := w.run.admit.sampleRetained(w.run.sampling, w.store.now(), b.IDs, b.Ts, w.run.floor)
+	weights, dropped := w.sample(b, w.run.floor)
 	w.appendSampled(b, weights, dropped)
 	return true
 }

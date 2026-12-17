@@ -24,6 +24,7 @@ func collect(tb testing.TB, md Metrics) ([]emitted, int) {
 			id := b.Identity(i)
 			// The hot-path id must equal the materialized identity's hash on every point.
 			require.Equal(tb, id.SeriesID(), b.IDs[i])
+			require.Equal(tb, id.ToSeries().AppendHashInput(nil), b.Source().AppendCanonical(nil, i))
 			out = append(out, emitted{b.IDs[i], id.clone(), b.Sample(i)})
 		}
 	})

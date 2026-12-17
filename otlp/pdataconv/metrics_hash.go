@@ -163,6 +163,11 @@ func (h *metricsHash) setMetric(m pmetric.Metric) {
 }
 
 func (h *metricsHash) id(m pcommon.Map) signal.SeriesID {
+	h.buf = h.appendAttributes(h.buf[:h.prefix], m)
+	return signal.HashBytes(h.buf)
+}
+
+func (h *metricsHash) appendAttributes(dst []byte, m pcommon.Map) []byte {
 	var entries []mapEntry
 	switch size := m.Len(); {
 	case size == 0:
@@ -173,7 +178,7 @@ func (h *metricsHash) id(m pcommon.Map) signal.SeriesID {
 	default:
 		entries = h.sortedLarge(m)
 	}
-	dst := binary.AppendUvarint(h.buf[:h.prefix], uint64(len(entries)+len(metricKeys)))
+	dst = binary.AppendUvarint(dst, uint64(len(entries)+len(metricKeys)))
 	reserved := 0
 	for _, entry := range entries {
 		for reserved < len(metricKeys) && metricKeys[reserved] < entry.key {
@@ -186,8 +191,7 @@ func (h *metricsHash) id(m pcommon.Map) signal.SeriesID {
 	dst = append(dst, h.reserved[h.offsets[reserved]:]...)
 	clear(h.entries)
 	h.entries = h.entries[:0]
-	h.buf = dst
-	return signal.HashBytes(dst)
+	return dst
 }
 
 func metricMetadata(m pmetric.Metric) (metric.PointKind, metric.Temporality, bool) {

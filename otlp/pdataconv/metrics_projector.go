@@ -20,6 +20,9 @@ type MetricsProjector struct {
 	metrics     []metricInput
 	points      []int
 	materialize *metric.Materializer
+
+	descriptorHash                    metricsHash
+	descriptorGroup, descriptorMetric int // Stored indices are offset by one.
 }
 
 const maxProjectorRetainedBytes = 4 << 20
@@ -70,7 +73,7 @@ func (p *MetricsProjector) Prepare(md pmetric.Metrics) bool {
 	p.input = md
 	p.prepared = true
 	if p.materialize == nil {
-		p.materialize = metric.NewMaterializer(p.identity)
+		p.materialize = metric.NewCanonicalMaterializer(p.identity, p.canonical)
 	}
 	return true
 }
@@ -94,6 +97,9 @@ func (p *MetricsProjector) Reset() {
 	p.batch.Ts = p.batch.Ts[:0]
 	p.batch.Values = p.batch.Values[:0]
 	p.batch.StartTs = p.batch.StartTs[:0]
+	p.descriptorGroup, p.descriptorMetric = 0, 0
+	clear(p.descriptorHash.entries)
+	p.descriptorHash.entries = p.descriptorHash.entries[:0]
 	clear(p.hash.entries)
 	p.hash.entries = p.hash.entries[:0]
 	if p.retainedBytes() > maxProjectorRetainedBytes {
@@ -103,7 +109,16 @@ func (p *MetricsProjector) Reset() {
 
 // Project emits each nonempty metric once, borrowing columns until emit returns and Sources until Reset.
 // Prepare must succeed first; Project may run only once per Prepare.
-func (p *MetricsProjector) Project(emit func(*metric.Batch)) (emitted int) {
+func (p *MetricsProjector) Project(emit func(*metric.Batch)) int {
+	return p.project(emit, true)
+}
+
+// ProjectSamples emits values and lazy descriptors for a writer that assigns its own IDs.
+func (p *MetricsProjector) ProjectSamples(emit func(*metric.Batch)) int {
+	return p.project(emit, false)
+}
+
+func (p *MetricsProjector) project(emit func(*metric.Batch), withIDs bool) (emitted int) {
 	if !p.prepared {
 		return 0
 	}
@@ -123,33 +138,13 @@ func (p *MetricsProjector) Project(emit func(*metric.Batch)) (emitted int) {
 			}
 			group := len(p.groups)
 			p.groups = append(p.groups, metricContext{resource: resource, scope: scope})
-			p.hash.setGroup(resource, scope)
+			if withIDs {
+				p.hash.setGroup(resource, scope)
+			}
 			metrics := sm.Metrics()
 			for mi := range metrics.Len() {
 				m := metrics.At(mi)
-				points := numberPoints(m)
-				p.batch.IDs = p.batch.IDs[:0]
-				p.batch.Ts = p.batch.Ts[:0]
-				p.batch.Values = p.batch.Values[:0]
-				p.batch.StartTs = p.batch.StartTs[:0]
-				index := len(p.metrics)
-				p.metrics = append(p.metrics, metricInput{metric: m, group: group, pointOffset: len(p.points)})
-				p.batch.SetSource(resource, scope, metric.NewSource(p.materialize, index))
-				kind, temporality, monotonic := metricMetadata(m)
-				p.batch.CumulativeCounter = kind == metric.KindSum && temporality == metric.TemporalityCumulative && monotonic
-				p.hash.setMetric(m)
-				for pi := range points.Len() {
-					point := points.At(pi)
-					value, ok := numberValue(point)
-					if !ok {
-						continue
-					}
-					p.points = append(p.points, pi)
-					p.batch.IDs = append(p.batch.IDs, p.hash.id(point.Attributes()))
-					p.batch.Ts = append(p.batch.Ts, int64(point.Timestamp()))
-					p.batch.Values = append(p.batch.Values, value)
-					p.batch.StartTs = append(p.batch.StartTs, int64(point.StartTimestamp()))
-				}
+				p.projectMetric(m, group, withIDs)
 				if p.batch.Len() == 0 {
 					continue
 				}
@@ -159,6 +154,37 @@ func (p *MetricsProjector) Project(emit func(*metric.Batch)) (emitted int) {
 		}
 	}
 	return emitted
+}
+
+func (p *MetricsProjector) projectMetric(m pmetric.Metric, group int, withIDs bool) {
+	points := numberPoints(m)
+	p.batch.IDs = p.batch.IDs[:0]
+	p.batch.Ts = p.batch.Ts[:0]
+	p.batch.Values = p.batch.Values[:0]
+	p.batch.StartTs = p.batch.StartTs[:0]
+	index := len(p.metrics)
+	p.metrics = append(p.metrics, metricInput{metric: m, group: group, pointOffset: len(p.points)})
+	context := p.groups[group]
+	p.batch.SetSource(context.resource, context.scope, metric.NewSource(p.materialize, index))
+	kind, temporality, monotonic := metricMetadata(m)
+	p.batch.CumulativeCounter = kind == metric.KindSum && temporality == metric.TemporalityCumulative && monotonic
+	if withIDs {
+		p.hash.setMetric(m)
+	}
+	for pi := range points.Len() {
+		point := points.At(pi)
+		value, ok := numberValue(point)
+		if !ok {
+			continue
+		}
+		p.points = append(p.points, pi)
+		if withIDs {
+			p.batch.IDs = append(p.batch.IDs, p.hash.id(point.Attributes()))
+		}
+		p.batch.Ts = append(p.batch.Ts, int64(point.Timestamp()))
+		p.batch.Values = append(p.batch.Values, value)
+		p.batch.StartTs = append(p.batch.StartTs, int64(point.StartTimestamp()))
+	}
 }
 
 func (p *MetricsProjector) identity(index, point int) metric.Identity {
@@ -178,6 +204,23 @@ func (p *MetricsProjector) identity(index, point int) metric.Identity {
 	}
 }
 
+func (p *MetricsProjector) canonical(dst []byte, index, point int) []byte {
+	input := &p.metrics[index]
+	h := &p.descriptorHash
+	if p.descriptorGroup != input.group+1 {
+		context := p.groups[input.group]
+		h.setGroup(context.resource, context.scope)
+		p.descriptorGroup = input.group + 1
+	}
+	if p.descriptorMetric != index+1 {
+		h.setMetric(input.metric)
+		p.descriptorMetric = index + 1
+	}
+	dst = append(dst, h.buf[:h.prefix]...)
+	attrs := numberPoints(input.metric).At(p.points[input.pointOffset+point]).Attributes()
+	return h.appendAttributes(dst, attrs)
+}
+
 func numberPoints(m pmetric.Metric) pmetric.NumberDataPointSlice {
 	if m.Type() == pmetric.MetricTypeSum {
 		return m.Sum().DataPoints()
@@ -188,5 +231,9 @@ func numberPoints(m pmetric.Metric) pmetric.NumberDataPointSlice {
 func (p *MetricsProjector) retainedBytes() int64 {
 	return memsize.Slice(p.groups) + memsize.Slice(p.metrics) + memsize.Slice(p.points) +
 		memsize.Slice(p.batch.IDs) + memsize.Slice(p.batch.Ts) + memsize.Slice(p.batch.Values) + memsize.Slice(p.batch.StartTs) +
-		memsize.Slice(p.hash.buf) + memsize.Slice(p.hash.reserved) + memsize.Slice(p.hash.entries)
+		p.hash.retainedBytes() + p.descriptorHash.retainedBytes()
+}
+
+func (h *metricsHash) retainedBytes() int64 {
+	return memsize.Slice(h.buf) + memsize.Slice(h.reserved) + memsize.Slice(h.entries)
 }

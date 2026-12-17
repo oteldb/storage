@@ -84,8 +84,7 @@ type Sample struct {
 // alias (point attributes live in the source [Metrics]) are valid only for the duration of
 // the emit call. Do not retain it.
 type Batch struct {
-	// IDs[i] is the content-addressed id of point i; Ts[i]/Values[i] are its timestamp and
-	// value. The three slices share one length, [Batch.Len].
+	// IDs[i] is the optional content-addressed ID of point i. Ts and Values carry every sample.
 	IDs    []signal.SeriesID
 	Ts     []int64
 	Values []float64
@@ -102,7 +101,7 @@ type Batch struct {
 var batchPool = sync.Pool{New: func() any { return &Batch{} }}
 
 // Len returns the number of points in the batch.
-func (b *Batch) Len() int { return len(b.IDs) }
+func (b *Batch) Len() int { return len(b.Ts) }
 
 // CounterStart returns a known start strictly before the sample, or zero.
 func (b *Batch) CounterStart(i int) int64 {
@@ -170,7 +169,16 @@ func (b *Batch) Sample(i int) Sample {
 // Series-shaped input reuses hashes across points with shared immutable attributes. Resource/scope
 // and metric prefixes are hoisted; mixed input retains independent hashing. The id equals
 // [Identity.SeriesID] (id == [Batch.Series](i).Hash()).
-func Project(md Metrics, emit func(*Batch)) (accepted int) {
+func Project(md Metrics, emit func(*Batch)) int {
+	return project(md, emit, true)
+}
+
+// ProjectSamples projects timestamps and values for a writer that assigns its own series IDs.
+func ProjectSamples(md Metrics, emit func(*Batch)) int {
+	return project(md, emit, false)
+}
+
+func project(md Metrics, emit func(*Batch), withIDs bool) (accepted int) {
 	var p projector
 
 	// Pool the Batch so its id/ts/value column buffers persist across Project calls instead
@@ -192,7 +200,9 @@ func Project(md Metrics, emit func(*Batch)) (accepted int) {
 			sm := &rm.Scopes[si]
 			b.base.Series.Scope = sm.Scope
 			b.source.scope = &sm.Scope
-			p.setGroup(rm.Resource, sm.Scope)
+			if withIDs {
+				p.setGroup(rm.Resource, sm.Scope)
+			}
 
 			for mi := range sm.Metrics {
 				m := &sm.Metrics[mi]
@@ -204,10 +214,17 @@ func Project(md Metrics, emit func(*Batch)) (accepted int) {
 				b.base.Name, b.base.Unit, b.base.Kind = m.Name, m.Unit, m.Kind
 				b.base.Temporality, b.base.Monotonic = m.Temporality, m.Monotonic
 				b.CumulativeCounter = m.Kind == KindSum && m.Temporality == TemporalityCumulative && m.Monotonic
-				p.setMetric(m)
-
 				b.IDs, b.Ts, b.Values = b.IDs[:0], b.Ts[:0], b.Values[:0]
-				p.projectPoints(b, m.Points)
+				if withIDs {
+					p.setMetric(m)
+					p.projectPoints(b, m.Points)
+				} else {
+					for i := range m.Points {
+						point := &m.Points[i]
+						b.Ts = append(b.Ts, point.Ts)
+						b.Values = append(b.Values, point.Value)
+					}
+				}
 
 				b.points = m.Points
 				emit(b)

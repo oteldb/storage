@@ -120,6 +120,7 @@ func assertProjection(t *testing.T, md pmetric.Metrics) {
 			require.Equal(t, e.samples[i], b.Sample(i))
 			require.Empty(t, b.Exemplars(i))
 			require.Equal(t, want.ToSeries().AppendHashInput(nil), b.Series(i).AppendHashInput(nil))
+			require.Equal(t, want.ToSeries().AppendHashInput(nil), b.Source().AppendCanonical(nil, i))
 		}
 		captures = append(captures, b.Source())
 		points += b.Len()

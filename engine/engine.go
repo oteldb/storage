@@ -583,7 +583,8 @@ func (e *Engine) Append(s signal.Series, ts int64, value float64) (bool, error) 
 // projection layer, on a reused buffer). ids[i], ts[i], values[i] describe sample i;
 // materialize(i) returns sample i's full identity and is called only when its series is new
 // (first sight). Its canonical hash must equal ids[i]; registration reuses that computed ID.
-// A repeat series costs just a map probe and a buffer append, with no
+// Assigned-ID writers can use [Engine.AppendMetricBatch] to provide exact descriptor bytes directly.
+// In canonical-ID mode, a repeat series costs just a map probe and a buffer append, with no
 // per-point [signal.Series] construction or hashing. Preparation can overlap other writers;
 // admission, logging and publication remain ordered. limits caps cardinality and in-flight memory
 // (0 fields ⇒ unlimited). It returns an
@@ -604,7 +605,7 @@ func (e *Engine) AppendBatch(
 		return AppendResult{}, err
 	}
 	if e.cfg.AssignedMetricIDs {
-		return e.appendAssignedBatch(ts, values, sf, materialize, limits)
+		return e.appendAssignedBatch(ts, values, sf, materialize, nil, limits)
 	}
 	eligible := (e.cfg.WAL != nil || e.parallel != nil) && (limits.Overflow == nil || limits.MaxSeriesSoft <= 0) &&
 		len(ids) >= minPreparedBatchSamples && len(ids) <= maxPreparedBatchSamples

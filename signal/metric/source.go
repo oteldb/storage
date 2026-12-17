@@ -5,12 +5,18 @@ import "github.com/oteldb/storage/signal"
 // Materializer shares an identity resolver across projected metric groups.
 // The callback must return immutable identities valid until the enclosing write returns.
 type Materializer struct {
-	identity func(group, point int) Identity
+	identity  func(group, point int) Identity
+	canonical func([]byte, int, int) []byte
 }
 
 // NewMaterializer creates a reusable resolver; allocate one per producer, not per metric.
 func NewMaterializer(identity func(group, point int) Identity) *Materializer {
 	return &Materializer{identity: identity}
+}
+
+// NewCanonicalMaterializer also supplies canonical bytes without building a Series.
+func NewCanonicalMaterializer(identity func(int, int) Identity, canonical func([]byte, int, int) []byte) *Materializer {
+	return &Materializer{identity: identity, canonical: canonical}
 }
 
 // Source borrows a metric's identity context until its input [Metrics] is released or changed.
@@ -52,6 +58,14 @@ func (s Source) Identity(i int) Identity {
 
 // Series materializes point i's canonical identity from the borrowed input.
 func (s Source) Series(i int) signal.Series { return s.Identity(i).ToSeries() }
+
+// AppendCanonical appends point i's descriptor without materializing its folded labels.
+func (s Source) AppendCanonical(dst []byte, i int) []byte {
+	if s.materializer != nil && s.materializer.canonical != nil {
+		return s.materializer.canonical(dst, s.group, i)
+	}
+	return s.Identity(i).AppendCanonical(dst)
+}
 
 // SetSource sets the context and lazy source of a projected batch; it does not change its columns.
 // The caller supplies IDs, Ts, Values and optional StartTs; projected batches have no exemplars.

@@ -13,5 +13,5 @@ func (e *Engine) resolvePrimaryAssigned(ctx context.Context, run primaryRun, raw
 	if !run.described {
 		return signal.SeriesID{}, errors.Wrap(wal.ErrCorrupt, "primary metric samples have no descriptor")
 	}
-	return e.resolveAssigned(ctx, run.series, raw)
+	return e.resolveAssigned(ctx, raw)
 }
