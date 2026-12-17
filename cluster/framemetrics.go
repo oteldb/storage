@@ -41,8 +41,7 @@ type MetricFrames struct {
 	Emitted int
 	// Shed is how many points the admit valve dropped before framing.
 	Shed int
-	// Counts is how many points each shard's payload carries, so a caller that routes them can
-	// attribute a per-shard outcome to the right number of points.
+	// Counts records the admitted projected points per shard, including points taken locally.
 	Counts map[signal.TenantID]int
 }
 
@@ -57,14 +56,16 @@ type MetricFrames struct {
 // about which shard a series belongs to — a divergence that would otherwise be silent, writing to
 // a shard nobody reads.
 func FrameMetrics(md metric.Metrics, shards int, tenantOf TenantFunc, admit AdmitFunc) MetricFrames {
-	type shardWAL struct {
-		buf  bytes.Buffer
-		w    *wal.Writer
-		seen map[signal.SeriesID]struct{}
-	}
+	return FrameMetricsWithLocal(md, shards, tenantOf, admit, nil)
+}
 
+// FrameMetricsWithLocal lets the receiving node take local points before encoding a frame.
+// take receives a borrowed batch and returns true when it has taken responsibility for the point.
+func FrameMetricsWithLocal(md metric.Metrics, shards int, tenantOf TenantFunc, admit AdmitFunc,
+	take func(signal.TenantID, *metric.Batch, int, float64) bool,
+) MetricFrames {
 	n := ShardCount(shards)
-	byShard := make(map[signal.TenantID]*shardWAL)
+	byShard := make(map[signal.TenantID]*metricShardWAL)
 	counts := make(map[signal.TenantID]int)
 
 	var shed int
@@ -100,26 +101,23 @@ func FrameMetrics(md metric.Metrics, shards int, tenantOf TenantFunc, admit Admi
 			id := b.IDs[i]
 			sk := ShardKeyOf(tid, ShardOf(id, n), n)
 
+			weight := 1.0
+			if sampled {
+				weight = weights[i]
+			}
+			if take != nil && take(sk, b, i, weight) {
+				counts[sk]++
+				continue
+			}
+
 			sw := byShard[sk]
 			if sw == nil {
-				sw = &shardWAL{seen: make(map[signal.SeriesID]struct{})}
+				sw = &metricShardWAL{seen: make(map[signal.SeriesID]struct{})}
 				sw.w = wal.NewWriter(&sw.buf)
 				byShard[sk] = sw
 			}
 
-			if _, ok := sw.seen[id]; !ok { // register each series once per shard
-				sw.seen[id] = struct{}{}
-				_ = sw.w.WriteSeries(id, b.Series(i))
-			}
-
-			if start := b.CounterStart(i); start != 0 {
-				_ = sw.w.WriteCounterStart(id, start, b.Ts[i])
-			}
-			if sampled {
-				_ = sw.w.WriteSamplesSF(id, b.Ts[i:i+1], b.Values[i:i+1], weights[i:i+1])
-			} else {
-				_ = sw.w.WriteSamples(id, b.Ts[i:i+1], b.Values[i:i+1])
-			}
+			sw.append(b, i, weights)
 
 			counts[sk]++
 		}
@@ -131,4 +129,26 @@ func FrameMetrics(md metric.Metrics, shards int, tenantOf TenantFunc, admit Admi
 	}
 
 	return MetricFrames{Shards: frames, Emitted: emitted, Shed: shed, Counts: counts}
+}
+
+type metricShardWAL struct {
+	buf  bytes.Buffer
+	w    *wal.Writer
+	seen map[signal.SeriesID]struct{}
+}
+
+func (sw *metricShardWAL) append(b *metric.Batch, i int, weights []float64) {
+	id := b.IDs[i]
+	if _, ok := sw.seen[id]; !ok {
+		sw.seen[id] = struct{}{}
+		_ = sw.w.WriteSeries(id, b.Series(i))
+	}
+	if start := b.CounterStart(i); start != 0 {
+		_ = sw.w.WriteCounterStart(id, start, b.Ts[i])
+	}
+	if len(weights) > 0 {
+		_ = sw.w.WriteSamplesSF(id, b.Ts[i:i+1], b.Values[i:i+1], weights[i:i+1])
+	} else {
+		_ = sw.w.WriteSamples(id, b.Ts[i:i+1], b.Values[i:i+1])
+	}
 }

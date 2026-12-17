@@ -1619,8 +1619,7 @@ func (n *clusterNode) close(ctx context.Context) error {
 	return firstErr
 }
 
-// writeMetricsClustered is the cluster ingest path: it projects the batch, frames each
-// tenant's series+samples as a WAL-encoded payload, and routes each to its ring **primary**.
+// writeMetricsClustered projects samples by shard, borrowing local identities and framing remote writes.
 // The primary is the single authority for the shard: it OOO-checks the write, reports the
 // rejected count back here, and replicates the accepted set to the secondary owners — so the
 // returned [Accepted] accounting matches the single-node path and every replica converges.
@@ -1642,7 +1641,8 @@ func (s *Storage) writeMetricsClustered(ctx context.Context, md metric.Metrics) 
 		reserved       int64
 	)
 
-	frames := cluster.FrameMetrics(md, s.cluster.shardCount(), s.opts.Tenant,
+	local := make(map[signal.TenantID][]engine.PrimaryMetricPoint)
+	frames := cluster.FrameMetricsWithLocal(md, s.cluster.shardCount(), s.opts.Tenant,
 		func(tid signal.TenantID, b *metric.Batch) ([]float64, bool) {
 			if tenantReserved(tid) {
 				reserved += int64(b.Len())
@@ -1673,6 +1673,23 @@ func (s *Storage) writeMetricsClustered(ctx context.Context, md metric.Metrics) 
 			sampledDropped += dropped
 
 			return weights, true
+		}, func(shard signal.TenantID, b *metric.Batch, i int, weight float64) bool {
+			points, known := local[shard]
+			if !known {
+				primary, ok := s.cluster.membership.Ring().Primary([]byte(shard))
+				if ok && s.cluster.membership.AddrOf(primary.ID) == s.cluster.self {
+					points = []engine.PrimaryMetricPoint{}
+				}
+				local[shard] = points
+			}
+			if points == nil {
+				return false
+			}
+			local[shard] = append(points, engine.PrimaryMetricPoint{
+				ID: b.IDs[i], Source: b.Source(), Point: i, Timestamp: b.Ts[i],
+				Value: b.Values[i], Weight: weight, CounterStart: b.CounterStart(i),
+			})
+			return true
 		})
 
 	byShard, emitted, rateRejected := frames.Shards, frames.Emitted, int64(frames.Shed)
@@ -1682,18 +1699,32 @@ func (s *Storage) writeMetricsClustered(ctx context.Context, md metric.Metrics) 
 	type route struct {
 		key     signal.TenantID
 		payload []byte
+		points  []engine.PrimaryMetricPoint
 	}
 
-	routes := make([]route, 0, len(byShard))
+	routes := make([]route, 0, len(frames.Counts))
 	for sk, payload := range byShard {
-		routes = append(routes, route{sk, payload})
+		routes = append(routes, route{key: sk, payload: payload})
+	}
+
+	for sk, points := range local {
+		if len(points) != 0 {
+			routes = append(routes, route{key: sk, points: points})
+		}
 	}
 
 	rejects := make([]cluster.Reject, len(routes))
 	errs := make([]error, len(routes))
 
 	parallel.ForEach(len(routes), clusterWriteFanOut, func(i int) {
-		rej, err := s.routeToPrimary(ctx, signal.Metric, string(routes[i].key), routes[i].payload)
+		route := routes[i]
+		var rej cluster.Reject
+		var err error
+		if len(route.points) > 0 {
+			rej, err = s.primaryWriteBatch(ctx, signal.Metric, string(route.key), nil, route.points)
+		} else {
+			rej, err = s.routeToPrimary(ctx, signal.Metric, string(route.key), route.payload)
+		}
 		if err != nil {
 			errs[i] = err
 
@@ -1763,6 +1794,12 @@ func (s *Storage) routeToPrimary(ctx context.Context, sig signal.Signal, tenant 
 // durable copy, so it needs RF/2 secondary acks). It returns the per-reason rejection breakdown.
 // The applying engine is selected by sig (metrics vs the record signals).
 func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant string, walBytes []byte) (cluster.Reject, error) {
+	return s.primaryWriteBatch(ctx, sig, tenant, walBytes, nil)
+}
+
+func (s *Storage) primaryWriteBatch(ctx context.Context, sig signal.Signal, tenant string, walBytes []byte,
+	points []engine.PrimaryMetricPoint,
+) (cluster.Reject, error) {
 	// A write is only acknowledged by a node that can still prove the shard is its own; see
 	// cluster_fence.go. Checked before the engine is touched, so an unclaimed node neither applies
 	// nor materializes anything for a shard that has moved on.
@@ -1790,7 +1827,7 @@ func (s *Storage) primaryWrite(ctx context.Context, sig signal.Signal, tenant st
 		var eng *engine.Engine
 		if eng, err = s.metricEngineFor(ctx, signal.TenantID(tenant)); err == nil {
 			var res engine.AppendResult
-			accepted, res, tag, err = applyPrimaryMetrics(ctx, eng, walBytes, engine.AppendLimits{
+			accepted, res, tag, err = applyPrimaryMetrics(ctx, eng, walBytes, points, engine.AppendLimits{
 				MaxSeries: limits.MaxSeries, MaxInFlightBytes: limits.MaxInFlightBytes,
 				MinTimestamp: floor.timestamp, EnforceMinTimestamp: floor.enabled,
 			}, rf)
@@ -1871,9 +1908,14 @@ func (s *Storage) replicateAccepted(ctx context.Context, sig signal.Signal, tena
 	return nil
 }
 
-func applyPrimaryMetrics(ctx context.Context, eng *engine.Engine, data []byte, limits engine.AppendLimits, rf int) (
+func applyPrimaryMetrics(ctx context.Context, eng *engine.Engine, data []byte, points []engine.PrimaryMetricPoint,
+	limits engine.AppendLimits, rf int,
+) (
 	[]byte, engine.AppendResult, replbatch.Tag, error,
 ) {
+	if len(points) > 0 {
+		return eng.ApplyPrimaryProjected(ctx, points, limits, rf != 1)
+	}
 	if rf != 1 {
 		return eng.ApplyPrimaryTagged(ctx, data, limits)
 	}
