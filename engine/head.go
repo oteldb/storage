@@ -40,6 +40,7 @@ type head struct {
 	valueScratch                 []byte
 	encodedRefs                  []uint32
 	descriptorProofs             descriptorProofs
+	replicaBindings              replicaBindingProofs
 	maxEncodedDescriptor         int
 	samples                      map[signal.SeriesID]*sampleBuf
 	sampleRefs                   []uint32 // Non-nil tracks the ordinals belonging to this sample generation.
@@ -178,7 +179,7 @@ func (h *head) residentIdentityBytes() int64 {
 func (h *head) ownedIdentityBytes() int64 {
 	n := h.buildRetained + h.snapshotBytes + h.sym.SizeBytes() + h.series.SizeBytes() + h.post.SizeBytes() +
 		memsize.Slice(h.stateRefs) + memsize.Slice(h.encodedRefs) + memsize.Slice(h.descriptorProofs.bits) +
-		memsize.Slice(h.replicaRetired.bits) +
+		memsize.Slice(h.replicaBindings.bits) + memsize.Slice(h.replicaRetired.bits) +
 		h.slots.sizeBytes() + memsize.Slice(h.valueScratch)
 	if h.nonStringLabels != nil {
 		n += memsize.Map(h.nonStringLabels)
@@ -270,6 +271,7 @@ func (h *head) swapIdentity(rebuilt *head, snap, tail series.View, dead []int32)
 	h.valueScratch = rebuilt.valueScratch
 	h.encodedRefs, h.maxEncodedDescriptor = nil, 0
 	h.descriptorProofs = descriptorProofs{}
+	h.replicaBindings = replicaBindingProofs{}
 	h.stateRefs = rebuilt.stateRefs
 }
 

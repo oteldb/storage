@@ -49,21 +49,62 @@ func (e *Engine) applyAssignedReplica(ctx context.Context, data []byte) error {
 func (e *Engine) applyPreparedAssignedReplica(ctx context.Context, p *replicaPreparation, term uint64) error {
 	defer e.walB.reset()
 	e.preloadAuthoritativeSeriesBatchLocked(p.ids)
+	proofs := &e.head.replicaBindings
+	proofs.begin(e.seriesTable, term)
+	needsProofs := false
 	var raw []byte
 	for _, run := range p.runs {
 		s := p.descriptors[run.descriptor-1]
 		raw = s.AppendHashInput(raw[:0])
-		if err := e.checkAssignedBinding(ctx, signal.MetricSeriesID(run.id.Lo), raw); err != nil {
-			return err
+		id := signal.MetricSeriesID(run.id.Lo)
+		if !e.head.hasVerifiedReplicaBinding(run.id, raw) {
+			if err := e.checkAssignedBinding(ctx, id, raw); err != nil {
+				return err
+			}
+			e.noteAssignedAlias(signal.MetricFingerprint(raw), id)
+			needsProofs = true
 		}
-		e.noteAssignedAlias(signal.MetricFingerprint(raw), signal.MetricSeriesID(run.id.Lo))
 		if err := e.stageReplicaRun(run.id, s, true, run.ts, run.values, run.weights); err != nil {
 			return err
 		}
 	}
 	e.walB.apply(e.head)
+	if needsProofs {
+		for i, id := range e.walB.order {
+			acc := &e.walB.accs[i]
+			ref := acc.identityRef
+			if !acc.knownRef {
+				ref, _ = e.head.series.Ref(id)
+			}
+			proofs.add(ref, proofs.lineage)
+		}
+	}
 	e.assignedReplicaTerm = max(e.assignedReplicaTerm, term)
 	return nil
+}
+
+// replicaBindingProofs records two-way binding checks for active head ordinals.
+type replicaBindingProofs struct {
+	descriptorProofs
+
+	term uint64
+}
+
+func (p *replicaBindingProofs) begin(snapshot *seriesSnapshot, term uint64) {
+	var version uint64
+	if snapshot != nil {
+		version = snapshot.version
+	}
+	// A new root can publish a previously absent binding even if membership lineage is unchanged.
+	if p.lineage != version || p.term != term {
+		clear(p.bits)
+		p.lineage, p.term = version, term
+	}
+}
+
+func (h *head) hasVerifiedReplicaBinding(id signal.SeriesID, raw []byte) bool {
+	ref, found := h.series.Ref(id)
+	return found && h.replicaBindings.has(ref) && h.series.View().EqualCanonical(int(ref), raw)
 }
 
 func (p *replicaPreparation) prepareAssigned(data []byte) error {

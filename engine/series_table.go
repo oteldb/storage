@@ -38,14 +38,16 @@ type seriesSnapshot struct {
 	roots   []*seriesRootHandle
 	retired int
 	lineage uint64
+	version uint64
 }
 
-var seriesRootToken, seriesLineageToken atomic.Uint64
+var seriesRootToken, seriesSnapshotVersion atomic.Uint64
 
 func newSeriesSnapshot(roots []*seriesRootHandle) *seriesSnapshot {
+	version := seriesSnapshotVersion.Add(1)
 	s := &seriesSnapshot{
 		roots: slices.Clone(roots), tokens: make(map[uint64]struct{}, len(roots)),
-		lineage: seriesLineageToken.Add(1),
+		lineage: version, version: version,
 	}
 	slices.SortFunc(s.roots, func(a, b *seriesRootHandle) int { return strings.Compare(a.binding.Prefix, b.binding.Prefix) })
 	s.refs.Store(1)
