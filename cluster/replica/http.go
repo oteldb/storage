@@ -15,10 +15,15 @@ import (
 
 const (
 	// ReplicatePath is the HTTP path the replication server serves and the transport posts to.
-	ReplicatePath  = "/internal/replicate"
-	httpScheme     = "http"
-	batchTagHeader = "X-Oteldb-Replica-Batch"
+	ReplicatePath = "/internal/replicate"
+	// CompactReplicatePath is the separate, versioned metric reference endpoint.
+	CompactReplicatePath = "/internal/replicate/metric-references"
+	httpScheme           = "http"
+	batchTagHeader       = "X-Oteldb-Replica-Batch"
 )
+
+// ErrCompactUnavailable signals a rejection before any compact samples were applied.
+var ErrCompactUnavailable = replbatch.ErrReferencesUnavailable
 
 // httpTransport sends replicated writes to peers over HTTP POST.
 type httpTransport struct {
@@ -37,7 +42,15 @@ func NewHTTPTransport(client *http.Client) Transport {
 }
 
 func (t *httpTransport) Send(ctx context.Context, addr string, payload []byte) error {
-	u := (&url.URL{Scheme: httpScheme, Host: addr}).JoinPath(ReplicatePath)
+	return t.send(ctx, addr, ReplicatePath, payload)
+}
+
+func (t *httpTransport) SendCompact(ctx context.Context, addr string, payload []byte) error {
+	return t.send(ctx, addr, CompactReplicatePath, payload)
+}
+
+func (t *httpTransport) send(ctx context.Context, addr, path string, payload []byte) error {
+	u := (&url.URL{Scheme: httpScheme, Host: addr}).JoinPath(path)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
 	if err != nil {
@@ -60,6 +73,10 @@ func (t *httpTransport) Send(ctx context.Context, addr string, payload []byte) e
 		// Drain a bounded amount of the body for the error message / connection reuse.
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 
+		if path == CompactReplicatePath && (resp.StatusCode == http.StatusNotFound ||
+			resp.StatusCode == http.StatusPreconditionFailed) {
+			return ErrCompactUnavailable
+		}
 		return errors.Errorf("replica: %q returned %d: %s", addr, resp.StatusCode, bytes.TrimSpace(msg))
 	}
 
@@ -71,6 +88,13 @@ func (t *httpTransport) Send(ctx context.Context, addr string, payload []byte) e
 //
 //	mux.Handle(replica.ReplicatePath, rp.Handler())
 func (r *Replicator) Handler() http.Handler {
+	return replicateHandler(r.apply)
+}
+
+// CompactHandler serves the versioned compact metric replication endpoint.
+func CompactHandler(apply ApplyFunc) http.Handler { return replicateHandler(apply) }
+
+func replicateHandler(apply ApplyFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -91,8 +115,12 @@ func (r *Replicator) Handler() http.Handler {
 		}
 
 		ctx := replbatch.WithTag(obs.ExtractHTTP(req.Context(), req.Header), tag)
-		if err := r.apply(ctx, payload); err != nil {
-			http.Error(w, "apply: "+err.Error(), http.StatusInternalServerError)
+		if err := apply(ctx, payload); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrCompactUnavailable) {
+				status = http.StatusPreconditionFailed
+			}
+			http.Error(w, "apply: "+err.Error(), status)
 
 			return
 		}

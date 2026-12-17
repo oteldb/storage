@@ -168,6 +168,59 @@ func dispatchCompactReferences(payload []byte, h Handlers) error {
 	return h.OnCompactReferences(refs[:count], timestamps[:count], values[:count])
 }
 
+// ReplayCompactReferences accepts only complete compact reference blocks.
+func ReplayCompactReferences(data []byte, apply func([]uint64, []int64, []float64) error) error {
+	if len(data) == 0 {
+		return errors.Wrap(ErrCorrupt, "empty compact reference stream")
+	}
+	for len(data) != 0 {
+		typ, payload, consumed, err := readFrame(data)
+		if err != nil {
+			return err
+		}
+		if consumed == 0 || typ != recordCompactReferences {
+			return errors.Wrap(ErrCorrupt, "invalid compact reference frame")
+		}
+		if err := dispatchCompactReferences(payload, Handlers{OnCompactReferences: apply}); err != nil {
+			return err
+		}
+		data = data[consumed:]
+	}
+	return nil
+}
+
+// VisitSingletonSamples borrows self-contained WAL frames and visits unweighted singleton samples.
+// It returns false for a different frame or sample shape, including a rejected visit.
+func VisitSingletonSamples(data []byte, visit func(signal.SeriesID, int64, float64) bool) bool {
+	for len(data) != 0 {
+		typ, payload, consumed, err := readFrame(data)
+		if err != nil || consumed == 0 {
+			return false
+		}
+		data = data[consumed:]
+		if typ == recordSeries {
+			continue
+		}
+		if typ != recordSamples || len(payload) < seriesIDLen+10 {
+			return false
+		}
+		count, n := binary.Uvarint(payload[seriesIDLen:])
+		if n <= 0 || count != 1 {
+			return false
+		}
+		rest := payload[seriesIDLen+n:]
+		ts, n := binary.Varint(rest)
+		if n <= 0 || len(rest)-n != 8 {
+			return false
+		}
+		id := signal.SeriesID{Hi: binary.BigEndian.Uint64(payload), Lo: binary.BigEndian.Uint64(payload[8:])}
+		if !visit(id, ts, math.Float64frombits(binary.BigEndian.Uint64(rest[n:]))) {
+			return false
+		}
+	}
+	return true
+}
+
 func parsePackedReferenceBlock(payload []byte, width int, timestamps *[MaxPackedReferences]int64) ([]byte, int, error) {
 	if len(payload) == 0 {
 		return nil, 0, decodeError{errors.Wrap(ErrCorrupt, "missing packed reference mode")}

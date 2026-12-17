@@ -24,6 +24,10 @@ type Transport interface {
 	Send(ctx context.Context, addr string, payload []byte) error
 }
 
+type compactTransport interface {
+	SendCompact(ctx context.Context, addr string, payload []byte) error
+}
+
 // Target is one replica destination: a node's network address.
 type Target struct {
 	Addr string
@@ -120,8 +124,14 @@ func (r *Replicator) Replicate(ctx context.Context, targets []Target, payload []
 // needs only (RF/2) more acks from its secondaries. A quorum ≤ 0 returns immediately (the
 // caller's own copy suffices); a quorum exceeding len(targets) can never be met.
 func (r *Replicator) ReplicateQuorum(ctx context.Context, targets []Target, payload []byte, quorum int) error {
+	return r.ReplicateQuorumWithCompact(ctx, targets, payload, nil, quorum)
+}
+
+// ReplicateQuorumWithCompact tries compact frames with peers that support the transport.
+// Only an explicit pre-apply rejection retries the self-contained frames.
+func (r *Replicator) ReplicateQuorumWithCompact(ctx context.Context, targets []Target, payload, compact []byte, quorum int) error {
 	if quorum <= 0 {
-		r.fanOut(ctx, targets, payload, nil)
+		r.fanOut(ctx, targets, payload, compact, nil)
 
 		return nil
 	}
@@ -131,7 +141,7 @@ func (r *Replicator) ReplicateQuorum(ctx context.Context, targets []Target, payl
 	}
 
 	results := make(chan error, len(targets)) // buffered so stragglers never block
-	r.fanOut(ctx, targets, payload, results)
+	r.fanOut(ctx, targets, payload, compact, results)
 
 	var acks, fails int
 
@@ -167,7 +177,7 @@ func (r *Replicator) ReplicateQuorum(ctx context.Context, targets []Target, payl
 
 // fanOut starts one send per target on a context detached from ctx's cancellation; a nil
 // results channel discards the outcomes.
-func (r *Replicator) fanOut(ctx context.Context, targets []Target, payload []byte, results chan<- error) {
+func (r *Replicator) fanOut(ctx context.Context, targets []Target, payload, compact []byte, results chan<- error) {
 	for _, t := range targets {
 		r.inflight.Add(1)
 
@@ -181,7 +191,7 @@ func (r *Replicator) fanOut(ctx context.Context, targets []Target, payload []byt
 			if addr == r.self {
 				err = r.apply(sctx, payload)
 			} else {
-				err = r.transport.Send(sctx, addr, payload)
+				err = r.send(sctx, addr, payload, compact)
 			}
 
 			if results != nil {
@@ -189,6 +199,15 @@ func (r *Replicator) fanOut(ctx context.Context, targets []Target, payload []byt
 			}
 		}(t.Addr)
 	}
+}
+
+func (r *Replicator) send(ctx context.Context, addr string, payload, compact []byte) error {
+	if t, ok := r.transport.(compactTransport); ok && len(compact) != 0 {
+		if err := t.SendCompact(ctx, addr, compact); !errors.Is(err, ErrCompactUnavailable) {
+			return err
+		}
+	}
+	return r.transport.Send(ctx, addr, payload)
 }
 
 func (r *Replicator) sendContext(ctx context.Context) (context.Context, context.CancelFunc) {

@@ -168,6 +168,10 @@ converge. `ReplicateQuorum` takes an explicit ack count (the primary already hol
 copy, so it needs `RF/2` more). The replicator is **decoupled from the ring** — the caller maps
 owners→addresses — so routing and quorum logic test against a fake transport.
 
+Compact metric replication has its own versioned endpoint. The receiver checks the exact committed
+dictionary before applying samples. An unavailable dictionary or endpoint retries the self-contained
+payload for that peer. An ambiguous transport failure follows the ordinary quorum error path.
+
 The caller's context bounds only the **wait**. Each send runs on a context that keeps the caller's
 values (trace, logger) but not its cancellation, ended by the send timeout
 (`Config.ReplicaSendTimeout`, default 10 s) or by the replicator's `Close` (called after the
