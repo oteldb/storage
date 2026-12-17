@@ -18,13 +18,22 @@ type retainedGenerationRegistry struct {
 }
 
 func (e *Engine) enableRetainedRegistry() {
-	if e.cfg.SeparateSeries && e.fixedHeadRotation() && e.commitOwnedRotation() && e.retainedRegistryLimit() > 0 {
+	if e.cfg.SeparateSeries && e.fixedHeadRotation() &&
+		(e.commitOwnedRotation() || e.standaloneAssignedHeads()) && e.retainedRegistryLimit() > 0 {
 		e.head.sampleRefs = []uint32{}
 	}
 }
 
 func (e *Engine) retainedRegistryLimit() int64 {
-	return min(e.cfg.RetainedHeadIdentityBytes, e.cfg.ResidentHeadBytes-2*e.pressureRotationBytes())
+	rotatingBytes := 2 * e.pressureRotationBytes()
+	available := e.cfg.ResidentHeadBytes - rotatingBytes
+	if e.standaloneAssignedHeads() {
+		available = e.residentHeadTarget() - rotatingBytes
+		if e.cfg.RetainedHeadIdentityBytes == 0 {
+			return available
+		}
+	}
+	return min(e.cfg.RetainedHeadIdentityBytes, available)
 }
 
 func (h *head) sampleRegistrationBytes() int64 {

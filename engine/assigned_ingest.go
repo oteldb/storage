@@ -286,6 +286,7 @@ func (e *Engine) encodeAssignedBatch(b *walBatch, wire bool) error {
 		if !wire && e.cfg.WAL == nil {
 			continue
 		}
+		// The first row in a generation carries its descriptor even if the registry was retained.
 		if a.isNew || wire {
 			s := a.series
 			if !a.register {

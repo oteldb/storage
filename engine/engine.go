@@ -196,7 +196,9 @@ type Config struct {
 	// HeadRotationBytes sets the active generation target in the standalone two-generation pipeline.
 	// Zero derives the target from ResidentHeadBytes.
 	HeadRotationBytes int64
-	// RetainedHeadIdentityBytes enables a byte-bounded registry spanning sample rotations on a standalone writer.
+	// RetainedHeadIdentityBytes limits registry memory across standalone sample rotations.
+	// With fixed two-generation rotation, assigned IDs use the resident allowance after two
+	// rotation targets when this is zero. Canonical IDs use zero to disable retention.
 	RetainedHeadIdentityBytes int64
 	// SeriesCacheBytes bounds historical ID/watermark cache memory per disk-indexed engine.
 	// SeparateSeries reserves one eighth each for sorted IDs and verified ID membership;
@@ -541,9 +543,9 @@ func newEngine(cfg Config, ids64 bool) *Engine {
 
 	if !e.uses64BitMetricIDs() && (cfg.WAL != nil || cfg.AsyncPressureFlush && cfg.DiskSeries) && cfg.Term == nil && cfg.WriterID == "" {
 		e.parallel = &parallelHead{}
-		e.enableRetainedRegistry()
 		e.mu.EnableSharedWriters()
 	}
+	e.enableRetainedRegistry()
 	return e
 }
 
