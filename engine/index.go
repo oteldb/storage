@@ -1046,20 +1046,9 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		e.loadErr = err
 		return err
 	}
-	if delta != nil {
-		if err := e.applyReplicaDiskDelta(ctx, delta); err != nil {
-			e.loadErr = err
-			return err
-		}
-	} else if e.cfg.DiskSeries {
-		// A catalog successor must recheck membership and watermarks. Reuse empty
-		// buckets only when no background watermark writer can touch the old cache.
-		reuseBuckets := mode == loadReplica && e.cfg.Term != nil && e.term() == 0 &&
-			e.head.retiring.Load() == nil && !e.hasDetachedSamples()
-		if err := e.rebuildDiskState(ctx, seriesHistory, reuseBuckets); err != nil {
-			e.loadErr = err
-			return err
-		}
+	if err := e.restoreLoadedDiskState(ctx, mode, seriesHistory, delta); err != nil {
+		e.loadErr = err
+		return err
 	}
 
 	// Identity and the next WAL epoch must be ready before the repair commit admits readers/writers.
@@ -1086,6 +1075,19 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 	}
 
 	return nil
+}
+
+func (e *Engine) restoreLoadedDiskState(ctx context.Context, mode loadMode, history *diskSeriesCache, delta *replicaDiskDelta) error {
+	if delta != nil {
+		return e.applyReplicaDiskDelta(ctx, delta)
+	}
+	if !e.cfg.DiskSeries {
+		return nil
+	}
+	// Reuse empty buckets only when no background watermark writer can touch the old cache.
+	reuseBuckets := mode == loadReplica && e.cfg.Term != nil && e.term() == 0 &&
+		e.head.retiring.Load() == nil && !e.hasDetachedSamples()
+	return e.rebuildDiskState(ctx, history, reuseBuckets)
 }
 
 func (e *Engine) setRecoveryWALEpoch() {
