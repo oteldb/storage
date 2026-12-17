@@ -609,6 +609,8 @@ const (
 	loadOwner
 	// loadPrivateRecovery restores the local WAL position while unavailable descriptors fence the shard.
 	loadPrivateRecovery
+	// loadReplicaRefresh allows incremental accounting during ordinary replica refresh.
+	loadReplicaRefresh
 )
 
 // livePart resolves the handle for ent, taking it out of open (the previous load's part set) when
@@ -981,6 +983,10 @@ func (e *Engine) ReloadFenced(ctx context.Context) error {
 // adopted changes nothing but the fence: every commit is refused until a load succeeds. Caller holds
 // e.mu.
 func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
+	incremental := mode == loadReplicaRefresh
+	if incremental {
+		mode = loadReplica
+	}
 	sweep := mode == loadOwner || mode == loadUnclaimed
 	if err := e.validateSeparateSeries(); err != nil {
 		return err
@@ -1008,10 +1014,18 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		return err
 	}
 
+	var delta *replicaDiskDelta
+	if incremental {
+		delta = e.prepareReplicaDiskDelta(ctx, l)
+	}
+
 	// Retired head ordinals rely on the same numeric coverage staying readable.
 	// Discard them before counting membership in a catalog that may drop it.
 	if e.head.replicaRetired.count != 0 && (mode != loadReplica || e.term() != 0 ||
 		l.dropped || l.replaced || len(e.foreignParts) != 0) {
+		if e.head.hasUnprovedEmptyIdentities() {
+			delta = nil
+		}
 		e.compactDiskHeadLocked()
 	}
 	seriesHistory := e.replicaLoadCacheLocked(mode, l)
@@ -1032,7 +1046,12 @@ func (e *Engine) loadPartsLocked(ctx context.Context, mode loadMode) error {
 		e.loadErr = err
 		return err
 	}
-	if e.cfg.DiskSeries {
+	if delta != nil {
+		if err := e.applyReplicaDiskDelta(ctx, delta); err != nil {
+			e.loadErr = err
+			return err
+		}
+	} else if e.cfg.DiskSeries {
 		// A catalog successor must recheck membership and watermarks. Reuse empty
 		// buckets only when no background watermark writer can touch the old cache.
 		reuseBuckets := mode == loadReplica && e.cfg.Term != nil && e.term() == 0 &&
@@ -1107,7 +1126,7 @@ func (e *Engine) RefreshReplica(ctx context.Context) error {
 }
 
 func (e *Engine) refreshReplicaLocked(ctx context.Context) error {
-	if err := e.loadPartsLocked(ctx, loadReplica); err != nil {
+	if err := e.loadPartsLocked(ctx, loadReplicaRefresh); err != nil {
 		return err
 	}
 

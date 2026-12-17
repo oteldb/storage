@@ -33,11 +33,12 @@ type diskHeadEntry struct {
 }
 
 type diskHeadState struct {
-	complete bool
-	count    int64
-	bloom    diskHeadBloom
-	cache    *diskSeriesCache
-	pending  map[signal.SeriesID]diskHeadEntry
+	complete   bool
+	count      int64
+	removedIDs int64
+	bloom      diskHeadBloom
+	cache      *diskSeriesCache
+	pending    map[signal.SeriesID]diskHeadEntry
 }
 
 func newDiskHeadState() *diskHeadState {
@@ -212,6 +213,12 @@ func (e *Engine) rebuildDiskState(ctx context.Context, cache *diskSeriesCache, r
 	if cache == nil && reuseBuckets && len(watermarks) != 0 {
 		next.cache.takeEmptyBuckets(e.head.disk.cache)
 	}
+	e.installHeadWatermarks(next, headIDs, watermarks)
+	e.head.disk = next
+	return nil
+}
+
+func (e *Engine) installHeadWatermarks(next *diskHeadState, headIDs []signal.SeriesID, watermarks []diskHeadEntry) {
 	for i, entry := range watermarks {
 		if !entry.exists {
 			continue
@@ -228,8 +235,6 @@ func (e *Engine) rebuildDiskState(ctx context.Context, cache *diskSeriesCache, r
 		next.remember(headIDs[i], entry.newest)
 		e.head.newest = max(e.head.newest, entry.newest)
 	}
-	e.head.disk = next
-	return nil
 }
 
 // preloadDiskSeriesLocked resolves historical membership before staged admission.
