@@ -131,6 +131,14 @@ func (s *seriesSnapshot) lookup(ctx context.Context, id signal.SeriesID, visit f
 }
 
 func (s *seriesSnapshot) visit(ctx context.Context, matchers []fetch.Matcher, visit func(signal.SeriesID, []byte) error) error {
+	return s.visitWithOrdinal(ctx, matchers, func(id signal.SeriesID, raw []byte, _ compactLookupHint) error {
+		return visit(id, raw)
+	})
+}
+
+func (s *seriesSnapshot) visitWithOrdinal(
+	ctx context.Context, matchers []fetch.Matcher, visit func(signal.SeriesID, []byte, compactLookupHint) error,
+) error {
 	if s == nil {
 		return nil
 	}
@@ -140,7 +148,8 @@ func (s *seriesSnapshot) visit(ctx context.Context, matchers []fetch.Matcher, vi
 			return err
 		}
 		for it.Next() {
-			if err = visit(it.ID(), it.Raw()); err != nil {
+			hint := compactLookupHint{digest: h.binding.ManifestDigest, ordinal: it.Ordinal()}
+			if err = visit(it.ID(), it.Raw(), hint); err != nil {
 				_ = it.Close()
 				return err
 			}

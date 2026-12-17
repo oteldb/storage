@@ -773,6 +773,7 @@ type enginePlan struct {
 	selectionBudget *readbudget.Budget
 	selectionBytes  int64
 	diskMetadata    map[*part]map[signal.SeriesID]seriesindex.Metadata
+	compactHints    map[signal.SeriesID]compactLookupHint
 	tryDecode       bool
 	ids             []signal.SeriesID
 	series          []signal.Series                  // matched-series identities, parallel to ids (zero value when absent)
@@ -870,6 +871,9 @@ func (p *enginePlan) matchingRanges(ctx context.Context, part *part, positions b
 		)
 		if idx := part.index.paged; idx != nil {
 			// IDs are sorted, so a page can serve several consecutive probes.
+			if idx.compact != nil {
+				cursor.hint = p.compactHints[id]
+			}
 			_, rng, ok, err = idx.lookupPositionCursor(ctx, id, pageEntries, &cursor)
 		} else {
 			rng, ok, err = part.index.lookupPage(ctx, id, pageEntries)
@@ -900,7 +904,7 @@ func (p *enginePlan) lookupRange(ctx context.Context, part *part, id signal.Seri
 		}
 		return p.partRanges[part][k], true, nil
 	}
-	return part.index.lookup(ctx, id)
+	return part.index.lookupWithCompactHint(ctx, id, p.compactHints[id])
 }
 
 // blocksFor returns the blocks of pt that the plan's matched series span and that can hold an
@@ -2004,7 +2008,7 @@ func (e *Engine) prefetch(ctx context.Context, plan *enginePlan) {
 		touched := false
 
 		for _, id := range plan.ids {
-			ok, err := pt.index.has(ctx, id)
+			_, ok, err := plan.lookupRange(ctx, pt, id)
 			if err != nil || ok {
 				touched = true
 

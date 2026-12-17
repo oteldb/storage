@@ -26,6 +26,11 @@ type compactSidxReader struct {
 type compactSidxRootsKey struct{}
 type compactSidxRepairKey struct{}
 
+type compactLookupHint struct {
+	digest  [32]byte
+	ordinal uint32
+}
+
 func withCompactSidxRoots(ctx context.Context, roots *seriesSnapshot) context.Context {
 	if roots == nil {
 		return ctx
@@ -248,7 +253,11 @@ func (p *pagedIndex) lookupCompactPosition(
 	if err != nil {
 		return 0, rowRange{}, false, err
 	}
-	k, err := p.compactReferencePosition(ctx, id, raw[:entries*compactSidxWidth(p.singletons)])
+	var hint compactLookupHint
+	if cursor != nil {
+		hint = cursor.hint
+	}
+	k, err := p.compactReferencePosition(ctx, id, hint, raw[:entries*compactSidxWidth(p.singletons)])
 	if err != nil || k < 0 {
 		return 0, rowRange{}, false, err
 	}
@@ -267,11 +276,22 @@ func (p *pagedIndex) lookupCompactPosition(
 	return start + k, rowRange{start: lo, end: hi}, true, nil
 }
 
-func (p *pagedIndex) compactReferencePosition(ctx context.Context, id signal.SeriesID, data []byte) (int, error) {
+func (p *pagedIndex) compactReferencePosition(ctx context.Context, id signal.SeriesID, hint compactLookupHint, data []byte) (int, error) {
 	width := compactSidxWidth(p.singletons)
-	count := len(data) / width
+	ordered := len(p.compact) == 1
+	if hint.digest != ([32]byte{}) {
+		for _, dictionary := range p.compact {
+			if hint.digest == dictionary.binding.Digest && hint.ordinal < dictionary.binding.Count {
+				ref := dictionary.binding.First + bucketindex.MetricSeriesRef(hint.ordinal)
+				if i := findCompactRef(data, width, ref, ordered); i >= 0 {
+					return i, nil
+				}
+			}
+		}
+	}
 	for _, dictionary := range p.compact {
-		if !dictionary.run.MayContainID(id) {
+		if hint.digest == dictionary.binding.Digest && hint.ordinal < dictionary.binding.Count ||
+			!dictionary.run.MayContainID(id) {
 			continue
 		}
 		ref, found, err := dictionary.referenceOf(ctx, id)
@@ -281,23 +301,30 @@ func (p *pagedIndex) compactReferencePosition(ctx context.Context, id signal.Ser
 		if !found {
 			continue
 		}
-		if len(p.compact) == 1 {
-			i := sort.Search(count, func(i int) bool {
-				return binary.BigEndian.Uint64(data[i*width:]) >= uint64(ref)
-			})
-			if i != count && binary.BigEndian.Uint64(data[i*width:]) == uint64(ref) {
-				return i, nil
-			}
-			return -1, nil
-		}
-		// Canonical ID order can interleave numeric ranges from different dictionaries.
-		for i := range count {
-			if binary.BigEndian.Uint64(data[i*width:]) == uint64(ref) {
-				return i, nil
-			}
+		if i := findCompactRef(data, width, ref, ordered); i >= 0 {
+			return i, nil
 		}
 	}
 	return -1, nil
+}
+
+func findCompactRef(data []byte, width int, ref bucketindex.MetricSeriesRef, ordered bool) int {
+	count := len(data) / width
+	at := func(i int) uint64 { return binary.BigEndian.Uint64(data[i*width:]) }
+	if ordered {
+		i := sort.Search(count, func(i int) bool { return at(i) >= uint64(ref) })
+		if i != count && at(i) == uint64(ref) {
+			return i
+		}
+		return -1
+	}
+	// Canonical ID order can interleave numeric ranges from different dictionaries.
+	for i := range count {
+		if at(i) == uint64(ref) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (d *compactSidxReader) referenceOf(ctx context.Context, id signal.SeriesID) (ref bucketindex.MetricSeriesRef, found bool, err error) {
