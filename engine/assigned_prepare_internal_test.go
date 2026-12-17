@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -12,6 +13,50 @@ import (
 	backendfile "github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/signal"
 )
+
+func TestAssignedPreparationOnlyCopiesHistoricalCandidates(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	be, err := backendfile.New(t.TempDir())
+	require.NoError(t, err)
+	e := New(Config{
+		Backend: be, Prefix: "assigned-prepare", DiskSeries: true,
+		SeparateSeries: true, MetricSeriesChunks: true, ResidentHeadBytes: 512 << 20,
+	})
+	require.NoError(t, e.LoadParts(ctx))
+	t.Cleanup(func() { require.NoError(t, e.Close(context.WithoutCancel(ctx))) })
+
+	historical := stagedTestSeries("historical")
+	ok, err := e.Append(historical, 100, 1)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, e.Flush(ctx))
+
+	resident := stagedTestSeries("resident")
+	ok, err = e.Append(resident, 100, 1)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	const cold = minAssignedPreparePoints + 1
+	descriptor := func(dst []byte, i int) []byte {
+		if i == cold {
+			return historical.AppendHashInput(dst)
+		}
+		return resident.AppendHashInput(dst)
+	}
+	prepared := e.prepareAssignedLookup(ctx, cold+2, descriptor, nil)
+	require.NotNil(t, prepared)
+	t.Cleanup(func() { prepared.release(&e.assignedLookups) })
+	require.Len(t, prepared.probes, 1)
+	require.Equal(t, cold, prepared.probes[0].point)
+	raw := historical.AppendHashInput(nil)
+	require.Equal(t, raw, prepared.raw)
+	require.Equal(t, signal.MetricFingerprint(raw), prepared.probes[0].id)
+
+	require.Nil(t, e.prepareAssignedLookup(ctx, cold, descriptor, nil))
+	require.EqualValues(t, 1, e.assignedLookups.inFlight.Load())
+}
 
 func TestAssignedPreparationRechecksPublishedRoots(t *testing.T) {
 	t.Parallel()

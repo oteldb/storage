@@ -30,7 +30,7 @@ func (e *Engine) resolvePreparedAssigned(ctx context.Context, raw []byte, finger
 	}
 	var historical signal.MetricSeriesID
 	var err error
-	if probe == nil || probe.skip {
+	if probe == nil {
 		historical, occupied, err = e.lookupAssigned(ctx, fingerprint, raw, occupied)
 	} else {
 		historical, occupied, err = probe.id, occupied || probe.occupied, probe.err

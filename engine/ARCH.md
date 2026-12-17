@@ -2305,6 +2305,7 @@ committed dictionary. The receiver resolves and validates the whole batch before
 The primary's WAL and the fallback replica payload remain self-contained.
 
 Standalone assigned-ID writes can prepare historical dictionary probes before writer admission.
+A small reusable descriptor window checks head membership before copying a candidate into the batch.
 A bounded queue sorts ready probes by fingerprint for each pinned immutable snapshot so nearby
 IDs reuse the same cursor and decoded page. Admission keeps request order within each batch and
 resolves the current head binding and watermark under the writer gate. A changed snapshot
