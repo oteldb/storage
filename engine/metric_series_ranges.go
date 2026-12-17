@@ -12,12 +12,25 @@ import (
 
 func (e *Engine) assignMetricSeriesRangesLocked(ix *bucketindex.Index) error {
 	published := e.metricSeriesRanges
+	if len(e.pendingMetricRanges) != 0 {
+		var err error
+		published, err = bucketindex.MergeMetricSeriesRanges(published, e.pendingMetricRanges)
+		if err != nil {
+			return err
+		}
+		ix.MetricRefHighWater = max(ix.MetricRefHighWater, e.pendingMetricRefMark)
+	}
 	ix.MetricSeriesRanges = published
 	if !e.cfg.MetricSeriesReferences || e.seriesTable == nil {
 		return nil
 	}
 	var assigned []bucketindex.MetricSeriesRange
 	for _, root := range e.seriesTable.roots {
+		// A stale private owner can have an unbound copy of a root already assigned elsewhere.
+		// Only the first publication of a new private root may assign its coordinates.
+		if e.cfg.PrivateSeriesBackend && root.durable {
+			continue
+		}
 		if _, ok := slices.BinarySearchFunc(published, root.binding.Prefix, compareMetricSeriesRange); ok {
 			continue
 		}
@@ -26,7 +39,11 @@ func (e *Engine) assignMetricSeriesRangesLocked(ix *bucketindex.Index) error {
 		if err != nil {
 			return errors.Wrapf(err, "allocate metric series references for %q", root.binding.Prefix)
 		}
-		assigned = append(assigned, bucketindex.MetricSeriesRange{Root: root.binding.Prefix, First: first, Count: count})
+		rng := bucketindex.MetricSeriesRange{Root: root.binding.Prefix, First: first, Count: count}
+		if e.cfg.PrivateSeriesBackend {
+			rng.Term = ix.Generation.Term
+		}
+		assigned = append(assigned, rng)
 	}
 	if len(assigned) != 0 {
 		// The attempted ranges belong to this candidate until its CAS succeeds.

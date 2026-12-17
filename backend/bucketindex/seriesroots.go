@@ -176,7 +176,7 @@ func decodeSeriesCatalogTail(ix *Index, buf []byte, ver uint8) error {
 		}
 	}
 	if ver >= 13 {
-		ix.MetricSeriesRanges, buf, err = decodeMetricSeriesRanges(buf)
+		ix.MetricSeriesRanges, buf, err = decodeMetricSeriesRanges(buf, ver >= 14)
 		if err != nil {
 			return err
 		}

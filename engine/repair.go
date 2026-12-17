@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/go-faster/errors"
+
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/internal/repair"
 )
@@ -46,10 +48,11 @@ func (e *Engine) repairWants(ctx context.Context) {
 
 // repairHost adapts the engine to [repair.Host].
 type repairHost struct {
-	e      *Engine
-	next   []*part
-	opened []*part
-	roots  map[*part][]bucketindex.SeriesRoot
+	e          *Engine
+	next       []*part
+	opened     []*part
+	roots      map[*part][]bucketindex.SeriesRoot
+	references map[*part]*bucketindex.Index
 }
 
 var _ repair.Host[*part] = &repairHost{}
@@ -64,14 +67,8 @@ func (h *repairHost) ObligationsLocked() ([]bucketindex.Want, []bucketindex.Entr
 
 func (h *repairHost) LiveLocked() ([]*part, []bucketindex.Entry) { return h.e.parts, h.e.foreign }
 func (h *repairHost) CommitLocked(ctx context.Context) error {
-	if len(h.roots) > 0 {
-		var roots []bucketindex.SeriesRoot
-		for _, p := range h.next {
-			roots = append(roots, h.roots[p]...)
-		}
-		if err := h.e.installSeriesRootsLocked(ctx, roots); err != nil {
-			return err
-		}
+	if err := h.stageSeriesDependencies(ctx); err != nil {
+		return err
 	}
 	if err := h.e.commitIndexLocked(ctx, h.next, h.e.flushedEpoch, h.e.term(), nil); err != nil {
 		return err
@@ -120,8 +117,12 @@ func (h *repairHost) OpenFetchedLocked(ctx context.Context, result repair.Result
 		return nil, err
 	}
 	defer snapshot.release()
-	p, err := openPart(ctx, h.e.cfg.Backend, result.Entry.Prefix, h.e.cfg.Obs.Corruption, h.e.readCompressors)
+	p, err := openPart(withCompactSidxRoots(ctx, snapshot), h.e.cfg.Backend, result.Entry.Prefix, h.e.cfg.Obs.Corruption, h.e.readCompressors)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.checkReferenceRepair(p, result.ReferenceCatalog); err != nil {
+		p.closeReaders()
 		return nil, err
 	}
 	if err = attachSharedSeriesFrom(p, snapshot); err == nil {
@@ -137,6 +138,12 @@ func (h *repairHost) OpenFetchedLocked(ctx context.Context, result repair.Result
 			h.roots = make(map[*part][]bucketindex.SeriesRoot)
 		}
 		h.roots[p] = result.SeriesRoots
+	}
+	if result.ReferenceCatalog != nil {
+		if h.references == nil {
+			h.references = make(map[*part]*bucketindex.Index)
+		}
+		h.references[p] = result.ReferenceCatalog
 	}
 	return p, nil
 }
@@ -159,6 +166,55 @@ func (h *repairHost) AdoptLocked(ctx context.Context, p *part, ent *bucketindex.
 
 func (h *repairHost) SwapLocked(parts []*part, holes []bucketindex.Want) {
 	h.next, h.e.pendingHoles = parts, holes
+}
+
+func (h *repairHost) stageSeriesDependencies(ctx context.Context) error {
+	if len(h.roots) == 0 {
+		return nil
+	}
+	ranges, mark := h.e.pendingMetricRanges, h.e.pendingMetricRefMark
+	var roots []bucketindex.SeriesRoot
+	seen := make(map[*bucketindex.Index]struct{}, len(h.references))
+	for _, p := range h.next {
+		roots = append(roots, h.roots[p]...)
+		catalog := h.references[p]
+		if catalog == nil {
+			continue
+		}
+		if _, ok := seen[catalog]; ok {
+			continue
+		}
+		seen[catalog] = struct{}{}
+		var err error
+		ranges, err = bucketindex.MergeMetricSeriesRanges(ranges, catalog.MetricSeriesRanges)
+		if err != nil {
+			return err
+		}
+		mark = max(mark, catalog.MetricRefHighWater)
+	}
+	if _, err := bucketindex.MergeMetricSeriesRanges(h.e.metricSeriesRanges, ranges); err != nil {
+		return err
+	}
+	if err := h.e.installSeriesRootsLocked(ctx, roots); err != nil {
+		return err
+	}
+	h.e.pendingMetricRanges, h.e.pendingMetricRefMark = ranges, mark
+	return nil
+}
+
+func (h *repairHost) checkReferenceRepair(p *part, catalog *bucketindex.Index) error {
+	if p.index.paged == nil || p.index.paged.compact == nil {
+		return nil
+	}
+	binding := p.index.paged.compact.binding
+	matches := func(ranges []bucketindex.MetricSeriesRange) bool {
+		i, ok := slices.BinarySearchFunc(ranges, binding.root, compareMetricSeriesRange)
+		return ok && ranges[i].First == binding.First && ranges[i].Count == binding.Count
+	}
+	if matches(h.e.metricSeriesRanges) || catalog != nil && matches(catalog.MetricSeriesRanges) {
+		return nil
+	}
+	return errors.Wrap(bucketindex.ErrCorrupt, "repair did not prove the metric reference range")
 }
 
 func (h *repairHost) closeUnused() {

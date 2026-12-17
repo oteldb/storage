@@ -6,7 +6,7 @@ in one conditional write. Sample block lineage applies only to `Entries` and `Wa
 `SeriesRoots` binds identity-only run prefixes to SHA-256 manifest digests. Roots carry no
 sample times, coverage, statistics or ancestry. Missing roots must never become sample holes.
 
-Readers accept v1 through v13. Without later features, writers preserve v8 or append sorted
+Readers accept v1 through v14. Without later features, writers preserve v8 or append sorted
 series roots in v9. V10 adds retirements, and v11 fences ordinal sidecars and descriptor WAL
 references. V12 persists metric capability bits, including the v11 compact-metadata flag. An
 engine enables packed WAL only after the capability is confirmed by publication or catalog load.
@@ -22,6 +22,8 @@ immutable dictionary binding, so a mark alone can never identify a series.
 V13 maps allocated ranges to descriptor root prefixes in the same catalog as their manifest
 digests. Ranges are disjoint, stay within the high-water mark, and survive root retirement.
 Catalogs without bindings retain their earlier versions.
+V14 scopes private allocations to the ownership term. Mirror and repair preserve range bindings
+alongside the active roots and retired dictionaries named by those allocations.
 The compact reference WAL capability fences older readers before they replay shorter records.
 
 Use `MergeSeriesRoots` during adoption/rebase and include pending roots in every retry.

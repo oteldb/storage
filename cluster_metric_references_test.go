@@ -8,32 +8,56 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
+	"github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/backend/s3/s3test"
 	"github.com/oteldb/storage/block"
 	"github.com/oteldb/storage/cluster"
 	"github.com/oteldb/storage/cluster/etcd"
 	"github.com/oteldb/storage/cluster/etcd/etcdtest"
 	"github.com/oteldb/storage/query/fetch"
+	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/signal/metric"
 )
 
 //nolint:paralleltest // Owns an embedded etcd.
 func TestSharedMetricReferencesHandoff(t *testing.T) {
+	testMetricReferencesHandoff(t, false)
+}
+
+//nolint:paralleltest // Owns an embedded etcd.
+func TestPrivateMetricReferencesHandoff(t *testing.T) {
+	testMetricReferencesHandoff(t, true)
+}
+
+func testMetricReferencesHandoff(t *testing.T, private bool) {
+	t.Helper()
 	ctx := t.Context()
 	endpoint := etcdtest.Start(t)
-	newBackend := s3test.Shared(t, "shared-metric-references")
-	be := newBackend()
+	var newBackend func() backend.Backend
+	if private {
+		newBackend = func() backend.Backend {
+			b, err := file.New(t.TempDir())
+			require.NoError(t, err)
+			return b
+		}
+	} else {
+		newBackend = s3test.Shared(t, "shared-metric-references")
+	}
+	backends := make(map[*Storage]backend.Backend)
 	open := func(id string) *Storage {
 		t.Helper()
+		be := newBackend()
 		s, err := Open(ctx, Options{
-			Backend: newBackend(), WALDir: t.TempDir(), FlushInterval: -1,
+			Backend: be, WALDir: t.TempDir(), FlushInterval: -1,
 			MetricSeriesReferences: true,
 			Cluster: &cluster.Config{
-				Etcd: []string{endpoint}, Self: etcd.Member{ID: id, Addr: "127.0.0.1:0"}, RF: 2,
+				Etcd: []string{endpoint}, Self: etcd.Member{ID: id, Addr: "127.0.0.1:0"}, RF: 2, PrivateBackend: private,
 			},
 		})
 		require.NoError(t, err)
+		backends[s] = be
 		t.Cleanup(func() { _ = s.Close(context.WithoutCancel(ctx)) })
 		return s
 	}
@@ -63,34 +87,57 @@ func TestSharedMetricReferencesHandoff(t *testing.T) {
 		require.True(t, ok)
 		require.NoError(t, e.Flush(ctx))
 	}
-	load := func() *bucketindex.Index {
+	load := func(s *Storage) *bucketindex.Index {
 		t.Helper()
-		ix, err := bucketindex.Load(ctx, be, "default/metrics/"+bucketindex.Object)
+		ix, err := bucketindex.Load(ctx, backends[s], "default/metrics/"+bucketindex.Object)
 		require.NoError(t, err)
 		return ix
 	}
 
 	flush(primary, 100, 0, 64)
 	flush(primary, 200, 0, 64)
-	before := load()
+	before := load(primary)
 	require.EqualValues(t, 64, before.MetricRefHighWater)
 	require.Len(t, before.MetricSeriesRanges, 1)
-	var compact bool
-	for _, entry := range before.Entries {
-		r, err := block.OpenPart(ctx, be, entry.Prefix)
+	var compact string
+	for i := range before.Entries {
+		prefix := before.Entries[i].Prefix
+		r, err := block.OpenPart(ctx, backends[primary], prefix)
 		require.NoError(t, err)
-		compact = compact || r.Manifest().RequiresMetricReferences()
+		if r.Manifest().RequiresMetricReferences() {
+			compact = prefix
+		}
 		require.NoError(t, r.Close())
 	}
-	require.True(t, compact)
+	require.NotEmpty(t, compact)
 
+	next := 64
+	if private {
+		require.NotZero(t, before.MetricSeriesRanges[0].Term)
+		flush(primary, 250, 64, 64)
+		next = 128
+		e, ok := primary.lookupEngine("default")
+		require.True(t, ok)
+		changed, err := e.MergeSeriesStep(ctx, false)
+		require.NoError(t, err)
+		require.True(t, changed)
+		replica.maintain(ctx)
+		writer := backends[primary]
+		require.NoError(t, writer.Delete(ctx, compact+"/manifest"))
+		require.NoError(t, e.LoadPartsUnclaimed(ctx))
+		require.NotZero(t, e.Stats().WantedParts)
+		require.NoError(t, primary.Admin().CompactNow(ctx, "default", signal.Metric))
+		require.Zero(t, e.Stats().WantedParts)
+		require.Positive(t, e.RepairStats().Fetched)
+	}
 	replica.maintain(ctx)
+	mark := load(primary).MetricRefHighWater
 	require.NoError(t, primary.Close(ctx))
 	require.Eventually(t, func() bool { return ringSize(replica) == 1 }, 10*time.Second, 25*time.Millisecond)
-	flush(replica, 300, 64, 1)
-	after := load()
+	flush(replica, 300, next, 1)
+	after := load(replica)
 	require.Greater(t, after.Generation.Term, before.Generation.Term)
-	require.EqualValues(t, 65, after.MetricRefHighWater)
+	require.Greater(t, after.MetricRefHighWater, mark)
 	require.Contains(t, after.MetricSeriesRanges, before.MetricSeriesRanges[0])
 
 	it, err := replica.Fetcher("default").Fetch(ctx, fetch.Request{
@@ -101,10 +148,4 @@ func TestSharedMetricReferencesHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, batches, 1)
 	require.Equal(t, []float64{100, 200}, batches[0].Values)
-}
-
-func TestPrivateMetricReferencesRequireSharedCatalog(t *testing.T) {
-	t.Parallel()
-	opts := Options{MetricSeriesReferences: true, Cluster: &cluster.Config{PrivateBackend: true}}
-	require.ErrorContains(t, opts.validate(), "requires a single catalog")
 }

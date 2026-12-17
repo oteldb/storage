@@ -27,6 +27,8 @@ type WantResult struct {
 	Entry bucketindex.Entry
 	// SeriesRoots are synced descriptor dependencies from the source catalog.
 	SeriesRoots []bucketindex.SeriesRoot
+	// ReferenceCatalog supplies the reference bindings used by the copied part.
+	ReferenceCatalog *bucketindex.Index
 	// OK reports that a satisfying part is now local.
 	OK bool
 	// Err is a transient failure — a peer that could not be asked, or a copy that did not finish.
@@ -92,9 +94,13 @@ func (s *Syncer) FetchWants(
 	// already computed.
 	rels := make([]*bucketindex.Relations, len(views))
 	roots := make(map[string][]bucketindex.SeriesRoot, len(views))
+	catalogs := make(map[string]*bucketindex.Index)
 	for i := range views {
 		rels[i] = views[i].ix.Relations(local.Lineage()...)
-		roots[views[i].addr] = views[i].ix.SeriesRoots
+		roots[views[i].addr] = views[i].ix.SeriesDependencies()
+		if len(views[i].ix.MetricSeriesRanges) != 0 {
+			catalogs[views[i].addr] = views[i].ix
+		}
 	}
 
 	tasks := make(map[string]*copyTask)
@@ -149,6 +155,7 @@ func (s *Syncer) FetchWants(
 
 			out[i].Entry, out[i].OK = t.entry, true
 			out[i].SeriesRoots = roots[t.addr]
+			out[i].ReferenceCatalog = catalogs[t.addr]
 		}
 	}
 
