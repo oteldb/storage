@@ -2529,3 +2529,7 @@ the owner's assignment, and the receiver checks descriptor equality before
 publishing samples. The assigned dictionary and collision high-water mark
 travel with the sample catalog when a private backend mirrors a shard. Fetch
 results retain canonical identity and ordering across shards and tenants.
+
+The resident series registry uses 24-byte rows for assigned IDs. A registry
+that receives a full-width ID widens its rows without changing the existing
+ordinals. Previously captured views retain their original backing slices.

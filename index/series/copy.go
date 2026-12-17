@@ -13,14 +13,14 @@ import (
 // AddView registers identity i using its established ID and encoded point values.
 // The index owns its copy; the source view can be discarded afterward.
 func (ix *Index) AddView(v View, i int) signal.SeriesID {
-	r := v.rows[i]
+	r, id := v.rowAt(i), v.ID(i)
 	if raw := v.EncodedDescriptor(i); raw != nil {
-		return ix.AddEntry(Entry{ID: r.id, Series: v.At(i, nil)})
+		return ix.AddEntry(Entry{ID: id, Series: v.At(i, nil)})
 	}
-	if _, ok := ix.byID.get(r.id, ix.rows); ok {
-		return r.id
+	if _, ok := ix.byID.get(id, ix.rows); ok {
+		return id
 	}
-	if uint64(len(ix.rows)) > math.MaxUint32 {
+	if uint64(ix.Len()) > math.MaxUint32 {
 		panic("series: local reference exhausted")
 	}
 	resource, scope := v.Context(i)
@@ -42,9 +42,8 @@ func (ix *Index) AddView(v View, i int) signal.SeriesID {
 	} else {
 		keys, offset = ix.copyAttributes(v, i)
 	}
-	ix.byID.put(r.id, uint32(len(ix.rows)), ix.rows)
-	ix.rows = append(ix.rows, row{id: r.id, offset: offset, context: context, keys: keys})
-	return r.id
+	ix.appendRow(id, shortRow{idLow: id.Lo, offset: offset, context: context, keys: keys})
+	return id
 }
 
 func (ix *Index) internContext(resource signal.Resource, scope signal.Scope) uint32 {

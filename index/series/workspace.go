@@ -42,7 +42,7 @@ func (b *EncodingBudget) Add(v View, i int) {
 		}
 		b.bytes = buildbudget.Add(256+int64(cap(b.dense))*8, b.retained)
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	if _, ok := b.contexts[r.context]; !ok {
 		b.contexts[r.context] = struct{}{}
 		b.bytes = buildbudget.Add(b.bytes, v.contextWorkspace(r.context))
@@ -88,7 +88,7 @@ func (v View) IdentityWorkspace(i int) int64 {
 	if raw := v.EncodedDescriptor(i); raw != nil {
 		return buildbudget.Add(256, buildbudget.Mul(int64(len(raw)), 128))
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	n := buildbudget.Add(256, v.contextWorkspace(r.context))
 	if r.keys&templateFlag != 0 {
 		t := v.templates[r.keys&^templateFlag]

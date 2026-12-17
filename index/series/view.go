@@ -10,6 +10,7 @@ import (
 // View is an immutable snapshot, safe to read while its index receives additions.
 type View struct {
 	rows      []row
+	shortRows []shortRow
 	encoded   [][]byte
 	contexts  []identityContext
 	resources []indexedResource
@@ -23,30 +24,36 @@ type View struct {
 // View captures the append-only arenas without materializing identities.
 func (ix *Index) View() View {
 	return View{
-		rows: ix.rows, encoded: ix.encoded, contexts: ix.contexts, resources: ix.resources, scopes: ix.scopes,
+		rows: ix.rows, shortRows: ix.shortRows, encoded: ix.encoded, contexts: ix.contexts, resources: ix.resources, scopes: ix.scopes,
 		keys: ix.keys, values: ix.values, symbols: ix.sym.Snapshot(), templates: ix.templateRows,
 	}
 }
 
 // Len returns the number of identities captured by v.
-func (v View) Len() int { return len(v.rows) }
+func (v View) Len() int { return len(v.rows) + len(v.shortRows) }
 
 // BackingBytes bounds the slice allocations a snapshot can pin after the index grows.
 func (v View) BackingBytes() int64 {
-	return memsize.Slice(v.rows) + memsize.Slice(v.encoded) + memsize.Slice(v.contexts) +
+	return memsize.Slice(v.rows) + memsize.Slice(v.shortRows) + memsize.Slice(v.encoded) + memsize.Slice(v.contexts) +
 		memsize.Slice(v.resources) + memsize.Slice(v.scopes) + memsize.Slice(v.keys) +
 		memsize.Slice(v.values) + memsize.Slice(v.symbols) + memsize.Slice(v.templates)
 }
 
 // ID returns identity i's canonical ID.
-func (v View) ID(i int) signal.SeriesID { return v.rows[i].id }
+func (v View) ID(i int) signal.SeriesID {
+	if v.rows == nil {
+		return signal.SeriesID{Lo: v.shortRows[i].idLow}
+	}
+	r := v.rows[i]
+	return signal.SeriesID{Hi: r.idHigh, Lo: r.idLow}
+}
 
 // EncodingBytes bounds the series-record bytes, including repeated resource/scope references.
 func (v View) EncodingBytes(i int) int64 {
 	if raw := v.EncodedDescriptor(i); raw != nil {
 		return int64(len(raw))
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	c := v.contexts[r.context]
 	attrs := len(v.resources[c.resource].value.Attributes) + len(v.scopes[c.scope].value.Attributes)
 	attrs += v.AttributeCount(i)
@@ -91,7 +98,7 @@ func (v View) At(i int, dst signal.Attributes) signal.Series {
 		decodeEncodedDescriptor(&decoded, raw)
 		return decoded
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	resource, scope := v.Context(i)
 	if r.keys == 0 {
 		return signal.Series{Resource: resource, Scope: scope}
@@ -114,4 +121,11 @@ func (v View) At(i int, dst signal.Attributes) signal.Series {
 		dst = append(dst, signal.KeyValue{Key: v.symbols[key], Value: value})
 	}
 	return signal.Series{Resource: resource, Scope: scope, Attributes: dst}
+}
+
+func (v View) rowAt(i int) shortRow {
+	if v.rows == nil {
+		return v.shortRows[i]
+	}
+	return v.rows[i].shortRow
 }

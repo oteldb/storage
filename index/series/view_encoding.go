@@ -14,7 +14,7 @@ func (v View) Context(i int) (signal.Resource, signal.Scope) {
 		decodeEncodedDescriptor(&decoded, raw)
 		return decoded.Resource, decoded.Scope
 	}
-	c := v.contexts[v.rows[i].context]
+	c := v.contexts[v.rowAt(i).context]
 	return v.resources[c.resource].value, v.scopes[c.scope].value
 }
 
@@ -25,7 +25,7 @@ func (v View) AttributeCount(i int) int {
 		decodeEncodedDescriptor(&decoded, raw)
 		return len(decoded.Attributes)
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	if r.keys&templateFlag != 0 {
 		return len(v.templates[r.keys&^templateFlag].fields)
 	}
@@ -43,7 +43,7 @@ func (v View) EncodedAttributes(i int, visit func(key, encodedValue []byte)) {
 		}
 		return
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	if r.keys&templateFlag != 0 {
 		t := v.templates[r.keys&^templateFlag]
 		for _, f := range t.fields {
@@ -62,7 +62,7 @@ func (v View) CanonicalBytes(i int) int {
 	if raw := v.EncodedDescriptor(i); raw != nil {
 		return len(raw)
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	c := v.contexts[r.context]
 	n := len(v.resources[c.resource].key) + len(v.scopes[c.scope].key)
 	if r.keys&templateFlag != 0 {
@@ -91,7 +91,7 @@ func (v View) AppendCanonical(dst []byte, i int) []byte {
 	if raw := v.EncodedDescriptor(i); raw != nil {
 		return append(dst, raw...)
 	}
-	r := v.rows[i]
+	r := v.rowAt(i)
 	c := v.contexts[r.context]
 	dst = append(dst, v.resources[c.resource].key...)
 	dst = append(dst, v.scopes[c.scope].key...)

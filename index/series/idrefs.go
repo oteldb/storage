@@ -15,7 +15,10 @@ func (m *idRefs) get(id signal.SeriesID, rows []row) (uint32, bool) {
 	if !ok {
 		return 0, false
 	}
-	if rows[ref].id.Hi == id.Hi {
+	if rows == nil {
+		return ref, id.Hi == 0
+	}
+	if rows[ref].idHigh == id.Hi {
 		return ref, true
 	}
 	ref, ok = m.collisions[id]
@@ -27,7 +30,7 @@ func (m *idRefs) put(id signal.SeriesID, ref uint32, rows []row) {
 		m.primary = make(map[uint64]uint32)
 	}
 	prior, ok := m.primary[id.Lo]
-	if !ok || rows[prior].id.Hi == id.Hi {
+	if !ok || rows == nil || rows[prior].idHigh == id.Hi {
 		m.primary[id.Lo] = ref
 		return
 	}

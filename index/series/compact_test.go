@@ -53,6 +53,7 @@ func TestCompactSharedKeysets(t *testing.T) {
 	assert.Equal(t, ix.rows[0].keys, ix.rows[1].keys)
 	assert.Equal(t, ix.rows[0].context, ix.rows[1].context)
 	assert.Equal(t, uintptr(32), unsafe.Sizeof(row{}))
+	assert.Equal(t, uintptr(24), unsafe.Sizeof(shortRow{}))
 	assert.Len(t, ix.values, 4)
 	ref, ok := ix.Ref(b)
 	require.True(t, ok)

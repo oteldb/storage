@@ -7,7 +7,7 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-func (t *attributeTemplate) attributes(v View, r row, dst signal.Attributes) signal.Attributes {
+func (t *attributeTemplate) attributes(v View, r shortRow, dst signal.Attributes) signal.Attributes {
 	dst = slices.Grow(dst, len(t.fields))[:len(t.fields)]
 	for i, f := range t.fields {
 		out := &dst[i]

@@ -12,10 +12,11 @@ import (
 
 // Index maps canonical series IDs to compact identities. Callers own synchronization.
 type Index struct {
-	byID   idRefs
-	rows   []row
-	sym    *symbols.Table
-	shared *Contexts
+	byID      idRefs
+	rows      []row
+	shortRows []shortRow
+	sym       *symbols.Table
+	shared    *Contexts
 
 	// Cached empty-context references are offset by one to reserve zero for unknown.
 	emptyResource, emptyScope uint64
@@ -46,7 +47,13 @@ type Index struct {
 }
 
 type row struct {
-	id      signal.SeriesID
+	shortRow
+
+	idHigh uint64
+}
+
+type shortRow struct {
+	idLow   uint64
 	offset  uint64
 	context uint32
 	keys    uint32
@@ -113,14 +120,13 @@ func (ix *Index) AddEntry(entry Entry) signal.SeriesID {
 	if _, ok := ix.byID.get(id, ix.rows); ok {
 		return id
 	}
-	if uint64(len(ix.rows)) > math.MaxUint32 {
+	if uint64(ix.Len()) > math.MaxUint32 {
 		panic("series: local reference exhausted")
 	}
 
 	context := ix.internContext(s.Resource, s.Scope)
 	keys, offset := ix.storeAttributes(s.Attributes)
-	ix.byID.put(id, uint32(len(ix.rows)), ix.rows)
-	ix.rows = append(ix.rows, row{id: id, offset: offset, context: context, keys: keys})
+	ix.appendRow(id, shortRow{idLow: id.Lo, offset: offset, context: context, keys: keys})
 	return id
 }
 
@@ -131,7 +137,13 @@ func (ix *Index) Ref(id signal.SeriesID) (uint32, bool) {
 }
 
 // ID returns the canonical ID of a valid local reference.
-func (ix *Index) ID(ref uint32) signal.SeriesID { return ix.rows[ref].id }
+func (ix *Index) ID(ref uint32) signal.SeriesID {
+	if ix.rows == nil {
+		return signal.SeriesID{Lo: ix.shortRows[ref].idLow}
+	}
+	r := ix.rows[ref]
+	return signal.SeriesID{Hi: r.idHigh, Lo: r.idLow}
+}
 
 // Get materializes id's identity. Its interned payloads remain immutable.
 func (ix *Index) Get(id signal.SeriesID) (signal.Series, bool) { return ix.GetInto(id, nil) }
@@ -152,7 +164,7 @@ func (ix *Index) Has(id signal.SeriesID) bool {
 }
 
 // Len returns the number of distinct identities.
-func (ix *Index) Len() int { return len(ix.rows) }
+func (ix *Index) Len() int { return len(ix.rows) + len(ix.shortRows) }
 
 // Snapshot materializes the registration log. Engine maintenance uses [Index.View].
 func (ix *Index) Snapshot() []Entry {
@@ -174,10 +186,29 @@ func (ix *Index) ForEach(fn func(id signal.SeriesID, s signal.Series)) {
 
 // SizeBytes reports the owned resident structures and interned payloads.
 func (ix *Index) SizeBytes() int64 {
-	return ix.bytes + ix.byID.sizeBytes() + ix.sym.SizeBytes() + memsize.Slice(ix.rows) + memsize.Slice(ix.values) +
+	return ix.bytes + ix.byID.sizeBytes() + ix.sym.SizeBytes() + memsize.Slice(ix.rows) + memsize.Slice(ix.shortRows) +
+		memsize.Slice(ix.values) +
 		memsize.Slice(ix.resources) + memsize.Slice(ix.scopes) + memsize.Slice(ix.contexts) + memsize.Slice(ix.encoded) + ix.encodedBytes +
 		memsize.Slice(ix.keys) + memsize.Slice(ix.buf) + memsize.Slice(ix.kbuf) + memsize.Slice(ix.vbuf) +
 		memsize.Slice(ix.templateRows) + memsize.Slice(ix.templateBuf) + memsize.Slice(ix.templateFields)
+}
+
+func (ix *Index) appendRow(id signal.SeriesID, r shortRow) {
+	if ix.rows == nil && id.Hi == 0 {
+		ix.byID.put(id, uint32(len(ix.shortRows)), nil)
+		ix.shortRows = append(ix.shortRows, r)
+		return
+	}
+	if ix.rows == nil && len(ix.shortRows) != 0 {
+		// Earlier views still own their short slice. Existing references keep their ordinals.
+		ix.rows = make([]row, len(ix.shortRows), len(ix.shortRows)+1)
+		for i, short := range ix.shortRows {
+			ix.rows[i].shortRow = short
+		}
+		ix.shortRows = nil
+	}
+	ix.byID.put(id, uint32(len(ix.rows)), ix.rows)
+	ix.rows = append(ix.rows, row{idHigh: id.Hi, shortRow: r})
 }
 
 func (ix *Index) internResource(r signal.Resource) uint32 {
