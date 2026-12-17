@@ -211,12 +211,12 @@ func (e *Engine) prepareDetachedOrder(ctx context.Context, selected map[signal.S
 
 func prepareGenerationOrder(ctx context.Context, input *headBuildInput, reserve func(int64) error) (detachedIdentityOrder, error) {
 	if r := input.registry; r != nil {
-		// The tracked ordinals are already charged to the frozen generation.
-		workspace := int64((len(r.refs)+identityOrderBatch-1)/identityOrderBatch) * 128
+		// Queries iterate the frozen ordinals while the builder sorts its copy.
+		workspace := int64(len(r.refs))*4 + int64((len(r.refs)+identityOrderBatch-1)/identityOrderBatch)*128
 		if err := reserve(workspace); err != nil {
 			return detachedIdentityOrder{}, err
 		}
-		runs, err := r.sortedRuns(ctx)
+		runs, err := r.sortedRuns(ctx, slices.Clone(r.refs))
 		return detachedIdentityOrder{
 			view: r.view, runs: runs, workspace: workspace, frozen: input.frozen, stateRefs: r.stateRefs,
 		}, err

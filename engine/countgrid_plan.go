@@ -109,7 +109,8 @@ func (e *Engine) snapshotCountGrid(ctx context.Context, r fetch.Request, presenc
 		if recent {
 			recentBuf = e.recent[id]
 		}
-		if err := presence.addBuffers(ctx, r, [4]*sampleBuf{e.head.samples[id], e.flushing[id], e.flushingNext[id], recentBuf}); err != nil {
+		bufs := e.bufferedSamples(id)
+		if err := presence.addBuffers(ctx, r, [4]*sampleBuf{bufs[0], bufs[1], bufs[2], recentBuf}); err != nil {
 			return cp, err
 		}
 		p.memActive[i] = presence.complete()
@@ -150,7 +151,8 @@ func (e *Engine) snapshotDiskCountGrid(ctx context.Context, r fetch.Request, pre
 		heads = make(map[signal.SeriesID][]gridSpan, len(p.ids))
 		for i, id := range p.ids {
 			presence.reset()
-			if err := presence.addBuffers(ctx, r, [4]*sampleBuf{e.head.samples[id], e.flushing[id], e.flushingNext[id], nil}); err != nil {
+			bufs := e.bufferedSamples(id)
+			if err := presence.addBuffers(ctx, r, [4]*sampleBuf{bufs[0], bufs[1], bufs[2], nil}); err != nil {
 				return err
 			}
 			p.memActive[i] = presence.complete()

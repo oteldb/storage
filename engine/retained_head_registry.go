@@ -21,6 +21,7 @@ func (e *Engine) enableRetainedRegistry() {
 	if e.cfg.SeparateSeries && e.fixedHeadRotation() &&
 		(e.commitOwnedRotation() || e.standaloneAssignedHeads()) && e.retainedRegistryLimit() > 0 {
 		e.head.sampleRefs = []uint32{}
+		e.head.samples = nil
 	}
 }
 
@@ -96,8 +97,7 @@ func (e *Engine) confirmRetainedRegistry(r *retainedGenerationRegistry) {
 	}
 }
 
-func (r *retainedGenerationRegistry) sortedRuns(ctx context.Context) ([][]uint32, error) {
-	refs := r.refs
+func (r *retainedGenerationRegistry) sortedRuns(ctx context.Context, refs []uint32) ([][]uint32, error) {
 	runs := make([][]uint32, 0, (len(refs)+identityOrderBatch-1)/identityOrderBatch)
 	for len(refs) > 0 {
 		if err := ctx.Err(); err != nil {

@@ -148,8 +148,8 @@ func (e *Engine) resolveDiskHead(r fetch.Request, budget *readbudget.Budget) ([]
 // The state read lock keeps those bounds and the part snapshot consistent.
 func (e *Engine) diskHeadStartsAfter(end int64) bool {
 	h := e.head
-	active := len(h.samples) == 0 || h.bufferedKnown && end < h.bufferedMin
-	frozen := len(e.flushing) == 0 && len(e.flushingNext) == 0 || h.detachedKnown && end < h.detachedMin
+	active := h.sampleSeriesCount() == 0 || h.bufferedKnown && end < h.bufferedMin
+	frozen := !e.hasDetachedSamples() || h.detachedKnown && end < h.detachedMin
 	// Recent buffers preserve arrival order, so recentMin is not a safe pruning bound.
 	return active && frozen && len(e.recent) == 0
 }
@@ -165,7 +165,7 @@ func (e *Engine) diskHeadSelectionBytes(ids []signal.SeriesID, withIdentity, cou
 			n = buildbudget.Add(n, materialized)
 		}
 		if !countOnly {
-			for _, buf := range [3]*sampleBuf{e.head.samples[id], e.flushing[id], e.flushingNext[id]} {
+			for _, buf := range e.bufferedSamples(id) {
 				if buf != nil {
 					n = buildbudget.Add(n, buildbudget.Mul(int64(len(buf.ts)), 32))
 				}

@@ -2560,6 +2560,8 @@ The writer reuses bounded scratch for exact comparison with a staged descriptor.
 Standalone assigned-ID engines can build two frozen generations concurrently
 with or without a WAL. They rotate under the exclusive writer gate and publish
 generations in order, while part construction runs outside the gate.
+Retained registries address sample buffers through generation-local ordinal pages.
+Frozen generations keep stable ordinal lists for readers, and builders sort a workspace copy.
 Native batches with shared immutable point attributes can supply ordered series
 runs. Once a point stages the requested identity, later points in the run reuse
 its accumulator and still apply their individual admission rules.

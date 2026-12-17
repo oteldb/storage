@@ -97,7 +97,7 @@ func (e *Engine) streamHeadSerial(
 	if len(input) > 0 {
 		b.input = input[0]
 	}
-	capacity := min(len(samples), max(1, int(b.target/1024)))
+	capacity := min(b.sampleSeriesCount(samples), max(1, int(b.target/1024)))
 	buffers := buildbudget.Mul(int64(capacity), memsize.Of[headRunEntry]()+memsize.Of[uint32]())
 	b.reservationFloor = b.target
 	if backend.StreamsWrites(e.cfg.Backend) {
@@ -122,14 +122,9 @@ func (e *Engine) streamHeadSerial(
 		}
 	}()
 
-	expected := 0
-	for _, buf := range samples {
-		expected += len(buf.ts)
-	}
-	if b.input != nil {
-		for _, buf := range b.input.following {
-			expected += len(buf.ts)
-		}
+	expected := b.expectedSampleRows(samples)
+	if b.input != nil && b.input.following != nil {
+		expected += int(b.input.following.head.bytes / SampleBytes)
 	}
 	reserveOrder := func(bytes int64) error {
 		if needed := max(b.reservationFloor, buildbudget.Add(b.baseBytes(), bytes)); needed > b.reserved {
@@ -146,7 +141,7 @@ func (e *Engine) streamHeadSerial(
 		return nil, 0, err
 	}
 	if err := walkIdentityOrder(ctx, order.view, order.runs, func(id signal.SeriesID, ref uint32) error {
-		buf := samples[id]
+		buf := order.sampleBuffer(samples, ref)
 		if buf == nil || len(buf.ts) == 0 {
 			return nil
 		}
@@ -172,10 +167,28 @@ func (e *Engine) streamHeadSerial(
 }
 
 func (b *headPartBuilder) followingBuffer(id signal.SeriesID) *sampleBuf {
-	if b.input == nil {
+	if b.input == nil || b.input.following == nil {
 		return nil
 	}
-	return b.input.following[id]
+	return b.input.following.sampleBuffer(id)
+}
+
+func (b *headPartBuilder) sampleSeriesCount(samples map[signal.SeriesID]*sampleBuf) int {
+	if samples == nil && b.input != nil {
+		return b.input.seriesCount
+	}
+	return len(samples)
+}
+
+func (b *headPartBuilder) expectedSampleRows(samples map[signal.SeriesID]*sampleBuf) int {
+	if samples == nil && b.input != nil && b.input.frozen != nil {
+		return int(b.input.frozen.bytes / SampleBytes)
+	}
+	expected := 0
+	for _, buf := range samples {
+		expected += len(buf.ts)
+	}
+	return expected
 }
 
 func (b *headPartBuilder) baseBytes() int64 {

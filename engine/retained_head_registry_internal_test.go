@@ -154,19 +154,56 @@ func TestRetainedRegistryPublishesTwoFrozenGenerations(t *testing.T) {
 	require.Len(t, e.pressureGenerations, 2)
 	for _, g := range e.pressureGenerations {
 		require.NotNil(t, g.registry)
+		require.Nil(t, g.head.samples)
 	}
+	require.Nil(t, e.head.samples)
+	fresh := benchSeries(2)
+	accepted, err := e.Append(fresh, 300, 300)
+	require.NoError(t, err)
+	require.True(t, accepted)
+
+	window := fetch.Request{Start: 100, End: 300}
+	it, err := e.Fetch(ctx, window)
+	require.NoError(t, err)
+	batches, err := fetch.Drain(ctx, it)
+	require.NoError(t, err)
+	require.Len(t, batches, 2)
+	for _, batch := range batches {
+		if batch.ID == series.Hash() {
+			require.Equal(t, []int64{100, 200}, batch.Timestamps)
+		} else {
+			require.Equal(t, fresh.Hash(), batch.ID)
+			require.Equal(t, []int64{300}, batch.Timestamps)
+		}
+	}
+	values, err := e.LabelValues(ctx, window, []byte("instance"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"1", "2"}, values)
+	counts, err := e.CountGrid(ctx, window, fetch.WindowGrid{Start: 100, Step: 100, Width: 1, NumSteps: 3}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []int{1, 1, 1}, counts[""])
 
 	require.NoError(t, e.Flush(ctx))
 	require.Empty(t, e.pressureGenerations)
-	require.Equal(t, 2, e.PartCount())
+	require.Equal(t, 3, e.PartCount())
 	require.Zero(t, e.HeadSampleCount())
 
-	it, err := e.Fetch(ctx, fetch.Request{Start: 100, End: 200})
+	it, err = e.Fetch(ctx, fetch.Request{Start: 100, End: 200})
 	require.NoError(t, err)
-	batches, err := fetch.Drain(ctx, it)
+	batches, err = fetch.Drain(ctx, it)
 	require.NoError(t, err)
 	require.Len(t, batches, 1)
 	require.Equal(t, []int64{100, 200}, batches[0].Timestamps)
 	require.Equal(t, []float64{100, 200}, batches[0].Values)
+
+	accepted, err = e.Append(fresh, 400, 400)
+	require.NoError(t, err)
+	require.True(t, accepted)
+	e.mu.Lock()
+	e.compactDiskHeadLocked()
+	e.mu.Unlock()
+	require.Equal(t, 1, e.head.series.Len())
+	require.Nil(t, e.head.samples)
+	require.Equal(t, []int64{400}, headTS(e.head, fresh))
 	require.NoError(t, e.Close(ctx))
 }

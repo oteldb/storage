@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"iter"
+
 	"github.com/oteldb/storage/signal"
 )
 
@@ -20,7 +22,7 @@ import (
 // populateRecent merges the just-flushed detached buffers into the recent tier (retaining samples
 // within the window) and trims everything older, recomputing the tier's min timestamp. Caller holds
 // e.mu.
-func (e *Engine) populateRecent(detached map[signal.SeriesID]*sampleBuf) {
+func (e *Engine) populateRecent(detached iter.Seq2[signal.SeriesID, *sampleBuf]) {
 	cutoff := e.head.newest - e.cfg.RecentWindow
 	if e.head.newest == 0 { // no samples seen yet ⇒ keep everything this flush
 		cutoff = 0

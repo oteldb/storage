@@ -460,7 +460,7 @@ func TestPressureGenerationsResetDrainsOwners(t *testing.T) {
 		require.Empty(t, e.pressureGenerations)
 		require.Nil(t, e.head.frozen)
 		require.Nil(t, e.flushing)
-		require.Nil(t, e.flushingNext)
+		require.Empty(t, e.pressureGenerations)
 		require.Zero(t, e.PartCount())
 		require.Zero(t, e.HeadBytes())
 		require.NoError(t, e.Close(t.Context()))

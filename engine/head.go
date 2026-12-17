@@ -751,14 +751,6 @@ func drain(p postings.Postings) []signal.SeriesID {
 	return out
 }
 
-// batch builds a fetch batch for series id within [start, end], or nil if it has no
-// samples in the window.
-func (h *head) batch(id signal.SeriesID, start, end int64, e *Engine) *fetch.Batch {
-	s, _ := h.getIdentity(id)
-
-	return bufBatch(h.samples[id], id, s, start, end, e)
-}
-
 // bufBatch builds a fetch batch from one sample buffer within [start, end] (with the given identity),
 // or nil if buf is nil or has no samples in the window. Used for both the live head and the buffers a
 // flush has detached but not yet published as a part. When e is non-nil the per-series ts/value

@@ -71,7 +71,7 @@ func replayedHead(t *testing.T, fsys *faultfs.FS) *head {
 }
 
 func headTS(h *head, s signal.Series) []int64 {
-	if buf := h.samples[s.Hash()]; buf != nil {
+	if buf := h.sampleBuffer(s.Hash()); buf != nil {
 		return buf.ts
 	}
 

@@ -39,6 +39,7 @@ func TestAssignedRetainedRegistryAcrossCheckpoint(t *testing.T) {
 	key := assignedKey(signal.MetricFingerprint(s.AppendHashInput(nil)))
 	ref, exists := registry.Ref(key)
 	require.True(t, exists)
+	require.Nil(t, e.head.samples)
 
 	require.NoError(t, e.Flush(ctx))
 	require.Same(t, registry, e.head.series)
@@ -72,6 +73,7 @@ func TestAssignedRetainedRegistryAcrossCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, batches, 1)
 	require.True(t, recovered.head.series.Has(key))
+	require.Nil(t, recovered.head.samples)
 	require.Equal(t, s.Hash(), batches[0].ID)
 	require.Equal(t, []int64{100, 200, 210}, batches[0].Timestamps)
 	require.Equal(t, []float64{1, 3, 4}, batches[0].Values)
