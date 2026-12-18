@@ -23,6 +23,7 @@ func (h *head) swapGenerationIdentity(other *head) {
 	h.valueScratch, other.valueScratch = other.valueScratch, h.valueScratch
 	h.encodedRefs, other.encodedRefs = other.encodedRefs, h.encodedRefs
 	h.descriptorProofs, other.descriptorProofs = other.descriptorProofs, h.descriptorProofs
+	h.replicaBindings, other.replicaBindings = other.replicaBindings, h.replicaBindings
 	h.replicaRetired, other.replicaRetired = other.replicaRetired, h.replicaRetired
 	h.maxEncodedDescriptor, other.maxEncodedDescriptor = other.maxEncodedDescriptor, h.maxEncodedDescriptor
 	h.stateRefs, other.stateRefs = other.stateRefs, h.stateRefs

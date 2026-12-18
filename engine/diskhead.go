@@ -385,6 +385,7 @@ func (e *Engine) compactDiskHeadLocked() {
 	h.nonStringLabels, h.stateRefs, h.slots = next.nonStringLabels, next.stateRefs, next.slots
 	h.valueScratch = next.valueScratch
 	h.descriptorProofs = descriptorProofs{}
+	h.replicaBindings = replicaBindingProofs{}
 	h.registryAtRotation = 0
 	h.replicaRetired = replicaRetiredIdentities{}
 	if h.samples == nil {
