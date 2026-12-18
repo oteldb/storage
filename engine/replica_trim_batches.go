@@ -62,20 +62,7 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 			break
 		}
 		err := e.mu.WithWriters(func() error {
-			for i := range work {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				item := &work[i]
-				proofs := orderReplicaProofRows(rows[item.offset : item.offset+item.rowCount])
-				item.proofCount = len(proofs)
-				ok, err := proveReplicaTrim(ctx, parts, item.id, proofs, &readers)
-				if err != nil {
-					return errors.Wrap(err, "prove replica sample coverage")
-				}
-				item.supported = ok
-			}
-			return nil
+			return proveReplicaTrimBatch(ctx, parts, rows, work, &readers)
 		})
 		if valid() {
 			h.applyReplicaTrimBatch(rows, work)
@@ -86,6 +73,29 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 		}
 	}
 	return rebuild || !valid(), nil
+}
+
+func proveReplicaTrimBatch(
+	ctx context.Context,
+	parts []*part,
+	rows []replicaSampleProof,
+	work []replicaTrimWork,
+	readers *replicaTrimReaders,
+) error {
+	for i := range work {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		item := &work[i]
+		proofs := orderReplicaProofRows(rows[item.offset : item.offset+item.rowCount])
+		item.proofCount = len(proofs)
+		ok, err := proveReplicaTrim(ctx, parts, item.id, proofs, readers)
+		if err != nil {
+			return errors.Wrap(err, "prove replica sample coverage")
+		}
+		item.supported = ok
+	}
+	return nil
 }
 
 func captureReplicaTrimBatch(h *head, rows []replicaSampleProof, work []replicaTrimWork, start, end int,

@@ -357,7 +357,11 @@ immutable parts with the gate released. Catalog ownership keeps those parts pinn
 rechecks the ownership term and skips buffers changed by concurrent writes. Disk replica refresh
 reuses the historical cache after verifying the same catalog and readable part handles. Exact
 trim keeps the membership union because each removed series already has durable coverage.
-Cleanup of identity-only head entries or loss of the validated state still requires a recount.
+Ordinary refreshes of separate-series replicas adjust the distinct count from added and removed part IDs.
+Existing part indexes are probed for overlap only when a changed ID cannot be accounted for by the head.
+Resident watermarks advance from new parts, and an unchanged catalog reuses the existing state.
+History cache entries are reset when parts change. Missing old metadata, identity-only cleanup, or a stale
+membership Bloom falls back to recounting the new readable catalog. Explicit read-only loads use a full recount.
 Disk replica refresh releases an empty sample arena immediately. Once cumulative trimmed bytes
 reach half the remaining head bytes, survivors move into a fresh arena and buffer map before old
 pages return to the recycler. This also runs after partial proof errors, so one retained OOO row
