@@ -137,6 +137,7 @@ func (d *MetricDictionary) PostingIndex() (*Index, error) {
 // MetricDictionaryReader borrows an immutable run with reusable lookup cursors.
 type MetricDictionaryReader struct {
 	ids, aliases *Cursor
+	ordinals     []signal.MetricSeriesID
 }
 
 // Reader opens operation-local cursors. A reader must not be shared by goroutines.
@@ -144,6 +145,11 @@ func (d *MetricDictionary) Reader(ctx context.Context) *MetricDictionaryReader {
 	ids := d.table.Cursor(ctx)
 	ids.metricRadix = d.radix
 	return &MetricDictionaryReader{ids: ids, aliases: d.table.Cursor(ctx)}
+}
+
+// UseOrdinals borrows validated ID column values in this run's ordinal order.
+func (r *MetricDictionaryReader) UseOrdinals(ids []signal.MetricSeriesID) {
+	r.ordinals = ids
 }
 
 // StreamPages uses writable page scratch for sequential reads.
