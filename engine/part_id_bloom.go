@@ -89,6 +89,9 @@ func (p *part) mayContainDiskID(id signal.SeriesID) bool {
 func (e *Engine) identityBytesLocked() int64 {
 	n := e.head.identityBytes() + e.seriesIDs.SizeBytes() + e.identityOrder.bytes.Load()
 	n += e.verifiedIdentities.sizeBytes() + e.assignedBindings.sizeBytes()
+	if e.replicaBindings != nil {
+		n += e.replicaBindings.Stats().Bytes
+	}
 	n += int64(cap(e.seriesRetired)) * memsize.Of[bucketindex.SeriesRoot]()
 	for _, root := range e.seriesRetired {
 		n += int64(len(root.Prefix))

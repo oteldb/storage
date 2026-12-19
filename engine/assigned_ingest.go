@@ -354,28 +354,40 @@ func (e *Engine) assignedReplayHandlers(ctx context.Context, h wal.Handlers) wal
 }
 
 func (e *Engine) checkAssignedBinding(ctx context.Context, id signal.MetricSeriesID, raw []byte) error {
-	key := assignedKey(id)
+	fingerprint := signal.MetricFingerprint(raw)
+	if err := e.checkAssignedHeadBinding(assignedKey(id), fingerprint, raw); err != nil {
+		return err
+	}
+	_, err := e.checkAssignedCatalogBinding(ctx, id, fingerprint, raw)
+	return err
+}
+
+func (e *Engine) checkAssignedHeadBinding(key signal.SeriesID, fingerprint signal.MetricSeriesID, raw []byte) error {
 	if _, equal, present := e.matchAssignedIdentity(key, raw); present && !equal {
 		return errors.Wrap(wal.ErrCorrupt, "conflicting assigned metric descriptor")
 	}
-	fingerprint := signal.MetricFingerprint(raw)
 	if prior, _, _ := e.assignedHeadBinding(fingerprint, raw); prior.Lo != 0 && prior != key {
 		return errors.Wrap(wal.ErrCorrupt, "assigned metric descriptor changed ID")
 	}
-	if e.seriesTable != nil {
-		if prior, _, err := e.lookupAssigned(ctx, fingerprint, raw, false); err != nil {
-			return err
-		} else if prior != 0 && prior != id {
-			return errors.Wrap(wal.ErrCorrupt, "published metric descriptor changed ID")
-		}
+	return nil
+}
+
+func (e *Engine) checkAssignedCatalogBinding(ctx context.Context, id, fingerprint signal.MetricSeriesID, raw []byte) (bool, error) {
+	if e.seriesTable == nil {
+		return false, nil
 	}
-	if _, err := e.seriesTable.lookup(ctx, key, func(known []byte) error {
+	prior, _, err := e.lookupAssigned(ctx, fingerprint, raw, false)
+	if err != nil {
+		return false, err
+	}
+	if prior != 0 && prior != id {
+		return false, errors.Wrap(wal.ErrCorrupt, "published metric descriptor changed ID")
+	}
+	found, err := e.seriesTable.lookup(ctx, assignedKey(id), func(known []byte) error {
 		if !bytes.Equal(known, raw) {
 			return errors.Wrap(wal.ErrCorrupt, "assigned metric ID is bound to another descriptor")
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	return nil
+	})
+	return found && prior == id, err
 }
