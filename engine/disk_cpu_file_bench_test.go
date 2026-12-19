@@ -16,7 +16,8 @@ import (
 type cpuFixtureFile struct {
 	*backendfile.File
 
-	bytes atomic.Int64
+	bytes      atomic.Int64
+	beforeRead func(string)
 }
 
 var (
@@ -27,18 +28,27 @@ var (
 )
 
 func (f *cpuFixtureFile) Read(ctx context.Context, key string) ([]byte, error) {
+	if f.beforeRead != nil {
+		f.beforeRead(key)
+	}
 	data, err := f.File.Read(ctx, key)
 	f.bytes.Add(int64(len(data)))
 	return data, err
 }
 
 func (f *cpuFixtureFile) ReadAt(ctx context.Context, key string, off, n int64) ([]byte, error) {
+	if f.beforeRead != nil {
+		f.beforeRead(key)
+	}
 	data, err := f.File.ReadAt(ctx, key, off, n)
 	f.bytes.Add(int64(len(data)))
 	return data, err
 }
 
 func (f *cpuFixtureFile) ReadAtAppend(ctx context.Context, dst []byte, key string, off, n int64) ([]byte, error) {
+	if f.beforeRead != nil {
+		f.beforeRead(key)
+	}
 	data, err := f.File.ReadAtAppend(ctx, dst, key, off, n)
 	f.bytes.Add(int64(len(data) - len(dst)))
 	return data, err
@@ -49,7 +59,7 @@ func (f *cpuFixtureFile) OpenReader(ctx context.Context, key string) (backend.Ob
 	if err != nil || !supported {
 		return r, supported, err
 	}
-	return &cpuFixtureReader{ObjectReader: r, bytes: &f.bytes}, true, nil
+	return &cpuFixtureReader{ObjectReader: r, file: f, key: key}, true, nil
 }
 
 func (f *cpuFixtureFile) Bytes() int64 { return f.bytes.Load() }
@@ -58,18 +68,25 @@ func (f *cpuFixtureFile) Reset()       { f.bytes.Store(0) }
 type cpuFixtureReader struct {
 	backend.ObjectReader
 
-	bytes *atomic.Int64
+	file *cpuFixtureFile
+	key  string
 }
 
 func (r *cpuFixtureReader) ReadAt(dst []byte, off int64) (int, error) {
+	if r.file.beforeRead != nil {
+		r.file.beforeRead(r.key)
+	}
 	n, err := r.ObjectReader.ReadAt(dst, off)
-	r.bytes.Add(int64(n))
+	r.file.bytes.Add(int64(n))
 	return n, err
 }
 
 func (r *cpuFixtureReader) Read(dst []byte) (int, error) {
+	if r.file.beforeRead != nil {
+		r.file.beforeRead(r.key)
+	}
 	n, err := r.ObjectReader.Read(dst)
-	r.bytes.Add(int64(n))
+	r.file.bytes.Add(int64(n))
 	return n, err
 }
 

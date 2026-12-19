@@ -65,7 +65,8 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err e
 		}
 	}()
 	h.replicaTrim.dirty = false
-	rebuild, complete, err := e.trimReplicaBatchesLocked(ctx, parts)
+	ids := e.partLedReplicaTrimIDs(ctx, parts)
+	rebuild, complete, err := e.trimReplicaBatchesLocked(ctx, parts, ids)
 	if canStamp && complete && err == nil && !rebuild && e.head == h && !h.replicaTrim.dirty {
 		h.replicaTrim.remember(e.indexVersion, e.generation.Term, parts)
 	}
