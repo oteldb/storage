@@ -83,12 +83,17 @@ func (e *Engine) assignedHeadBinding(fingerprint signal.MetricSeriesID, raw []by
 func (e *Engine) lookupAssigned(ctx context.Context, fingerprint signal.MetricSeriesID, raw []byte,
 	occupied bool,
 ) (signal.MetricSeriesID, bool, bool, error) {
-	snapshot := e.seriesTable
+	return e.seriesTable.lookupAssigned(ctx, e.assignedBindings, fingerprint, raw, occupied)
+}
+
+func (snapshot *seriesSnapshot) lookupAssigned(
+	ctx context.Context, cache *assignedBindingCache, fingerprint signal.MetricSeriesID, raw []byte, occupied bool,
+) (signal.MetricSeriesID, bool, bool, error) {
 	if snapshot == nil {
 		return 0, occupied, false, nil
 	}
 	lineage := snapshot.membershipLineage()
-	if id := e.assignedBindings.lookup(lineage, fingerprint, raw); id != 0 {
+	if id := cache.lookup(lineage, fingerprint, raw); id != 0 {
 		return id, true, true, nil
 	}
 	for _, root := range snapshot.roots {
@@ -100,7 +105,7 @@ func (e *Engine) lookupAssigned(ctx context.Context, fingerprint signal.MetricSe
 		if err != nil || id != 0 {
 			recoverable := err == nil && root.published.Load()
 			if recoverable {
-				e.assignedBindings.remember(lineage, fingerprint, id, raw)
+				cache.remember(lineage, fingerprint, id, raw)
 			}
 			return id, true, recoverable, err
 		}
@@ -404,17 +409,23 @@ func (e *Engine) checkAssignedHeadBinding(key signal.SeriesID, fingerprint signa
 }
 
 func (e *Engine) checkAssignedCatalogBinding(ctx context.Context, id, fingerprint signal.MetricSeriesID, raw []byte) (bool, error) {
-	if e.seriesTable == nil {
+	return e.seriesTable.checkAssignedBinding(ctx, e.assignedBindings, id, fingerprint, raw)
+}
+
+func (snapshot *seriesSnapshot) checkAssignedBinding(
+	ctx context.Context, cache *assignedBindingCache, id, fingerprint signal.MetricSeriesID, raw []byte,
+) (bool, error) {
+	if snapshot == nil {
 		return false, nil
 	}
-	prior, _, _, err := e.lookupAssigned(ctx, fingerprint, raw, false)
+	prior, _, _, err := snapshot.lookupAssigned(ctx, cache, fingerprint, raw, false)
 	if err != nil {
 		return false, err
 	}
 	if prior != 0 && prior != id {
 		return false, errors.Wrap(wal.ErrCorrupt, "published metric descriptor changed ID")
 	}
-	found, err := e.seriesTable.lookup(ctx, assignedKey(id), func(known []byte) error {
+	found, err := snapshot.lookup(ctx, assignedKey(id), func(known []byte) error {
 		if !bytes.Equal(known, raw) {
 			return errors.Wrap(wal.ErrCorrupt, "assigned metric ID is bound to another descriptor")
 		}

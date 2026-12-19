@@ -4,11 +4,17 @@ package engine
 
 import (
 	"bytes"
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/backend"
+	"github.com/oteldb/storage/backend/bucketindex"
 	backendfile "github.com/oteldb/storage/backend/file"
 	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/replbatch"
@@ -98,6 +104,51 @@ func TestAssignedReplicaReusesVerifiedBinding(t *testing.T) {
 	reads.Reset()
 	require.NoError(t, replica.ApplyReplicatedContext(nextTerm, data))
 	require.Zero(t, reads.Bytes())
+}
+
+func TestAssignedReplicaCatalogProbeAdmitsNewTerm(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stored, incoming := stagedTestSeries("published"), stagedTestSeries("term-2")
+	e, reads := openAssignedReplicaWithHistory(t, []signal.Series{stored}, 0)
+	var sequence replbatch.Sequencer
+	firstTerm, nextTerm := replbatch.WithTag(ctx, sequence.Next(1)), replbatch.WithTag(ctx, sequence.Next(2))
+	firstData := assignedReplicaFrames(t, []signal.Series{stored}, 200)
+	nextData := assignedReplicaFrames(t, []signal.Series{incoming}, 201)
+	started, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	var blocked atomic.Bool
+	reads.beforeRead = func(key string) {
+		if !strings.HasSuffix(key, "/series-index") || !blocked.CompareAndSwap(false, true) {
+			return
+		}
+		close(started)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}
+
+	firstResult := make(chan error, 1)
+	go func() { firstResult <- e.ApplyReplicatedContext(firstTerm, firstData) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("replica did not read the descriptor index")
+	}
+	nextResult := make(chan error, 1)
+	go func() { nextResult <- e.ApplyReplicatedContext(nextTerm, nextData) }()
+	select {
+	case err := <-nextResult:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("new writer waited on the first batch's dictionary read")
+	}
+	release()
+	require.ErrorIs(t, <-firstResult, bucketindex.ErrSuperseded)
+	require.Equal(t, 1, e.HeadSampleCount())
 }
 
 func BenchmarkAssignedReplicaWarmBindings(b *testing.B) {
