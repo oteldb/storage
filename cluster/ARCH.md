@@ -525,6 +525,11 @@ order under the term that froze it. Ownership loss joins the builders and return
 to the head for replica refresh or a later tenure. The WAL checkpoint advances only after publication.
 Backends without bounded reads retain inline descriptors, including the erasure-coding wrapper.
 
+Private metric recovery can discover peers without registering or taking a writer claim. It repairs
+exact descriptor roots from the local committed catalog before replaying a catalog-dependent WAL.
+Repair leaves the catalog and this writer's checkpoint in place. A missing required root keeps
+startup fenced and the journal intact for retry.
+
 ## `partsync` — shared-nothing part replication
 
 `Config.PrivateBackend` declares the backend per-node private (a local disk), so peers cannot read
