@@ -2610,10 +2610,12 @@ share the registry only within a process. Replica trim and failed-generation rec
 ordinal buffers and the accepted rows.
 Retained registries address sample buffers through generation-local ordinal pages.
 Frozen generations keep stable ordinal lists for readers, and builders sort a workspace copy.
-Standalone assigned-ID heads with ordinal generations append unweighted runs of up to four
-samples into timestamp and value slabs. Sparse ordinal pages point to narrow ranges in slabs
-with room for one, two, or four points. A larger run or a non-unit weight moves that series
-to the regular per-series buffer. Retired spans are reusable within their size class.
+Standalone and private-cluster assigned-ID heads with ordinal generations append unweighted
+runs of up to four samples into timestamp and value slabs. A four-byte ordinal entry stores
+the allocation class and live range separately. Replica trim narrows a contiguous range in
+place and moves only surviving points after a hole. It rechecks the exact run contents after
+the writer gate is reacquired. Fully retired slots are reusable within their size class.
+A larger run or a non-unit weight moves that series to the regular per-series buffer.
 Rotation detaches the slab owner along with the ordinal list. Queries copy their selected
 window and builders borrow the frozen ranges directly. Head admission charges slab capacity
 and its directory while counting live sample bytes once.
