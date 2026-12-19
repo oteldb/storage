@@ -36,7 +36,9 @@ type replicaTrimCapture struct {
 }
 
 // trimReplicaBatchesLocked keeps the catalog pinned while exact proofs release the writer gate.
-func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (rebuild, complete bool, err error) {
+func (e *Engine) trimReplicaBatchesLocked(
+	ctx context.Context, parts []*part, candidates []signal.SeriesID,
+) (rebuild, complete bool, err error) {
 	h, term := e.head, e.term()
 	valid := func() bool {
 		return e.head == h && e.term() == term && !e.hasDetachedSamples() && e.diskSeriesCompleteLocked()
@@ -46,7 +48,9 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 	// removes a head-only descriptor without samples, recount the membership.
 	rebuild = h.hasUnprovedEmptyIdentities()
 	count, idAt := view.Len(), view.ID
-	if n := h.sampleSeriesCount(); n <= maxReplicaTrimOrderIDs {
+	if candidates != nil {
+		count, idAt = len(candidates), func(i int) signal.SeriesID { return candidates[i] }
+	} else if n := h.sampleSeriesCount(); n <= maxReplicaTrimOrderIDs {
 		ids := make([]signal.SeriesID, 0, n)
 		for id := range h.sampleRuns {
 			ids = append(ids, id)
