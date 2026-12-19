@@ -360,6 +360,10 @@ trim keeps the membership union because each removed series already has durable 
 An exhaustive pass stamps its surviving samples against the catalog and exact local part handles.
 An unchanged refresh can skip sample proof and still run identity cleanup. Writes, incomplete
 proofs, and replaced part handles require a new pass.
+When the time-overlapping SIDX entries are fewer than the active head series, a bounded
+part-led scan chooses candidate series. The existing all-parts comparison still proves sample
+coverage. A write during candidate discovery invalidates the head's time bound and restores
+head-led selection.
 Ordinary refreshes of separate-series replicas adjust the distinct count from added and removed part IDs.
 Existing part indexes are probed for overlap only when a changed ID cannot be accounted for by the head.
 Resident watermarks advance from new parts, and an unchanged catalog reuses the existing state.
