@@ -863,6 +863,10 @@ func (e *Engine) readIndexLocked(ctx context.Context) (*indexLoad, []string, err
 // adoptLoadLocked makes l the engine's state and lifts the commit fence. It cannot fail, which is
 // what makes a load all-or-nothing. Caller holds e.mu.
 func (e *Engine) adoptLoadLocked(l *indexLoad) {
+	if stamp := &e.head.replicaTrim; len(stamp.parts) != 0 &&
+		(!slices.Equal(stamp.parts, l.parts) || stamp.version != l.version || l.replaced || l.dropped) {
+		stamp.clear()
+	}
 	e.seriesRetired, _ = bucketindex.MergeSeriesRoots(e.seriesRetired, l.ix.RetiredSeriesRoots)
 	oldRoots := e.seriesTable
 	e.seriesTable, l.roots = l.roots, nil
@@ -1129,6 +1133,7 @@ func (e *Engine) RefreshReplica(ctx context.Context) error {
 
 func (e *Engine) refreshReplicaLocked(ctx context.Context) error {
 	if err := e.loadPartsLocked(ctx, loadReplicaRefresh); err != nil {
+		e.head.replicaTrim.clear()
 		return err
 	}
 
