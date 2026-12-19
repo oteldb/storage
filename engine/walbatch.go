@@ -138,7 +138,7 @@ func (b *walBatch) admitWithRef(
 		buffer: state.buffer, priorNewest: newest, hadNewest: seen,
 		identityRef: state.ref, knownRef: state.known, historical: state.historical,
 	}
-	if acc.buffer != nil {
+	if state.hasBuffer() {
 		b.addWithReset(b.start(id, acc), zero, ts, value, sf)
 		return admitted
 	}
@@ -179,7 +179,7 @@ func (b *walBatch) admitOverflow(h *head, ts int64, value, sf float64,
 	a := walSeriesAcc{
 		buffer: state.buffer, priorNewest: state.newest, hadNewest: state.seen,
 		identityRef: state.ref, knownRef: state.known, historical: state.historical,
-		isNew: state.buffer == nil,
+		isNew: !state.hasBuffer(),
 	}
 	if a.isNew {
 		a.register, a.series = !a.knownRef, identity
@@ -466,14 +466,9 @@ func (b *walBatch) apply(h *head) {
 		if !a.knownRef {
 			ref, _ = h.series.Ref(id)
 		}
-		buf := a.buffer
-		if buf == nil {
-			buf = h.bufForRef(id, ref)
-		}
-		h.memory.initColumns(buf, len(buf.ts)+len(a.ts))
-		for i := range a.ts {
-			buf.appendSample(a.ts[i], a.values[i], a.sf[i])
-			h.noteBufferedTS(a.ts[i])
+		h.appendStagedRun(id, ref, a)
+		for _, ts := range a.ts {
+			h.noteBufferedTS(ts)
 		}
 
 		h.grow(int64(len(a.ts)) * SampleBytes)

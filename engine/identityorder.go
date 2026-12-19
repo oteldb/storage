@@ -180,11 +180,11 @@ type detachedIdentityOrder struct {
 	stateRefs []uint32
 }
 
-func (o detachedIdentityOrder) sampleBuffer(samples map[signal.SeriesID]*sampleBuf, ref uint32) *sampleBuf {
+func (o detachedIdentityOrder) sampleRun(samples map[signal.SeriesID]*sampleBuf, ref uint32) headSampleRun {
 	if o.frozen != nil {
-		return o.frozen.buffers.get(o.stateRefs[ref])
+		return o.frozen.buffers.run(o.stateRefs[ref])
 	}
-	return samples[o.view.ID(int(ref))]
+	return headSampleRun{buffer: samples[o.view.ID(int(ref))]}
 }
 
 func (e *Engine) prepareDetachedOrder(ctx context.Context, selected map[signal.SeriesID]*sampleBuf,

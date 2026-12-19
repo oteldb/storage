@@ -8,14 +8,28 @@ import (
 	"github.com/oteldb/storage/signal"
 )
 
-func (h *head) sampleBuffer(id signal.SeriesID) *sampleBuf {
+func (h *head) sampleRun(id signal.SeriesID) headSampleRun {
 	if h.samples != nil {
-		return h.samples[id]
+		return headSampleRun{buffer: h.samples[id]}
 	}
 	if ref, ok := h.series.Ref(id); ok {
-		return h.buffers.get(h.stateRefs[ref])
+		return h.buffers.run(h.stateRefs[ref])
 	}
-	return nil
+	return headSampleRun{}
+}
+
+func (h *head) sampleBuffer(id signal.SeriesID) *sampleBuf {
+	return h.sampleRun(id).ownedBuffer()
+}
+
+// A caller keeping a mutable buffer (for example during rollback) gets a copy of a slab run.
+func (r headSampleRun) ownedBuffer() *sampleBuf {
+	if r.column.page == nil {
+		return r.buffer
+	}
+	view := r.column.view()
+	buf := view.clone()
+	return &buf
 }
 
 func (h *head) sampleSeriesCount() int {
@@ -34,23 +48,23 @@ func (h *head) sampleEntries() iter.Seq2[signal.SeriesID, *sampleBuf] {
 
 func (h *head) ordinalSamples(view series.View, stateRefs, refs []uint32) iter.Seq2[signal.SeriesID, *sampleBuf] {
 	return func(yield func(signal.SeriesID, *sampleBuf) bool) {
-		for _, ref := range refs {
-			if !yield(view.ID(int(ref)), h.buffers.get(stateRefs[ref])) {
+		for id, run := range h.ordinalRuns(view, stateRefs, refs) {
+			if !yield(id, run.ownedBuffer()) {
 				return
 			}
 		}
 	}
 }
 
-func (g *pressureGeneration) sampleBuffer(id signal.SeriesID) *sampleBuf {
+func (g *pressureGeneration) sampleRun(id signal.SeriesID) headSampleRun {
 	if g.head.samples != nil || g.registry == nil {
-		return g.head.sampleBuffer(id)
+		return g.head.sampleRun(id)
 	}
 	r := g.registry
 	if ref, ok := r.index.Ref(id); ok && int(ref) < r.view.Len() {
-		return g.head.buffers.get(r.stateRefs[ref])
+		return g.head.buffers.run(r.stateRefs[ref])
 	}
-	return nil
+	return headSampleRun{}
 }
 
 func (g *pressureGeneration) sampleSeriesCount() int {
@@ -76,28 +90,62 @@ func (e *Engine) hasDetachedSamples() bool {
 
 // bufferedSamples returns the active, oldest frozen, and newest frozen buffers in order.
 // The caller holds the state lock.
-func (e *Engine) bufferedSamples(id signal.SeriesID) [3]*sampleBuf {
-	out := [3]*sampleBuf{e.head.sampleBuffer(id), e.flushing[id]}
+func (e *Engine) bufferedSamples(id signal.SeriesID) [3]sampleBuf {
+	out := [3]sampleBuf{e.head.sampleRun(id).view(), (headSampleRun{buffer: e.flushing[id]}).view()}
 	for i, g := range e.pressureGenerations {
-		out[i+1] = g.sampleBuffer(id)
+		out[i+1] = g.sampleRun(id).view()
 	}
 	return out
 }
 
-func (e *Engine) bufferedSampleEntries(yield func(signal.SeriesID, *sampleBuf) bool) {
-	for id, buf := range e.head.sampleEntries() {
-		if !yield(id, buf) {
+func (h *head) ordinalRuns(view series.View, stateRefs, refs []uint32) iter.Seq2[signal.SeriesID, headSampleRun] {
+	return func(yield func(signal.SeriesID, headSampleRun) bool) {
+		for _, ref := range refs {
+			if !yield(view.ID(int(ref)), h.buffers.run(stateRefs[ref])) {
+				return
+			}
+		}
+	}
+}
+
+func (h *head) sampleRuns(yield func(signal.SeriesID, headSampleRun) bool) {
+	if h.samples == nil {
+		h.ordinalRuns(h.series.View(), h.stateRefs, h.sampleRefs)(yield)
+		return
+	}
+	for id, buf := range h.samples {
+		if !yield(id, headSampleRun{buffer: buf}) {
+			return
+		}
+	}
+}
+
+func (g *pressureGeneration) sampleRuns(yield func(signal.SeriesID, headSampleRun) bool) {
+	switch {
+	case g.head.samples != nil:
+		g.head.sampleRuns(yield)
+	case g.registry != nil:
+		r := g.registry
+		g.head.ordinalRuns(r.view, r.stateRefs, g.sampleRefs)(yield)
+	default:
+		g.head.ordinalRuns(g.head.series.View(), g.head.stateRefs, g.sampleRefs)(yield)
+	}
+}
+
+func (e *Engine) bufferedSampleEntries(yield func(signal.SeriesID, headSampleRun) bool) {
+	for id, run := range e.head.sampleRuns {
+		if !yield(id, run) {
 			return
 		}
 	}
 	for id, buf := range e.flushing {
-		if !yield(id, buf) {
+		if !yield(id, headSampleRun{buffer: buf}) {
 			return
 		}
 	}
 	for _, g := range e.pressureGenerations {
-		for id, buf := range g.sampleEntries() {
-			if !yield(id, buf) {
+		for id, run := range g.sampleRuns {
+			if !yield(id, run) {
 				return
 			}
 		}

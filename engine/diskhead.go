@@ -357,13 +357,21 @@ func (e *Engine) compactDiskHeadLocked() {
 		next.samples = nil
 		next.sampleRefs = []uint32{}
 	}
+	if columns := h.buffers.columns; columns != nil {
+		next.buffers.columns = &headColumns{rows: columns.rows, classes: columns.classes}
+	}
 	view := h.series.View()
 	var attrs signal.Attributes
 	for i := range view.Len() {
 		id := view.ID(i)
 		newest, seen := h.watermark(id)
-		buf := h.sampleBuffer(id)
-		if buf == nil {
+		slot := h.stateRefs[i]
+		loc := h.buffers.columns.location(slot)
+		buf := h.buffers.get(slot)
+		if h.samples != nil {
+			buf = h.samples[id]
+		}
+		if buf == nil && loc == 0 {
 			if seen {
 				h.disk.remember(id, newest)
 			}
@@ -376,7 +384,10 @@ func (e *Engine) compactDiskHeadLocked() {
 		if seen {
 			next.slots.set(next.stateRefs[ref], newest)
 		}
-		if next.samples == nil {
+		if loc != 0 {
+			*next.buffers.columns.ensureLocation(next.stateRefs[ref]) = loc
+			next.sampleRefs = append(next.sampleRefs, ref)
+		} else if next.samples == nil {
 			next.setBuffer(id, ref, buf)
 		}
 	}

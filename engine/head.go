@@ -337,7 +337,7 @@ func (h *head) append(s signal.Series, ts int64, value float64, oooWindow int64)
 	if oooWindow > 0 && state.seen && ts < state.newest-oooWindow {
 		return id, false, false
 	}
-	logSeries = state.buffer == nil
+	logSeries = !state.hasBuffer()
 	ref := state.ref
 	if !state.known {
 		h.register(series.Entry{ID: id, Series: s})
@@ -400,10 +400,10 @@ func (h *head) appendByID(
 				return out, effID, logSeries, s
 			}
 			ref, _ = h.series.Ref(id)
-		} else {
+		} else if !state.hasBuffer() {
 			s = h.series.View().At(int(ref), nil)
 		}
-		logSeries = true
+		logSeries = !state.hasBuffer()
 		buf = h.bufForRef(id, ref)
 	}
 
@@ -460,7 +460,7 @@ func (h *head) appendOverflow(ov signal.Series, ts int64, value, sf float64) (ad
 
 	state := h.seriesState(oid)
 	buf, ref := state.buffer, state.ref
-	logSeries := buf == nil
+	logSeries := !state.hasBuffer()
 	if buf == nil {
 		if !state.known {
 			h.register(series.Entry{ID: oid, Series: ov})

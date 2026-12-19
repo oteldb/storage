@@ -197,11 +197,12 @@ func (e *Engine) captureDiskLabelHead(ctx context.Context, r fetch.Request, c *d
 		return err
 	}
 	e.acquireWindowParts(c.plan, r.Start, r.End, false)
-	for id, buf := range e.bufferedSampleEntries {
+	for id, run := range e.bufferedSampleEntries {
+		buf := run.view()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !bufHasInWindow(buf, r.Start, r.End) {
+		if !bufHasInWindow(&buf, r.Start, r.End) {
 			continue
 		}
 		if s, ok := e.head.getIdentity(id); ok {

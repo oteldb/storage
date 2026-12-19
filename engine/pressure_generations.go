@@ -127,6 +127,9 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 	frozen.bufferedMin, frozen.bufferedKnown, frozen.newest = h.bufferedMin, h.bufferedKnown, h.newest
 	frozen.frozen, h.frozen = h.frozen, frozen
 	h.memory, h.buffers = sampleArena{}, headBuffers{}
+	if frozen.buffers.columns != nil {
+		h.buffers.columns = new(headColumns)
+	}
 	if h.samples != nil {
 		h.samples = make(map[signal.SeriesID]*sampleBuf)
 	}
@@ -429,7 +432,7 @@ func (e *Engine) publishPressureGeneration(ctx context.Context, g *pressureGener
 			return nil, err
 		}
 	}
-	var released [2]sampleArena
+	var released [2]retiredSampleStorage
 	retired := false
 	var catalogAt time.Time
 	var catalogDuration time.Duration
@@ -505,7 +508,17 @@ func (e *Engine) rememberPublishingWatermarks(ctx context.Context, generations [
 	return nil
 }
 
-func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleArena {
+type retiredSampleStorage struct {
+	arena   sampleArena
+	columns *headColumns
+}
+
+func (s *retiredSampleStorage) release() {
+	s.arena.release()
+	s.columns.recycle()
+}
+
+func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) retiredSampleStorage {
 	if e.recentEnabled() {
 		e.populateRecent(g.sampleEntries())
 	}
@@ -516,8 +529,9 @@ func (e *Engine) retirePublishedGenerationLocked(g *pressureGeneration) sampleAr
 			break
 		}
 	}
-	released := g.head.memory
+	released := retiredSampleStorage{arena: g.head.memory, columns: g.head.buffers.columns}
 	g.head.memory = sampleArena{}
+	g.head.buffers = headBuffers{}
 	g.head.buildRetained = 0
 	g.head.samples, g.head.frozen = nil, nil
 	g.head, g.parts, g.paired, g.registry, g.sampleRefs = nil, nil, nil, nil, nil
@@ -566,6 +580,7 @@ func (e *Engine) releasePressureGenerationsLocked() {
 	for _, g := range e.pressureGenerations {
 		closePartReaders(g.parts)
 		g.head.memory.release()
+		g.head.buffers.columns.recycle()
 		g.head.samples, g.head.frozen = nil, nil
 		g.head, g.parts, g.registry = nil, nil, nil
 	}

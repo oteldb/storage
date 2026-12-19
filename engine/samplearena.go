@@ -25,6 +25,25 @@ var (
 	freeSampleHeaders  = make(chan *sampleHeaderPage, sampleFreeHeaderPages)
 )
 
+func takeSampleNumericPage() *sampleNumericPage {
+	select {
+	case p := <-freeSampleNumerics:
+		return p
+	default:
+		return new(sampleNumericPage)
+	}
+}
+
+func recycleSampleNumericPage(p *sampleNumericPage) bool {
+	p.next, p.used = nil, 0
+	select {
+	case freeSampleNumerics <- p:
+		return true
+	default:
+		return false
+	}
+}
+
 // sampleArena owns one head generation's small buffers. A published flush releases it only after
 // removing its frozen buffers under the state lock; read plans already own their window copies.
 type sampleArena struct {
@@ -57,11 +76,7 @@ func (a *sampleArena) columns(n int) ([]int64, []float64) {
 	}
 	p := a.numeric
 	if p == nil || n > len(p.ts)-p.used {
-		select {
-		case p = <-freeSampleNumerics:
-		default:
-			p = &sampleNumericPage{}
-		}
+		p = takeSampleNumericPage()
 		p.next = a.numeric
 		a.numeric = p
 		if a.numericTail == nil {
@@ -115,11 +130,7 @@ func (a *sampleArena) abandon() {
 func (a *sampleArena) release() {
 	for p := a.numeric; p != nil; {
 		next := p.next
-		p.next, p.used = nil, 0
-		select {
-		case freeSampleNumerics <- p:
-		default:
-		}
+		recycleSampleNumericPage(p)
 		p = next
 	}
 	for p := a.headers; p != nil; {

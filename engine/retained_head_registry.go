@@ -21,6 +21,9 @@ func (e *Engine) enableRetainedRegistry() {
 	if e.cfg.SeparateSeries && e.fixedHeadRotation() && e.retainedRegistryLimit() > 0 {
 		e.head.sampleRefs = []uint32{}
 		e.head.samples = nil
+		if e.standaloneAssignedHeads() {
+			e.head.buffers.columns = new(headColumns)
+		}
 	}
 }
 
