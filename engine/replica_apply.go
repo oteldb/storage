@@ -15,10 +15,13 @@ type replicaRun struct {
 }
 
 type replicaPreparation struct {
-	byID        map[signal.SeriesID]int
-	ids         []signal.SeriesID
-	descriptors []signal.Series
-	runs        []replicaRun
+	byID            map[signal.SeriesID]int
+	ids             []signal.SeriesID
+	descriptors     []signal.Series
+	runs            []replicaRun
+	bindings        []preparedReplicaBinding
+	canonical       []byte
+	missingBindings []int
 }
 
 var (
@@ -46,6 +49,12 @@ func releaseReplicaPreparation(p *replicaPreparation) {
 		clear(p.descriptors)
 		clear(p.runs)
 		p.ids, p.descriptors, p.runs = p.ids[:0], p.descriptors[:0], p.runs[:0]
+		p.bindings = p.bindings[:0]
+		p.missingBindings = p.missingBindings[:0]
+		if cap(p.canonical) > maxPreparedFrameBytes {
+			p.canonical = nil
+		}
+		p.canonical = p.canonical[:0]
 		freeReplica <- p
 	}
 	<-replicaPreparations

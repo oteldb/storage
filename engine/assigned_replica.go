@@ -30,37 +30,75 @@ func (e *Engine) applyAssignedReplica(ctx context.Context, data []byte) error {
 	if err := p.prepareAssigned(data); err != nil {
 		return err
 	}
+	p.prepareReplicaBindings()
 	tag, tagged := replbatch.FromContext(ctx)
+	return e.applyCheckedAssignedReplica(ctx, p, tag, tagged)
+}
+
+func (e *Engine) applyCheckedAssignedReplica(ctx context.Context, p *replicaPreparation, tag replbatch.Tag, tagged bool) error {
 	e.mu.LockWriter()
 	defer e.mu.UnlockWriter()
+	for {
+		if err := e.checkReplicaAuthority(ctx, tag, tagged); err != nil {
+			return err
+		}
+		if err := e.flushResidentHeadLocked(); err != nil {
+			return err
+		}
+		if err := e.checkReplicaAuthority(ctx, tag, tagged); err != nil {
+			return err
+		}
+		snapshot, term := e.seriesTable, e.term()
+		if !e.collectUnverifiedReplicaBindings(p, snapshot, tag.Term) {
+			break
+		}
+		if current, err := e.probeReplicaBindings(ctx, p, snapshot, term); current {
+			if err != nil {
+				return err
+			}
+			// A pressure wait before apply can replace the catalog or writer again.
+			if !e.residentHeadOverBudgetLocked() {
+				if err := e.checkReplicaAuthority(ctx, tag, tagged); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	defer e.clearDiskPendingLocked()
+	return e.applyPreparedAssignedReplica(p, tag.Term)
+}
+
+func (e *Engine) checkReplicaAuthority(ctx context.Context, tag replbatch.Tag, tagged bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := e.fenceLocked(); err != nil {
 		return err
 	}
 	if e.cfg.Term != nil && (!tagged || tag.Term < max(e.generation.Term, e.term(), e.assignedReplicaTerm)) {
 		return errors.Wrap(bucketindex.ErrSuperseded, "stale assigned metric replica write")
 	}
-	if err := e.flushResidentHeadLocked(); err != nil {
-		return err
-	}
-	defer e.clearDiskPendingLocked()
-	return e.applyPreparedAssignedReplica(ctx, p, tag.Term)
+	return nil
 }
 
-func (e *Engine) applyPreparedAssignedReplica(ctx context.Context, p *replicaPreparation, term uint64) error {
+func (e *Engine) applyPreparedAssignedReplica(p *replicaPreparation, term uint64) error {
 	defer e.walB.reset()
 	e.preloadAuthoritativeSeriesBatchLocked(p.ids)
 	proofs := &e.head.replicaBindings
 	proofs.begin(e.seriesTable, term)
 	needsProofs := false
-	var raw []byte
 	for _, run := range p.runs {
+		binding := &p.bindings[run.descriptor-1]
 		s := p.descriptors[run.descriptor-1]
-		raw = s.AppendHashInput(raw[:0])
+		raw := p.canonical[binding.start:binding.end]
 		id := signal.MetricSeriesID(run.id.Lo)
-		if !e.head.hasVerifiedReplicaBinding(run.id, raw) {
-			if err := e.checkAssignedReplicaBinding(ctx, id, raw, proofs.lineage, term); err != nil {
+		if !binding.headProof {
+			fingerprint := binding.hash(raw)
+			if err := e.checkAssignedHeadBinding(run.id, fingerprint, raw); err != nil {
 				return err
 			}
+			e.noteAssignedAlias(fingerprint, id)
 			needsProofs = true
 		}
 		if err := e.stageReplicaRun(run.id, s, true, run.ts, run.values, run.weights); err != nil {
@@ -68,6 +106,7 @@ func (e *Engine) applyPreparedAssignedReplica(ctx context.Context, p *replicaPre
 		}
 	}
 	e.walB.apply(e.head)
+	e.rememberReplicaBindings(p, proofs.lineage, term)
 	if needsProofs {
 		for i, id := range e.walB.order {
 			acc := &e.walB.accs[i]
@@ -79,31 +118,6 @@ func (e *Engine) applyPreparedAssignedReplica(ctx context.Context, p *replicaPre
 		}
 	}
 	e.assignedReplicaTerm = max(e.assignedReplicaTerm, term)
-	return nil
-}
-
-func (e *Engine) checkAssignedReplicaBinding(ctx context.Context, id signal.MetricSeriesID, raw []byte, version, term uint64) error {
-	fingerprint := signal.MetricFingerprint(raw)
-	// A cached catalog binding still needs to agree with the live head and this batch.
-	if err := e.checkAssignedHeadBinding(assignedKey(id), fingerprint, raw); err != nil {
-		return err
-	}
-	directory := e.replicaBindings
-	key := signal.SeriesID{Hi: version, Lo: uint64(id)}
-	if directory != nil && version != 0 {
-		if verifiedTerm, found := directory.Get(key, raw); found && verifiedTerm == term {
-			e.noteAssignedAlias(fingerprint, id)
-			return nil
-		}
-	}
-	published, err := e.checkAssignedCatalogBinding(ctx, id, fingerprint, raw)
-	if err != nil {
-		return err
-	}
-	if published && directory != nil && version != 0 {
-		directory.Put(key, raw, term)
-	}
-	e.noteAssignedAlias(fingerprint, id)
 	return nil
 }
 
