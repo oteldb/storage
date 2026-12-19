@@ -38,7 +38,13 @@ func (e *Engine) initializeAssignedCatalog(ctx context.Context, mode loadMode) e
 	if !e.uses64BitMetricIDs() {
 		return nil
 	}
-	if e.metricFeatures&bucketindex.MetricFeatureAssignedIDs == 0 && mode == loadOwner {
+	required := bucketindex.MetricFeatureAssignedIDs
+	if e.cfg.WAL != nil {
+		required |= bucketindex.MetricFeatureAssignedWALReuse
+	}
+	// A local owner can observe a visible catalog rename after a predecessor's
+	// unconfirmed commit. Confirm the capability and this catalog before reuse.
+	if mode == loadOwner && (e.metricFeatures&required != required || e.cfg.WAL != nil) {
 		if err := e.updateIndexLocked(ctx); err != nil {
 			return err
 		}

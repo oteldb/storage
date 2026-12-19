@@ -23,9 +23,11 @@ const (
 	MetricFeatureCompactReferenceWAL
 	// MetricFeatureAssignedIDs enables the stable metric dictionary and WAL format.
 	MetricFeatureAssignedIDs
+	// MetricFeatureAssignedWALReuse allows recovery from the catalog or an earlier segment in the WAL epoch.
+	MetricFeatureAssignedWALReuse
 
 	knownMetricFeatures = MetricFeaturePackedWAL | MetricFeatureSharedSeries | metricFeatureRefHighWater |
-		MetricFeatureCompactReferenceWAL | MetricFeatureAssignedIDs
+		MetricFeatureCompactReferenceWAL | MetricFeatureAssignedIDs | MetricFeatureAssignedWALReuse
 )
 
 // HasSeparateSeries reports whether this catalog uses shared metric descriptors.
@@ -97,6 +99,9 @@ func validateMetricFeatures(ix *Index) error {
 
 func validateAssignedMetricIDs(ix *Index) error {
 	assigned := ix.MetricFeatures&MetricFeatureAssignedIDs != 0
+	if ix.MetricFeatures&MetricFeatureAssignedWALReuse != 0 && !assigned {
+		return errors.Wrap(ErrCorrupt, "assigned WAL reuse requires assigned metric IDs")
+	}
 	if ix.MetricCollisionHighWater != 0 && (!assigned || ix.MetricCollisionHighWater < signal.MetricCollisionBit) {
 		return errors.Wrap(ErrCorrupt, "invalid metric collision high-water mark")
 	}

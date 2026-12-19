@@ -609,7 +609,7 @@ type WAL struct {
 	failing      metric.Int64Gauge
 }
 
-// DescriptorsOmitted accounts for primary WAL descriptors recoverable in the same segment.
+// DescriptorsOmitted accounts for primary WAL registrations already recoverable on this shard.
 func (w *WAL) DescriptorsOmitted(ctx context.Context, n int) {
 	if n > 0 {
 		w.omitted.Add(ctx, int64(n))
@@ -665,7 +665,7 @@ func newWAL(m metric.Meter) (*WAL, error) {
 		assignedSeriesRuns:    b.counter("storage.wal.assigned.series_runs", "Series runs written to the assigned metric WAL", "{run}"),
 
 		references:   b.counter("storage.wal.descriptor_references", "WAL series references to durable metric descriptors", "{frame}"),
-		omitted:      b.counter("storage.wal.descriptors_omitted", "descriptors omitted from the primary WAL within a segment", "{frame}"),
+		omitted:      b.counter("storage.wal.descriptors_omitted", "recoverable registrations omitted from the primary WAL", "{frame}"),
 		packedBlocks: b.counter("storage.wal.packed_blocks", "WAL frames carrying packed singleton references", "{frame}"),
 		written:      b.counter("storage.wal.written", "bytes written to WAL files before checkpointing", "By"),
 		appends:      b.counter("storage.wal.appends", "WAL record-batch appends", "{append}"),

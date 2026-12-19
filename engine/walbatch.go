@@ -46,34 +46,36 @@ type walBatch struct {
 	// first to fill it, as it would had the sample been applied on admission, not once the log returns.
 	first time.Time
 
-	assignedScratch [512]byte // Staged comparison buffer, separate from the incoming descriptor.
-	descriptors     []byte    // Canonical descriptors for first samples referring to the catalog.
-	localFrames     []byte    // Primary WAL frames with same-segment descriptors omitted.
-	frames          bytes.Buffer
-	fw              *wal.Writer
-	walSegment      int
+	assignedScratch      [512]byte // Staged comparison buffer, separate from the incoming descriptor.
+	descriptors          []byte    // Canonical descriptors for first samples referring to the catalog.
+	localFrames          []byte    // Primary WAL frames with same-segment descriptors omitted.
+	frames               bytes.Buffer
+	fw                   *wal.Writer
+	walSegment           int
+	walRegistrationScope uint64
 }
 
 type walSeriesAcc struct {
-	historical        bool
-	encodedHead       bool
-	descriptorRef     bool
-	descriptorLineage uint64
-	rawInDescriptors  bool
-	rawStart, rawSize int
-	isNew             bool // the series starts a buffer, so its identity record is logged
-	register          bool // the identity is not in the head's index yet
-	knownRef          bool
-	series            signal.Series // the identity, set when isNew
-	newest            int64         // the newest admitted timestamp
-	buffer            *sampleBuf
-	priorNewest       int64
-	hadNewest         bool
-	identityRef       uint32
-	ts                []int64
-	values            []float64
-	sf                []float64 // per-sample scale factors (aligned with ts)
-	sampled           bool      // true once any sf != 1 — selects the sf-carrying WAL frame on flush
+	historical         bool
+	encodedHead        bool
+	descriptorRef      bool
+	assignedRegistered bool
+	descriptorLineage  uint64
+	rawInDescriptors   bool
+	rawStart, rawSize  int
+	isNew              bool // the series starts a buffer, so its identity record is logged
+	register           bool // the identity is not in the head's index yet
+	knownRef           bool
+	series             signal.Series // the identity, set when isNew
+	newest             int64         // the newest admitted timestamp
+	buffer             *sampleBuf
+	priorNewest        int64
+	hadNewest          bool
+	identityRef        uint32
+	ts                 []int64
+	values             []float64
+	sf                 []float64 // per-sample scale factors (aligned with ts)
+	sampled            bool      // true once any sf != 1 — selects the sf-carrying WAL frame on flush
 }
 
 func newWALBatch() *walBatch {
@@ -85,9 +87,10 @@ func newWALBatch() *walBatch {
 
 // walAdmissionRef carries a successful identity lookup within one staged write.
 type walAdmissionRef struct {
-	staged   int // Accumulator index plus one, zero if absent.
-	headRef  uint32
-	resident bool // headRef belongs to the active head.
+	descriptorLineage uint64
+	staged            int // Accumulator index plus one, zero if absent.
+	headRef           uint32
+	resident          bool // headRef belongs to the active head.
 }
 
 // admit decides one sample exactly as [head.appendByID] would, as if every sample admitted into b so
@@ -140,6 +143,7 @@ func (b *walBatch) admitWithRef(
 	acc := walSeriesAcc{
 		buffer: state.buffer, priorNewest: newest, hadNewest: seen,
 		identityRef: state.ref, knownRef: state.known, historical: state.historical,
+		descriptorLineage: max(ref.descriptorLineage, state.descriptorLineage),
 	}
 	if acc.buffer != nil {
 		b.addWithReset(b.start(id, acc), zero, ts, value, sf)
@@ -268,6 +272,9 @@ func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 		if e.cfg.WAL != nil {
 			if err := e.cfg.WAL.WriteFrames(b.frames.Bytes()); err != nil {
 				return err
+			}
+			if e.assignedWALReuse() {
+				b.walRegistrationScope = e.cfg.WAL.RegistrationScope()
 			}
 			e.cfg.Obs.WAL.AssignedWrite(context.Background(), b.assignedWAL)
 		}
@@ -486,7 +493,13 @@ func (b *walBatch) apply(h *head) {
 		slot := h.stateRefs[ref]
 		h.slots.set(slot, a.admissionNewest())
 		if b.walSegment != 0 {
-			h.slots.markWALDescriptor(slot, b.walSegment)
+			h.slots.markWALDescriptor(slot, uint64(b.walSegment))
+		}
+		if b.walRegistrationScope != 0 && a.assignedRegistered {
+			h.slots.markWALDescriptor(slot, b.walRegistrationScope)
+		}
+		if a.rawSize == 0 && a.descriptorLineage != 0 {
+			h.descriptorProofs.add(ref, a.descriptorLineage)
 		}
 		h.newest = max(h.newest, a.newest)
 	}
@@ -519,7 +532,7 @@ func (b *walBatch) registerIdentity(h *head, id signal.SeriesID, a *walSeriesAcc
 func (b *walBatch) reset() {
 	b.lookupErr = nil
 	b.descriptors = b.descriptors[:0]
-	b.walSegment = 0
+	b.walSegment, b.walRegistrationScope = 0, 0
 	if cap(b.localFrames) > maxPreparedFrameBytes {
 		b.localFrames = nil
 	}

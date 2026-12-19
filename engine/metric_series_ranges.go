@@ -72,6 +72,11 @@ func (e *Engine) prepareCatalogSeriesRoots(ctx context.Context, ix *bucketindex.
 			return nil, errors.Wrapf(bucketindex.ErrCorrupt, "metric series range count for %q", root.binding.Prefix)
 		}
 	}
+	for _, root := range roots.roots {
+		if slices.Contains(ix.SeriesRoots, root.binding) {
+			root.published.Store(true)
+		}
+	}
 	return roots, nil
 }
 

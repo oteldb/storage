@@ -151,6 +151,24 @@ the newest four copies are kept, so a disk that keeps corrupting the log cannot 
 and `Replay` of a single payload is always strict: a replica must reject a damaged replication payload
 rather than diverge from its primary.
 
+## Assigned metric bindings
+
+Every replayable sample resolves to one exact binding through a preceding
+replayable registration or the committed catalog. Assigned metric replay fails
+on a surviving sample with a missing or conflicting binding. The catalog
+capability for registration reuse fences older readers.
+
+`RegistrationScope` lets the writer reuse a registration through healthy segment
+rotation within the same WAL epoch. Rotation syncs the defining file before
+opening the dependent file. The scope changes at a seal, checkpoint, failure
+with uncertain durability, or owner handoff. The configured sync policy still
+governs writes within the current file.
+
+A checkpoint skips old epochs even if their segment files remain on disk.
+References in later epochs therefore need a new definition or a confirmed
+catalog binding. Private clustered WALs keep their definitions in each epoch so
+startup can replay the suffix while descriptor repair is pending.
+
 `FuzzCrashDurability` holds all of this to what the writer acknowledges. It drives a writer on `faultfs`
 through writes, batched writes, syncs, seals, checkpoints and clean restarts, and injects filesystem
 faults, process deaths and power cuts, including partway through a recovery. Every recovery must open
