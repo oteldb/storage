@@ -116,6 +116,8 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 		epoch = max(epoch, e.pressureGenerations[n-1].epoch+1)
 	}
 	h := e.head
+	h.replicaTrim.clear()
+	h.replicaTrim.dirty = true
 	frozen := newHeadWithContexts(e.cfg.SeriesContexts, e.cfg.SeriesTemplates)
 	registry := e.freezeGenerationRegistry(frozen)
 	refs := h.sampleRefs

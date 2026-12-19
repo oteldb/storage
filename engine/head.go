@@ -54,6 +54,7 @@ type head struct {
 	memory, frozenMemory sampleArena
 	replicaTrimmedBytes  int64
 	replicaRetired       replicaRetiredIdentities
+	replicaTrim          replicaTrimStamp
 
 	bytes         int64 // active buffered sample bytes (SampleBytes each)
 	detachedBytes int64 // resident samples held by the single in-flight flush
@@ -66,6 +67,7 @@ type head struct {
 // grow accounts n newly buffered bytes, stamping the head's start when it takes its first bytes
 // since the last flush.
 func (h *head) grow(n int64) {
+	h.replicaTrim.dirty = true
 	if h.bytes == 0 {
 		h.since = time.Now()
 	}
@@ -489,6 +491,7 @@ func (h *head) appendOverflow(ov signal.Series, ts int64, value, sf float64) (ad
 // is legal under its own out-of-order bound and durable nowhere yet — invisible until the owner's
 // next flush, and lost outright if this replica is promoted first.
 func (h *head) trimBelowCovered(covered map[signal.SeriesID]int64) {
+	h.replicaTrim.dirty = true
 	for id, buf := range h.samples {
 		t, ok := covered[id]
 		if !ok {
@@ -819,6 +822,8 @@ func (h *head) detach() (map[signal.SeriesID]*sampleBuf, int64, time.Time) {
 	}
 
 	detached, bytes, since := h.samples, h.bytes, h.since
+	h.replicaTrim.clear()
+	h.replicaTrim.dirty = true
 	h.frozenMemory, h.memory = h.memory, sampleArena{}
 	h.replicaTrimmedBytes = 0
 	h.samples = make(map[signal.SeriesID]*sampleBuf)
