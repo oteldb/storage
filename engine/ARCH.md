@@ -361,6 +361,11 @@ immutable parts with the gate released. Catalog ownership keeps those parts pinn
 rechecks the ownership term and skips buffers changed by concurrent writes. Disk replica refresh
 reuses the historical cache after verifying the same catalog and readable part handles. Exact
 trim keeps the membership union because each removed series already has durable coverage.
+Private assigned replicas can own the initial numeric buffers of a batch in one slab. A lossless
+pressure flush records the exact accepted sequence range and batch digests beside its output.
+Replica retirement requires the adopted catalog and all bound output parts locally. A whole slab
+can be freed while a newer batch stays buffered. Missing or potentially conflicting coverage
+uses exact verification.
 Ordinary refreshes of separate-series replicas adjust the distinct count from added and removed part IDs.
 Existing part indexes are probed for overlap only when a changed ID cannot be accounted for by the head.
 Resident watermarks advance from new parts, and an unchanged catalog reuses the existing state.

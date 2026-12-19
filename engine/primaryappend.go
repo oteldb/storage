@@ -186,6 +186,9 @@ func (e *Engine) applyPrimaryLocked(ctx context.Context, limits AppendLimits, ta
 	batch.apply(e.head)
 	if tag != nil && result.Accepted > 0 && e.term() == term {
 		*tag = e.primaryBatches.Next(term)
+		if e.cfg.ReplicaBatchCoverage && e.twoPressureGenerations() && tag.Term != 0 {
+			e.head.primaryCovered.record(*tag, batch.frames.Bytes(), result.Accepted)
+		}
 	}
 	if !wire {
 		return nil, result, nil

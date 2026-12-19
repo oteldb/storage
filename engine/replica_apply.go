@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"crypto/sha256"
+
 	"github.com/go-faster/errors"
 
 	"github.com/oteldb/storage/signal"
@@ -22,6 +24,7 @@ type replicaPreparation struct {
 	bindings        []preparedReplicaBinding
 	canonical       []byte
 	missingBindings []int
+	batchDigest     [sha256.Size]byte
 }
 
 var (

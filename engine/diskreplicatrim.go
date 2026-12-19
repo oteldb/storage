@@ -33,6 +33,10 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err e
 	}
 	parts := e.readablePartsLocked()
 	h := e.head
+	if e.retireReplicaBatchSlabsLocked(ctx, parts) && h.bytes == 0 && !h.hasUnprovedEmptyIdentities() {
+		return false, nil
+	}
+	h = e.head
 	// The buffered minimum stays conservative after trimming. Keep the cleanup
 	// path if the head also holds identities without sample buffers.
 	if h.bufferedKnown && !h.hasUnprovedEmptyIdentities() {

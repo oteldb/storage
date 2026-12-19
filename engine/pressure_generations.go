@@ -124,6 +124,8 @@ func (e *Engine) freezePressureGenerationLocked(ctx context.Context) error {
 	}
 	frozen.samples, frozen.memory, frozen.buffers = h.samples, h.memory, h.buffers
 	frozen.bytes, frozen.since = h.bytes, h.since
+	frozen.primaryCovered, h.primaryCovered = h.primaryCovered, primaryReplicaCoverage{}
+	h.replicaSlabs = replicaBatchSlabs{}
 	frozen.bufferedMin, frozen.bufferedKnown, frozen.newest = h.bufferedMin, h.bufferedKnown, h.newest
 	frozen.frozen, h.frozen = h.frozen, frozen
 	h.memory, h.buffers = sampleArena{}, headBuffers{}
@@ -614,6 +616,9 @@ func (e *Engine) buildFrozenGeneration(ctx context.Context, g *pressureGeneratio
 		input.index, input.proofs, input.registry = r.index, r.proofs, r
 	}
 	parts, rows, err := e.streamHead(ctx, g.head.samples, input)
+	if err == nil && e.cfg.ReplicaBatchCoverage {
+		e.writeReplicaFlushCoverage(ctx, g, parts, rows)
+	}
 	if err == nil && g.registry != nil {
 		g.registry.buildProof()
 		e.cfg.Obs.Flush.HeadPhase(ctx, "retained_registry_generation", 0)

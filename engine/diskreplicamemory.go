@@ -111,6 +111,7 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool)
 	if !deferIdentities || e.replicaIdentityCleanupDueLocked() {
 		e.compactDiskHeadLocked()
 	}
+	h.replicaSlabs.discardStale(h)
 }
 
 func (h *head) repackReplicaSamples() {

@@ -72,21 +72,22 @@ func sigAttr(sig string) metric.MeasurementOption {
 
 // Flush instruments a head→part flush.
 type Flush struct {
-	total             metric.Int64Counter
-	duration          metric.Float64Histogram
-	rows              metric.Int64Histogram
-	bytes             metric.Int64Counter
-	verified          metric.Int64Counter
-	descriptorRetries metric.Int64Counter
-	reservation       metric.Int64Histogram
-	reservationWait   metric.Float64Histogram
-	headPhase         metric.Float64Histogram
-	outputSeries      metric.Int64Histogram
-	generationStarts  metric.Int64Counter
-	buildWorkers      metric.Int64Histogram
-	buildJobs         metric.Int64Histogram
-	buildFallbacks    metric.Int64Counter
-	buildMemory       metric.Int64Histogram
+	total              metric.Int64Counter
+	duration           metric.Float64Histogram
+	rows               metric.Int64Histogram
+	bytes              metric.Int64Counter
+	verified           metric.Int64Counter
+	descriptorRetries  metric.Int64Counter
+	replicaCoveredRows metric.Int64Counter
+	reservation        metric.Int64Histogram
+	reservationWait    metric.Float64Histogram
+	headPhase          metric.Float64Histogram
+	outputSeries       metric.Int64Histogram
+	generationStarts   metric.Int64Counter
+	buildWorkers       metric.Int64Histogram
+	buildJobs          metric.Int64Histogram
+	buildFallbacks     metric.Int64Counter
+	buildMemory        metric.Int64Histogram
 }
 
 // GenerationStarted records overlapping build attempts, including admission waits.
@@ -125,6 +126,11 @@ func (f *Flush) Reservation(ctx context.Context, phase string, reserved, target 
 // HeadPhase records elapsed time for one bounded phase of metric head ingestion or publication.
 func (f *Flush) HeadPhase(ctx context.Context, phase string, elapsed time.Duration) {
 	f.headPhase.Record(ctx, elapsed.Seconds(), metric.WithAttributes(attribute.String("phase", phase)))
+}
+
+// ReplicaCoveredRows counts replica rows retired by a committed batch coverage proof.
+func (f *Flush) ReplicaCoveredRows(ctx context.Context, rows int64) {
+	f.replicaCoveredRows.Add(ctx, rows)
 }
 
 // OutputSeries records distinct series in each published flush candidate.
@@ -818,12 +824,13 @@ func newEngineInstruments(m metric.Meter) (*Flush, *Merge, *Fetch, error) {
 		buildFallbacks: b.counter("storage.flush.build.fallbacks", "parallel plans retried sequentially", "{attempt}"),
 		buildMemory: b.i64hist("storage.flush.build.memory.bytes", "planned and checked flush working sets", "By",
 			1<<20, 8<<20, 16<<20, 32<<20, 64<<20, 128<<20, 256<<20, 512<<20, 1<<30),
-		verified:          b.counter("storage.series.verification_cache.requests", "shared-series ID membership verification", "{identity}"),
-		descriptorRetries: b.counter("storage.series.descriptor_plan_retries", "stale descriptor delta plans", "{retry}"),
-		total:             b.counter("storage.flush.total", "head flushes to a part", "{flush}"),
-		duration:          b.f64hist("storage.flush.duration", "flush wall time"),
-		rows:              b.i64hist("storage.flush.rows", "rows written per flush", "{row}"),
-		bytes:             b.counter("storage.flush.bytes", "part bytes written by flushes", "By"),
+		verified:           b.counter("storage.series.verification_cache.requests", "shared-series ID membership verification", "{identity}"),
+		descriptorRetries:  b.counter("storage.series.descriptor_plan_retries", "stale descriptor delta plans", "{retry}"),
+		replicaCoveredRows: b.counter("storage.flush.replica_covered_rows", "replica samples retired by published batch coverage", "{sample}"),
+		total:              b.counter("storage.flush.total", "head flushes to a part", "{flush}"),
+		duration:           b.f64hist("storage.flush.duration", "flush wall time"),
+		rows:               b.i64hist("storage.flush.rows", "rows written per flush", "{row}"),
+		bytes:              b.counter("storage.flush.bytes", "part bytes written by flushes", "By"),
 	}
 	merge := &Merge{
 		recordDecision:   b.counter("storage.merge.record.decisions", "Record merge planning and admission decisions", "{attempt}"),
