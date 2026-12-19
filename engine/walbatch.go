@@ -2,7 +2,6 @@ package engine
 
 import (
 	"bytes"
-	"context"
 	"time"
 
 	"github.com/oteldb/storage/backend/bucketindex"
@@ -266,19 +265,7 @@ func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 		return b.lookupErr
 	}
 	if e.uses64BitMetricIDs() {
-		if err := e.encodeAssignedBatch(b, everySeries); err != nil {
-			return err
-		}
-		if e.cfg.WAL != nil {
-			if err := e.cfg.WAL.WriteFrames(b.frames.Bytes()); err != nil {
-				return err
-			}
-			if e.assignedWALReuse() {
-				b.walRegistrationScope = e.cfg.WAL.RegistrationScope()
-			}
-			e.cfg.Obs.WAL.AssignedWrite(context.Background(), b.assignedWAL)
-		}
-		return nil
+		return e.encodeAssignedWriteBatch(b, everySeries)
 	}
 	view := b.encodingView(e.head, everySeries)
 	dictionary := e.compactWALDictionaryLocked(everySeries)
@@ -290,6 +277,24 @@ func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 		return nil
 	}
 	return e.cfg.WAL.WritePackedMetricFrames(b.frames.Bytes(), b.loggedReferences, b.loggedPackedBlocks)
+}
+
+func (e *Engine) encodeAssignedWriteBatch(b *walBatch, everySeries bool) error {
+	if err := e.encodeAssignedBatch(b, everySeries); err != nil {
+		return err
+	}
+	writer := e.cfg.WAL
+	if writer == nil {
+		return nil
+	}
+	if err := writer.WriteFrames(b.frames.Bytes()); err != nil {
+		return err
+	}
+	if e.assignedWALReuse() {
+		b.walRegistrationScope = writer.RegistrationScope()
+	}
+	e.cfg.Obs.WAL.AssignedAppend(b.assignedWAL)
+	return nil
 }
 
 // encodeBatch prepares compact head descriptors without framing unlogged writes.

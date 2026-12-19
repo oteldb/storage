@@ -26,6 +26,13 @@ var assignedWALComponents = [...]metric.AddOption{
 	metric.WithAttributes(attribute.String("component", "sample_framing")),
 }
 
+// AssignedAppend records the local frames for the context-free append API.
+//
+//nolint:contextcheck,nolintlint // The append API has no caller context.
+func (w *WAL) AssignedAppend(batch AssignedWALWrite) {
+	w.AssignedWrite(context.Background(), batch)
+}
+
 // AssignedWrite records the local frames after a successful write.
 func (w *WAL) AssignedWrite(ctx context.Context, batch AssignedWALWrite) {
 	if batch.SeriesRuns == 0 {
