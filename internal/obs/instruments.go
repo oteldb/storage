@@ -590,6 +590,11 @@ func newBackend(m metric.Meter) (*Backend, error) {
 // WAL instruments the write-ahead log. The recording methods use a background context (the WAL
 // writer carries none) and are called at append/fsync/rotation granularity, never per sample.
 type WAL struct {
+	assignedBytes         metric.Int64Counter
+	assignedRegistrations metric.Int64Counter
+	assignedSamples       metric.Int64Counter
+	assignedSeriesRuns    metric.Int64Counter
+
 	references   metric.Int64Counter
 	omitted      metric.Int64Counter
 	packedBlocks metric.Int64Counter
@@ -654,6 +659,11 @@ func (w *WAL) SyncFailed(ctx context.Context, n int64, failing bool) {
 func newWAL(m metric.Meter) (*WAL, error) {
 	b := &imb{m: m}
 	w := &WAL{
+		assignedBytes:         b.counter("storage.wal.assigned.bytes", "Local assigned metric WAL frame bytes by component", "By"),
+		assignedRegistrations: b.counter("storage.wal.assigned.registrations", "Assigned series registrations written locally", "{frame}"),
+		assignedSamples:       b.counter("storage.wal.assigned.samples", "Samples written to the assigned metric WAL", "{sample}"),
+		assignedSeriesRuns:    b.counter("storage.wal.assigned.series_runs", "Series runs written to the assigned metric WAL", "{run}"),
+
 		references:   b.counter("storage.wal.descriptor_references", "WAL series references to durable metric descriptors", "{frame}"),
 		omitted:      b.counter("storage.wal.descriptors_omitted", "descriptors omitted from the primary WAL within a segment", "{frame}"),
 		packedBlocks: b.counter("storage.wal.packed_blocks", "WAL frames carrying packed singleton references", "{frame}"),

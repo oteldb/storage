@@ -2,10 +2,12 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"time"
 
 	"github.com/oteldb/storage/backend/bucketindex"
 	"github.com/oteldb/storage/index/series"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/wal"
 )
@@ -25,11 +27,12 @@ const maxWALIdentityAttributes = 4096
 // starting a buffer) rather than one frame per sample, and it is reused across writes under the engine
 // lock, keeping its buffers' capacity, so a steady-state durable append allocates nothing here.
 type walBatch struct {
-	lookupErr error
-	order     []signal.SeriesID       // series in first-admitted order; order[k] ↔ accs[k]
-	pos       map[signal.SeriesID]int // id → its index in order/accs (for this write only)
-	accs      []walSeriesAcc
-	attrs     signal.Attributes
+	assignedWAL obs.AssignedWALWrite
+	lookupErr   error
+	order       []signal.SeriesID       // series in first-admitted order; order[k] ↔ accs[k]
+	pos         map[signal.SeriesID]int // id → its index in order/accs (for this write only)
+	accs        []walSeriesAcc
+	attrs       signal.Attributes
 
 	// samples is the admitted sample count and registered counts globally new identities; both
 	// are what [head.appendByID] would have added to the head's in-flight bytes and series count.
@@ -263,7 +266,10 @@ func (e *Engine) encodeWriteBatch(b *walBatch, everySeries bool) error {
 			return err
 		}
 		if e.cfg.WAL != nil {
-			return e.cfg.WAL.WriteFrames(b.frames.Bytes())
+			if err := e.cfg.WAL.WriteFrames(b.frames.Bytes()); err != nil {
+				return err
+			}
+			e.cfg.Obs.WAL.AssignedWrite(context.Background(), b.assignedWAL)
 		}
 		return nil
 	}

@@ -851,6 +851,15 @@ lineage. `storage.series.descriptor_plan_retries` counts plans invalidated by a 
 snapshot. Postings spill bytes use the `descriptor_delta` phase for initial files and
 `descriptor_spill_reduce` for intermediate files.
 
+The assigned-ID metric WAL publishes `storage.wal.assigned.bytes{component}` after a
+successful local append. Registration bytes include the canonical `series_identity`,
+assigned ID `binding` and `registration_framing`. Sample frames contribute `series_ref`,
+`timestamp`, `value`, optional `weight` and `sample_framing`, which includes the run count.
+`storage.wal.assigned.registrations`, `.samples` and `.series_runs` count written records,
+points and runs. A run counts its series once within the append. These counters cover the
+local WAL frames after same-segment omission. The replication envelope, WALs for other
+formats or signals, and failed or torn appends use separate accounting.
+
 `storage.ingest.prepared.attempts{outcome=done|pressure|snapshot|work_limit|error}` counts
 parallel preparation attempts. `storage.ingest.prepared.batches{path,reason}` counts completed
 prepared calls, including failures; `.samples{path,reason}` counts only their accepted points.

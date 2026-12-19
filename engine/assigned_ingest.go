@@ -276,6 +276,7 @@ func (e *Engine) assignedOverflowLimits(ctx context.Context, limits AppendLimits
 
 func (e *Engine) encodeAssignedBatch(b *walBatch, wire bool) error {
 	b.resetFrameBuffers()
+	logged := e.cfg.WAL != nil
 	view := b.encodingView(e.head, wire)
 	for i, key := range b.order {
 		id := signal.MetricSeriesID(key.Lo)
@@ -283,7 +284,7 @@ func (e *Engine) encodeAssignedBatch(b *walBatch, wire bool) error {
 		if a.encodedHead {
 			b.stageHeadDescriptor(a)
 		}
-		if !wire && e.cfg.WAL == nil {
+		if !wire && !logged {
 			continue
 		}
 		// The first row in a generation carries its descriptor even if the registry was retained.
@@ -291,9 +292,15 @@ func (e *Engine) encodeAssignedBatch(b *walBatch, wire bool) error {
 			if err := b.writeAssignedRegistration(view, id, a); err != nil {
 				return err
 			}
+			if logged {
+				b.fw.AccountMetricRegistration(&b.assignedWAL)
+			}
 		}
 		if err := b.writeAssignedSamples(id, a); err != nil {
 			return err
+		}
+		if logged {
+			b.fw.AccountMetricSamples(&b.assignedWAL, len(a.ts), a.sampled)
 		}
 	}
 	return nil

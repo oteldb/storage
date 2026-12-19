@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -36,6 +37,7 @@ func (e *Engine) flushPrimaryWALLocked(ctx context.Context, batch *walBatch, wir
 
 func (b *walBatch) resetFrameBuffers() {
 	b.frames.Reset()
+	b.assignedWAL = obs.AssignedWALWrite{}
 	b.descriptors = b.descriptors[:0]
 	b.loggedReferences, b.loggedPackedBlocks = 0, 0
 }
@@ -89,6 +91,9 @@ func (e *Engine) flushAssignedPrimaryWAL(ctx context.Context, b *walBatch, wire 
 			if err := b.writeAssignedRegistration(view, id, a); err != nil {
 				return err
 			}
+			if writer != nil && !known {
+				b.fw.AccountMetricRegistration(&b.assignedWAL)
+			}
 		}
 		if known {
 			omitted++
@@ -99,6 +104,9 @@ func (e *Engine) flushAssignedPrimaryWAL(ctx context.Context, b *walBatch, wire 
 		}
 		if err := b.writeAssignedSamples(id, a); err != nil {
 			return err
+		}
+		if writer != nil {
+			b.fw.AccountMetricSamples(&b.assignedWAL, len(a.ts), a.sampled)
 		}
 	}
 	if writer == nil || b.frames.Len() == 0 {
@@ -113,6 +121,7 @@ func (e *Engine) flushAssignedPrimaryWAL(ctx context.Context, b *walBatch, wire 
 		return err
 	}
 	b.walSegment = writer.Seq()
+	e.cfg.Obs.WAL.AssignedWrite(ctx, b.assignedWAL)
 	e.cfg.Obs.WAL.DescriptorsOmitted(ctx, omitted)
 	return nil
 }
