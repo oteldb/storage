@@ -79,19 +79,26 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool)
 	h.replicaTrimmedBytes += max(before-h.bytes, 0)
 	deferIdentities := !forceIdentities && e.cfg.Term != nil && e.term() == 0 &&
 		(h.bytes > 0 || e.keepWarmReplicaIdentities())
-	for id, buf := range h.sampleEntries() {
-		if len(buf.ts) == 0 {
-			delete(h.samples, id)
-			ref, _ := h.series.Ref(id)
-			if deferIdentities {
-				h.replicaRetired.add(ref)
-			}
-			h.buffers.set(h.stateRefs[ref], nil)
+	for id, run := range h.sampleRuns {
+		if run.rows() != 0 {
+			continue
+		}
+		delete(h.samples, id)
+		ref, _ := h.series.Ref(id)
+		if deferIdentities {
+			h.replicaRetired.add(ref)
+		}
+		slot := h.stateRefs[ref]
+		if run.column.page != nil {
+			h.buffers.columns.remove(slot)
+		} else {
+			h.buffers.set(slot, nil)
 		}
 	}
 	if h.samples == nil {
 		h.sampleRefs = slices.DeleteFunc(h.sampleRefs, func(ref uint32) bool {
-			return h.buffers.get(h.stateRefs[ref]) == nil
+			slot := h.stateRefs[ref]
+			return h.buffers.get(slot) == nil && h.buffers.columns.location(slot) == 0
 		})
 	}
 	if h.bytes == 0 {
@@ -102,7 +109,9 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool)
 		} else {
 			h.sampleRefs = []uint32{}
 		}
-		h.buffers = headBuffers{}
+		columns := h.buffers.columns
+		h.buffers = headBuffers{columns: columns}
+		columns.recycle()
 		h.replicaTrimmedBytes = 0
 		old.release()
 	} else if h.replicaTrimmedBytes >= max(h.bytes/2, SampleBytes) {
@@ -116,11 +125,15 @@ func (e *Engine) finishDiskReplicaTrimLocked(before int64, forceIdentities bool)
 func (h *head) repackReplicaSamples() {
 	var next sampleArena
 	var samples map[signal.SeriesID]*sampleBuf
-	var buffers headBuffers
+	buffers := headBuffers{columns: h.buffers.columns}
 	if h.samples != nil {
 		samples = make(map[signal.SeriesID]*sampleBuf, len(h.samples))
 	}
-	for id, buf := range h.sampleEntries() {
+	for id, run := range h.sampleRuns {
+		buf := run.buffer
+		if buf == nil {
+			continue
+		}
 		copyBuf := next.buffer()
 		next.initColumns(copyBuf, len(buf.ts))
 		copyBuf.ts = append(copyBuf.ts, buf.ts...)
