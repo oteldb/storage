@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/oteldb/storage/cluster/etcd/etcdtest"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
+	"github.com/oteldb/storage/wal"
 )
 
 //nolint:paralleltest // Owns an embedded etcd.
@@ -22,7 +24,7 @@ func TestClusterPrivateDescriptorRecoveryAndHandoff(t *testing.T) {
 	ctx := t.Context()
 	endpoint := etcdtest.Start(t)
 	dirs := map[string]string{"node-a": t.TempDir(), "node-b": t.TempDir()}
-	open := func(id string) (*Storage, *file.File) {
+	openNode := func(id string) (*Storage, *file.File, error) {
 		t.Helper()
 		be, err := file.New(filepath.Join(dirs[id], "parts"))
 		require.NoError(t, err)
@@ -33,6 +35,11 @@ func TestClusterPrivateDescriptorRecoveryAndHandoff(t *testing.T) {
 				RF: 2, PrivateBackend: true,
 			},
 		})
+		return s, be, err
+	}
+	open := func(id string) (*Storage, *file.File) {
+		t.Helper()
+		s, be, err := openNode(id)
 		require.NoError(t, err)
 		return s, be
 	}
@@ -84,11 +91,49 @@ func TestClusterPrivateDescriptorRecoveryAndHandoff(t *testing.T) {
 	require.NoError(t, primary.cluster.close(ctx))
 	crash(t, primary)
 	require.NoError(t, primaryFiles.Delete(ctx, replicaCatalog.SeriesRoots[0].Prefix+"/series-index"))
+	if primary.Uses64BitMetricSeriesIDs() {
+		require.NotZero(t, replicaCatalog.MetricFeatures&bucketindex.MetricFeaturePrivateCatalogWAL)
+		dir := filepath.Join(dirs[leader.ID], "wal", "default", "metrics")
+		var registrations, samples int
+		require.NoError(t, wal.ReplayDirFrom(dir, replicaCatalog.WriterEpoch(leader.ID), wal.Handlers{
+			OnMetricRegistration: func(signal.MetricSeriesID, signal.Series) error {
+				registrations++
+				return nil
+			},
+			OnMetricSamples: func(_ signal.MetricSeriesID, ts []int64, _, _ []float64) error {
+				samples += len(ts)
+				return nil
+			},
+		}))
+		require.Zero(t, registrations, "the retained WAL depends on the committed descriptor")
+		require.Equal(t, 1, samples)
+
+		segments, err := filepath.Glob(filepath.Join(dir, "*.wal"))
+		require.NoError(t, err)
+		require.Len(t, segments, 1)
+		before, err := os.ReadFile(segments[0])
+		require.NoError(t, err)
+
+		manifest := replicaCatalog.SeriesRoots[0].Prefix + "/manifest"
+		exact, err := replicaFiles.Read(ctx, manifest)
+		require.NoError(t, err)
+		require.NoError(t, replicaFiles.Write(ctx, manifest, []byte("wrong root")))
+		partial, _, err := openNode(leader.ID)
+		require.ErrorContains(t, err, "descriptor manifest digest")
+		require.Nil(t, partial)
+		after, err := os.ReadFile(segments[0])
+		require.NoError(t, err)
+		require.Equal(t, before, after, "failed repair preserves the old WAL")
+		membership, err := replica.cluster.client.Get(ctx, cluster.DefaultRoot+"/members/"+leader.ID)
+		require.NoError(t, err)
+		require.Empty(t, membership.Kvs, "failed bootstrap never registers a member")
+		require.NoError(t, replicaFiles.Write(ctx, manifest, exact))
+	}
 	restarted, _ := open(leader.ID)
 	nodes[leader.ID] = restarted
 	recovered, ok := restarted.lookupEngine("default")
 	require.True(t, ok)
-	require.True(t, recovered.IndexFenced())
+	require.Equal(t, !primary.Uses64BitMetricSeriesIDs(), recovered.IndexFenced())
 	require.Equal(t, 1, recovered.HeadSampleCount(), "replay starts after the committed writer epoch")
 	awaitMembership(t, nodes)
 	require.Eventually(t, func() bool {

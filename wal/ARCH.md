@@ -166,8 +166,8 @@ governs writes within the current file.
 
 A checkpoint skips old epochs even if their segment files remain on disk.
 References in later epochs therefore need a new definition or a confirmed
-catalog binding. Private clustered WALs keep their definitions in each epoch so
-startup can replay the suffix while descriptor repair is pending.
+catalog binding. Private clustered WALs may use catalog bindings once the
+private recovery capability commits. Startup then repairs missing roots before replay.
 
 `FuzzCrashDurability` holds all of this to what the writer acknowledges. It drives a writer on `faultfs`
 through writes, batched writes, syncs, seals, checkpoints and clean restarts, and injects filesystem
