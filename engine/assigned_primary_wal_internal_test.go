@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	backendfile "github.com/oteldb/storage/backend/file"
+	"github.com/oteldb/storage/internal/obs/obstest"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/wal"
 )
@@ -25,8 +26,9 @@ func TestAssignedPrimaryWALReusesSameSegmentRegistration(t *testing.T) {
 			dir := t.TempDir()
 			writer, err := wal.Create(dir, 1<<20)
 			require.NoError(t, err)
+			observed, metrics := obstest.New(t)
 			cfg := Config{Backend: be, Prefix: "assigned-primary", DiskSeries: true,
-				SeparateSeries: true, MetricSeriesChunks: true, WAL: writer}
+				SeparateSeries: true, MetricSeriesChunks: true, WAL: writer, Obs: observed}
 			e := New(cfg)
 			require.NoError(t, e.LoadParts(ctx))
 			s := stagedTestSeries("stable")
@@ -72,6 +74,7 @@ func TestAssignedPrimaryWALReusesSameSegmentRegistration(t *testing.T) {
 			segments, err := os.ReadDir(dir)
 			require.NoError(t, err)
 			require.Len(t, segments, 2)
+			var written int64
 			for _, segment := range segments {
 				raw, err := os.ReadFile(filepath.Join(dir, segment.Name()))
 				require.NoError(t, err)
@@ -84,7 +87,19 @@ func TestAssignedPrimaryWALReusesSameSegmentRegistration(t *testing.T) {
 					},
 				}))
 				require.Equal(t, 1, registrations)
+				written += int64(len(raw))
 			}
+			const bytesMetric = "storage.wal.assigned.bytes"
+			require.Equal(t, written, metrics.Counter(bytesMetric))
+			require.EqualValues(t, 2, metrics.Counter("storage.wal.assigned.registrations"))
+			require.EqualValues(t, 4, metrics.Counter("storage.wal.assigned.samples"))
+			require.EqualValues(t, 4, metrics.Counter("storage.wal.assigned.series_runs"))
+			require.EqualValues(t, 2*len(s.AppendHashInput(nil)), metrics.Counter(bytesMetric, "component", "series_identity"))
+			require.EqualValues(t, 2*8, metrics.Counter(bytesMetric, "component", "binding"))
+			require.EqualValues(t, 4*8, metrics.Counter(bytesMetric, "component", "series_ref"))
+			require.EqualValues(t, 4*2, metrics.Counter(bytesMetric, "component", "timestamp"))
+			require.EqualValues(t, 4*8, metrics.Counter(bytesMetric, "component", "value"))
+			require.EqualValues(t, 2, metrics.Counter("storage.wal.descriptors_omitted"))
 			cfg.WAL = nil
 			recovered := New(cfg)
 			require.NoError(t, recovered.LoadParts(ctx))

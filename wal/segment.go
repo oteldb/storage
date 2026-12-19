@@ -30,21 +30,23 @@ const (
 // directory in order ([ReplayDir]) reconstructs the logged state. Not safe for
 // concurrent use.
 type SegmentWriter struct {
-	fsys     vfs.FS // rooted at the segment directory; held for the writer's lifetime
-	dir      string // the rooted directory's name, for log lines only
-	closed   bool   // the directory handle is released; no further segment can be opened
-	maxBytes int
-	seq      int
-	epoch    uint64 // flush generation stamped into new segment names; see [SegmentWriter.SetEpoch]
-	f        vfs.File
-	name     string // the open segment's name: its epoch is the one current when it was opened
-	size     int
-	kept     []keptSegment // closed segments still on disk, ascending by seq
-	keptSize int64
-	w        *Writer
-	sync     bool        // fsync after every framed write (durability vs throughput)
-	metrics  *obs.WAL    // append/fsync/rotation counters; nil ⇒ not metered
-	log      *zap.Logger // segment open/rotate/checkpoint logging; nil ⇒ no-op
+	registrationScope uint64
+	openEpoch         uint64
+	fsys              vfs.FS // rooted at the segment directory; held for the writer's lifetime
+	dir               string // the rooted directory's name, for log lines only
+	closed            bool   // the directory handle is released; no further segment can be opened
+	maxBytes          int
+	seq               int
+	epoch             uint64 // flush generation stamped into new segment names; see [SegmentWriter.SetEpoch]
+	f                 vfs.File
+	name              string // the open segment's name: its epoch is the one current when it was opened
+	size              int
+	kept              []keptSegment // closed segments still on disk, ascending by seq
+	keptSize          int64
+	w                 *Writer
+	sync              bool        // fsync after every framed write (durability vs throughput)
+	metrics           *obs.WAL    // append/fsync/rotation counters; nil ⇒ not metered
+	log               *zap.Logger // segment open/rotate/checkpoint logging; nil ⇒ no-op
 
 	// tornName is the segment a failed write may have left bytes in past its last whole frame, and
 	// tornGood the length of that whole-frame prefix. Empty when no write has failed since the last
@@ -121,7 +123,7 @@ func createFS(fsys vfs.FS, maxBytes int) (*SegmentWriter, error) {
 		return nil, err
 	}
 
-	sw := &SegmentWriter{fsys: fsys, maxBytes: maxBytes, seq: last, epoch: 1}
+	sw := &SegmentWriter{fsys: fsys, maxBytes: maxBytes, seq: last, epoch: 1, registrationScope: 1}
 	for _, k := range kept {
 		sw.keep(k)
 	}
@@ -185,7 +187,29 @@ func (sw *SegmentWriter) SyncOnWrite() bool { return sw.sync }
 // closes the current segment without opening a new one, the next write starts a segment carrying the
 // epoch set here — so each segment self-describes the generation of its records, and
 // [ReplayDirFrom] can skip whole segments already superseded by a flushed part.
-func (sw *SegmentWriter) SetEpoch(epoch uint64) { sw.epoch = epoch }
+func (sw *SegmentWriter) SetEpoch(epoch uint64) {
+	if sw.epoch != epoch {
+		sw.InvalidateRegistrationScope()
+	}
+	sw.epoch = epoch
+}
+
+// RegistrationScope identifies a replayable prefix of this writer's current WAL epoch.
+// It survives healthy segment rotation and changes at seals and uncertain writes.
+// Zero disables reuse when the open file belongs to a different epoch.
+func (sw *SegmentWriter) RegistrationScope() uint64 {
+	if sw.closed || sw.f != nil && sw.openEpoch != sw.epoch {
+		return 0
+	}
+	return sw.registrationScope
+}
+
+// InvalidateRegistrationScope discards prefix witnesses after a change of writer authority.
+func (sw *SegmentWriter) InvalidateRegistrationScope() {
+	if sw.registrationScope != 0 {
+		sw.registrationScope++
+	}
+}
 
 // Seal closes the current segment and stamps subsequent ones with epoch, returning the sequence
 // number it sealed through — the argument [SegmentWriter.CheckpointThrough] takes once the flush of
@@ -197,6 +221,7 @@ func (sw *SegmentWriter) SetEpoch(epoch uint64) { sw.epoch = epoch }
 // watermark the flush is about to commit — so the checkpoint does not delete it and replay does not
 // skip it.
 func (sw *SegmentWriter) Seal(epoch uint64) (int, error) {
+	sw.InvalidateRegistrationScope()
 	if err := sw.heal(); err != nil {
 		return 0, err
 	}
@@ -225,6 +250,7 @@ func (sw *SegmentWriter) Checkpoint() error { return sw.CheckpointThrough(sw.seq
 // call, so even a crash between the part committing and this deletion replays nothing already
 // flushed (exactly-once — the watermark and the part list advance atomically; see [ReplayDirFrom]).
 func (sw *SegmentWriter) CheckpointThrough(obsolete int) error {
+	sw.InvalidateRegistrationScope()
 	if obsolete >= sw.seq {
 		if err := sw.closeSegment(); err != nil { // close the current segment; next write reopens lazily
 			return err
@@ -404,7 +430,12 @@ func (sw *SegmentWriter) WriteRecords(id signal.SeriesID, payload []byte) error 
 // WriteFrames logs a run of records that is **already framed** by a [Writer] — the form the cluster
 // write path builds to replicate the accepted set. It is byte-identical to writing those records one
 // call at a time, without re-encoding them. p must end on a frame boundary; an empty p is a no-op.
-func (sw *SegmentWriter) WriteFrames(p []byte) error {
+func (sw *SegmentWriter) WriteFrames(p []byte) (err error) {
+	defer func() {
+		if err != nil {
+			sw.InvalidateRegistrationScope()
+		}
+	}()
 	if len(p) == 0 {
 		return nil
 	}
@@ -413,7 +444,7 @@ func (sw *SegmentWriter) WriteFrames(p []byte) error {
 		return err
 	}
 
-	_, err := sw.Write(p)
+	_, err = sw.Write(p)
 
 	return sw.afterWrite(err)
 }
@@ -461,7 +492,11 @@ func (sw *SegmentWriter) Sync() error {
 		return nil
 	}
 
-	return sw.syncSegment()
+	err := sw.syncSegment()
+	if err != nil {
+		sw.InvalidateRegistrationScope()
+	}
+	return err
 }
 
 // Close syncs and closes the current segment and releases the writer's handle on the segment
@@ -512,6 +547,9 @@ func (sw *SegmentWriter) closeSegment() error {
 
 	sw.keep(keptSegment{seq: sw.seq, size: int64(sw.size)})
 	sw.f = nil
+	if err != nil {
+		sw.InvalidateRegistrationScope()
+	}
 
 	return err
 }
@@ -621,7 +659,7 @@ func (sw *SegmentWriter) openNext() error {
 		return errors.Wrapf(err, "sync wal dir %q", sw.dir)
 	}
 
-	sw.f, sw.name, sw.size = f, name, 0
+	sw.f, sw.name, sw.size, sw.openEpoch = f, name, 0, sw.epoch
 	sw.logger().Debug("wal segment opened", zap.String("name", name), zap.Int("seq", sw.seq), zap.Uint64("epoch", sw.epoch))
 
 	return nil

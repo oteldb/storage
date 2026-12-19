@@ -10,6 +10,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	"github.com/oteldb/storage/backend/bucketindex"
+	backendfile "github.com/oteldb/storage/backend/file"
 )
 
 type lostResponse struct {
@@ -64,6 +65,56 @@ func TestSaveConfirmsLostResponse(t *testing.T) {
 			assert.NotEqual(t, backend.VersionAbsent, version)
 			_, err = Save(t.Context(), ix, be, "index", backend.VersionAbsent)
 			require.ErrorIs(t, err, bucketindex.ErrConflict)
+		})
+	}
+}
+
+type assignedLostResponse struct {
+	*backendfile.File
+
+	synced  string
+	syncErr error
+}
+
+func (b *assignedLostResponse) CompareAndSwap(ctx context.Context, key string, expected backend.Version,
+	data []byte,
+) (backend.Version, bool, error) {
+	return (lostResponse{Backend: b.File, err: errors.New("lost CAS response")}).CompareAndSwap(ctx, key, expected, data)
+}
+
+func (b *assignedLostResponse) SyncPrefix(ctx context.Context, prefix string) error {
+	b.synced = prefix
+	if b.syncErr != nil {
+		return b.syncErr
+	}
+	return b.File.SyncPrefix(ctx, prefix)
+}
+
+func TestSaveConfirmsDirectoryDurabilityForAssignedWALReuse(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		name := "synced"
+		if fail {
+			name = "sync-fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files, err := backendfile.New(t.TempDir())
+			require.NoError(t, err)
+			be := &assignedLostResponse{File: files}
+			if fail {
+				be.syncErr = errors.New("catalog directory is not durable")
+			}
+			ix := &bucketindex.Index{MetricFeatures: bucketindex.MetricFeatureAssignedIDs | bucketindex.MetricFeatureAssignedWALReuse}
+			version, err := Save(t.Context(), ix, be, "tenant/metrics/index", backend.VersionAbsent)
+			require.Equal(t, "tenant/metrics", be.synced)
+			if fail {
+				require.ErrorIs(t, err, be.syncErr)
+				require.Equal(t, backend.VersionAbsent, version)
+			} else {
+				require.NoError(t, err)
+				require.NotEqual(t, backend.VersionAbsent, version)
+			}
 		})
 	}
 }

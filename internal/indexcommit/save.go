@@ -4,6 +4,7 @@ package indexcommit
 import (
 	"bytes"
 	"context"
+	"path"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -29,6 +30,13 @@ func Save(ctx context.Context, ix *bucketindex.Index, b backend.Backend, key str
 	defer cancel()
 	stored, current, readErr := b.ReadVersioned(confirm, key)
 	if readErr == nil && current != backend.VersionAbsent && bytes.Equal(stored, data) {
+		// With catalog-backed WAL references, a visible rename alone cannot
+		// authorize omission when the CAS may have failed its directory sync.
+		if ix.MetricFeatures&bucketindex.MetricFeatureAssignedWALReuse != 0 {
+			if err := backend.SyncPrefix(confirm, b, path.Dir(key)); err != nil {
+				return backend.VersionAbsent, errors.Wrapf(err, "sync confirmed catalog %q", key)
+			}
+		}
 		return current, nil
 	}
 	return backend.VersionAbsent, errors.Wrapf(err, "commit index %q (outcome unconfirmed)", key)

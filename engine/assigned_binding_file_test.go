@@ -84,7 +84,7 @@ func BenchmarkAssignedHistoricalBinding(b *testing.B) {
 			e.assignedBindings = newAssignedBindingCache(variant.limit)
 			for i := range fixture {
 				item := &fixture[i]
-				id, _, err := e.lookupAssigned(b.Context(), signal.MetricSeriesID(item.id.Lo), item.raw, false)
+				id, _, _, err := e.lookupAssigned(b.Context(), signal.MetricSeriesID(item.id.Lo), item.raw, false)
 				require.NoError(b, err)
 				require.Equal(b, item.id.Lo, uint64(id))
 			}
@@ -93,7 +93,7 @@ func BenchmarkAssignedHistoricalBinding(b *testing.B) {
 			at := 0
 			for b.Loop() {
 				item := &fixture[at]
-				id, _, err := e.lookupAssigned(b.Context(), signal.MetricSeriesID(item.id.Lo), item.raw, false)
+				id, _, _, err := e.lookupAssigned(b.Context(), signal.MetricSeriesID(item.id.Lo), item.raw, false)
 				if err != nil || uint64(id) != item.id.Lo {
 					b.Fatalf("lookup for series %d returned ID %d: %v", at, id, err)
 				}

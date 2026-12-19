@@ -17,11 +17,12 @@ import (
 )
 
 type seriesRootHandle struct {
-	binding bucketindex.SeriesRoot
-	run     *seriestable.Run
-	refs    atomic.Int32
-	token   atomic.Uint64
-	durable bool // Catalog ownership protects assignments to published roots.
+	binding   bucketindex.SeriesRoot
+	run       *seriestable.Run
+	refs      atomic.Int32
+	token     atomic.Uint64
+	published atomic.Bool // Exact root named by a confirmed catalog.
+	durable   bool        // Catalog ownership protects assignments to published roots.
 }
 
 func (h *seriesRootHandle) acquire() { h.refs.Add(1) }

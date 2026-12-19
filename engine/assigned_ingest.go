@@ -29,11 +29,12 @@ func (e *Engine) resolvePreparedAssigned(ctx context.Context, raw []byte, finger
 		return current, ref, nil
 	}
 	var historical signal.MetricSeriesID
+	var recoverable bool
 	var err error
 	if probe == nil {
-		historical, occupied, err = e.lookupAssigned(ctx, fingerprint, raw, occupied)
+		historical, occupied, recoverable, err = e.lookupAssigned(ctx, fingerprint, raw, occupied)
 	} else {
-		historical, occupied, err = probe.id, occupied || probe.occupied, probe.err
+		historical, occupied, recoverable, err = probe.id, occupied || probe.occupied, probe.recoverable, probe.err
 	}
 	if err != nil {
 		return signal.SeriesID{}, walAdmissionRef{}, err
@@ -43,7 +44,11 @@ func (e *Engine) resolvePreparedAssigned(ctx context.Context, raw []byte, finger
 		if _, equal, present := e.matchAssignedIdentity(id, raw); present && !equal {
 			return signal.SeriesID{}, walAdmissionRef{}, errors.Wrap(wal.ErrCorrupt, "historical assigned metric ID conflicts with the head")
 		}
-		return id, walAdmissionRef{}, e.preloadOneDiskSeriesLocked(id)
+		var admission walAdmissionRef
+		if recoverable {
+			admission.descriptorLineage = e.seriesTable.membershipLineage()
+		}
+		return id, admission, e.preloadOneDiskSeriesLocked(id)
 	}
 	if !occupied {
 		id := assignedKey(fingerprint)
@@ -77,14 +82,14 @@ func (e *Engine) assignedHeadBinding(fingerprint signal.MetricSeriesID, raw []by
 
 func (e *Engine) lookupAssigned(ctx context.Context, fingerprint signal.MetricSeriesID, raw []byte,
 	occupied bool,
-) (signal.MetricSeriesID, bool, error) {
+) (signal.MetricSeriesID, bool, bool, error) {
 	snapshot := e.seriesTable
 	if snapshot == nil {
-		return 0, occupied, nil
+		return 0, occupied, false, nil
 	}
 	lineage := snapshot.membershipLineage()
 	if id := e.assignedBindings.lookup(lineage, fingerprint, raw); id != 0 {
-		return id, true, nil
+		return id, true, true, nil
 	}
 	for _, root := range snapshot.roots {
 		if root.run.CollisionHighWater() == 0 && !root.run.MayContainID(assignedKey(fingerprint)) {
@@ -93,14 +98,15 @@ func (e *Engine) lookupAssigned(ctx context.Context, fingerprint signal.MetricSe
 		reader := root.run.MetricReader(ctx)
 		id, taken, err := reader.Probe(fingerprint, raw)
 		if err != nil || id != 0 {
-			if err == nil {
+			recoverable := err == nil && root.published.Load()
+			if recoverable {
 				e.assignedBindings.remember(lineage, fingerprint, id, raw)
 			}
-			return id, true, err
+			return id, true, recoverable, err
 		}
 		occupied = occupied || taken
 	}
-	return 0, occupied, nil
+	return 0, occupied, false, nil
 }
 
 func (e *Engine) matchAssignedIdentity(id signal.SeriesID, raw []byte) (binding walAdmissionRef, equal, present bool) {
@@ -276,24 +282,44 @@ func (e *Engine) assignedOverflowLimits(ctx context.Context, limits AppendLimits
 
 func (e *Engine) encodeAssignedBatch(b *walBatch, wire bool) error {
 	b.resetFrameBuffers()
-	view := b.encodingView(e.head, wire)
+	logged := e.cfg.WAL != nil
+	reuse := logged && e.assignedWALReuse()
+	var scope uint64
+	if reuse {
+		scope = e.cfg.WAL.RegistrationScope()
+	}
+	view := e.head.series.View()
+	if wire {
+		view = b.encodingView(e.head, true)
+	}
 	for i, key := range b.order {
 		id := signal.MetricSeriesID(key.Lo)
 		a := &b.accs[i]
 		if a.encodedHead {
 			b.stageHeadDescriptor(a)
 		}
-		if !wire && e.cfg.WAL == nil {
+		if !wire && !logged {
 			continue
 		}
 		// The first row in a generation carries its descriptor even if the registry was retained.
-		if a.isNew || wire {
+		register := a.isNew || wire
+		if reuse && !wire {
+			register = !e.assignedRegistrationRecoverable(a, scope)
+		}
+		if register {
 			if err := b.writeAssignedRegistration(view, id, a); err != nil {
 				return err
+			}
+			if logged {
+				a.assignedRegistered = true
+				b.fw.AccountMetricRegistration(&b.assignedWAL)
 			}
 		}
 		if err := b.writeAssignedSamples(id, a); err != nil {
 			return err
+		}
+		if logged {
+			b.fw.AccountMetricSamples(&b.assignedWAL, len(a.ts), a.sampled)
 		}
 	}
 	return nil
@@ -343,7 +369,12 @@ func (e *Engine) assignedReplayHandlers(ctx context.Context, h wal.Handlers) wal
 	h.OnMetricSamples = func(id signal.MetricSeriesID, ts []int64, values, weights []float64) error {
 		key := assignedKey(id)
 		if !e.head.series.Has(key) {
-			return errors.Wrap(wal.ErrCorrupt, "unregistered assigned metric samples")
+			if !e.assignedWALReuse() {
+				return errors.Wrap(wal.ErrCorrupt, "unregistered assigned metric samples")
+			}
+			if err := e.replayAssignedCatalogBinding(ctx, id); err != nil {
+				return err
+			}
 		}
 		if weights != nil {
 			return weighted(key, ts, values, weights)
@@ -376,7 +407,7 @@ func (e *Engine) checkAssignedCatalogBinding(ctx context.Context, id, fingerprin
 	if e.seriesTable == nil {
 		return false, nil
 	}
-	prior, _, err := e.lookupAssigned(ctx, fingerprint, raw, false)
+	prior, _, _, err := e.lookupAssigned(ctx, fingerprint, raw, false)
 	if err != nil {
 		return false, err
 	}

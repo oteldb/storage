@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/signal"
 )
 
@@ -36,6 +37,7 @@ func (e *Engine) flushPrimaryWALLocked(ctx context.Context, batch *walBatch, wir
 
 func (b *walBatch) resetFrameBuffers() {
 	b.frames.Reset()
+	b.assignedWAL = obs.AssignedWALWrite{}
 	b.descriptors = b.descriptors[:0]
 	b.loggedReferences, b.loggedPackedBlocks = 0, 0
 }
@@ -51,7 +53,7 @@ func (b *walBatch) encodePrimaryWire(h *head, segment int) ([]byte, int, error) 
 		if err := b.encodeSeriesIdentity(view, true, id, a); err != nil {
 			return nil, 0, err
 		}
-		if segment != 0 && a.knownRef && h.slots.hasWALDescriptor(h.stateRefs[a.identityRef], segment) {
+		if segment != 0 && a.knownRef && h.slots.hasWALDescriptor(h.stateRefs[a.identityRef], uint64(segment)) {
 			b.localFrames = append(b.localFrames, b.frames.Bytes()[start:before]...)
 			start = b.frames.Len()
 			omitted++
@@ -69,9 +71,10 @@ func (b *walBatch) encodePrimaryWire(h *head, segment int) ([]byte, int, error) 
 
 func (e *Engine) flushAssignedPrimaryWAL(ctx context.Context, b *walBatch, wire bool) error {
 	writer := e.cfg.WAL
-	segment := 0
-	if writer != nil {
-		segment = writer.CurrentAppendSegment()
+	reuse := writer != nil && e.assignedWALReuse()
+	var scope uint64
+	if reuse {
+		scope = writer.RegistrationScope()
 	}
 	b.resetFrameBuffers()
 	b.localFrames = b.localFrames[:0]
@@ -83,11 +86,15 @@ func (e *Engine) flushAssignedPrimaryWAL(ctx context.Context, b *walBatch, wire 
 			b.stageHeadDescriptor(a)
 		}
 		id := signal.MetricSeriesID(key.Lo)
-		known := segment != 0 && a.knownRef && e.head.slots.hasWALDescriptor(e.head.stateRefs[a.identityRef], segment)
+		known := reuse && e.assignedRegistrationRecoverable(a, scope)
 		before := b.frames.Len()
 		if wire || !known {
 			if err := b.writeAssignedRegistration(view, id, a); err != nil {
 				return err
+			}
+			if writer != nil && !known {
+				a.assignedRegistered = true
+				b.fw.AccountMetricRegistration(&b.assignedWAL)
 			}
 		}
 		if known {
@@ -99,6 +106,9 @@ func (e *Engine) flushAssignedPrimaryWAL(ctx context.Context, b *walBatch, wire 
 		}
 		if err := b.writeAssignedSamples(id, a); err != nil {
 			return err
+		}
+		if writer != nil {
+			b.fw.AccountMetricSamples(&b.assignedWAL, len(a.ts), a.sampled)
 		}
 	}
 	if writer == nil || b.frames.Len() == 0 {
@@ -112,7 +122,10 @@ func (e *Engine) flushAssignedPrimaryWAL(ctx context.Context, b *walBatch, wire 
 	if err := writer.WriteFrames(local); err != nil {
 		return err
 	}
-	b.walSegment = writer.Seq()
+	if reuse {
+		b.walRegistrationScope = writer.RegistrationScope()
+	}
+	e.cfg.Obs.WAL.AssignedWrite(ctx, b.assignedWAL)
 	e.cfg.Obs.WAL.DescriptorsOmitted(ctx, omitted)
 	return nil
 }

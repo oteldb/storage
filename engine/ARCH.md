@@ -2352,8 +2352,20 @@ Writes can use an in-memory descriptor before its descriptor part is ready. WAL 
 descriptor until a confirmed catalog publication proves that the identity is associated with a
 recoverable root. Publication still requires both numeric and descriptor objects, then advances
 the WAL checkpoint. A retained registry only applies catalog proof bits while it owns the same
-ordinals and the descriptor lineage is current. Assigned WAL entries carry the descriptor for the
-first write to each series in a generation so the prior checkpoint can retire independently.
+ordinals and the descriptor lineage is current.
+
+Every replayable assigned sample resolves to one exact binding through an earlier replayable WAL
+registration or the committed catalog. The catalog feature for assigned WAL reuse must land before
+the writer can omit registrations using these proofs. Replay restores a missing ID from the
+published directory and rejects missing or conflicting descriptors. The writer uses the existing
+resolution result or a confirmed registry proof. Descriptors in a staged or ambiguously published
+root alone cannot authorize an omission.
+
+An uncheckpointed registration covers healthy segment rotations within one WAL epoch. Its
+registry-slot proof is published only after append success. Sealing, a writer term change, or
+an uncertain WAL operation invalidates the scope. Earlier epochs can be skipped by replay even
+when their files are still present. A later epoch therefore needs its own registration or
+confirmed catalog coverage.
 
 A configured standalone rotation target bounds the active generation independently of
 the resident ceiling. Producers can fill the active generation while a frozen build owns
@@ -2395,6 +2407,9 @@ publication advances bindings only across retirements; ordinary flushes retain t
 Existing operations retain old root leases, and pending numeric outputs retain their staged metadata
 leases through failed commits. Numeric membership, never
 metadata-run cardinality, determines active series and coverage; descriptors survive retention.
+Descriptor compaction preserves the full binding union. A future descriptor GC must account for
+WAL dependencies independently of sample time, including bindings referenced across partitions
+and in any recoverable writer's WAL suffix.
 
 Metadata compaction has its own background maintenance turns under shared merge admission.
 It scans up to eight roots by canonical ID, compares raw bytes for duplicate IDs and streams winners
@@ -2410,7 +2425,9 @@ sweeping objects that another owner may still publish. Refresh trims only sample
 parts. Descriptor compaction checks the tenure that selected its inputs before replacing roots.
 Clustered sample parts write paged coverage in SIDX order. The shared S3 writer can
 encode it from the coverage timestamps already buffered for the part.
-Replicated frames and clustered WAL records remain self-contained. A private replica mirrors
+Replica wire frames remain self-contained. Private clustered WALs use retained registrations
+within their WAL epoch because startup replays the suffix before descriptor repair can finish.
+A private replica mirrors
 descriptor roots with the catalog, and the repair commit publishes reopened roots and sample
 parts together. Recovery uses the local catalog's WAL watermark even when a missing descriptor
 temporarily fences the shard. Engine Reset rejects shared-series dependencies. Existing inline

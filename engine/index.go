@@ -103,6 +103,7 @@ func (e *Engine) commitIndexLocked(ctx context.Context, parts []*part, epoch, st
 // commitOnceLocked makes one conditional write of the index this engine would commit now, reporting
 // whether it landed; a lost race is not an error. Caller holds e.mu.
 func (e *Engine) commitOnceLocked(ctx context.Context, parts []*part, epoch uint64, guarded bool) (bool, error) {
+	publishedRoots := e.seriesTable
 	ix := e.nextIndexLocked(ctx, parts, epoch)
 	if err := e.assignMetricSeriesRangesLocked(ix); err != nil {
 		return false, err
@@ -133,9 +134,12 @@ func (e *Engine) commitOnceLocked(ctx context.Context, parts []*part, epoch uint
 	e.metricRefHighWater = ix.MetricRefHighWater
 	e.metricSeriesRanges = ix.MetricSeriesRanges
 	e.pendingMetricRanges, e.pendingMetricRefMark = nil, 0
-	if e.cfg.PrivateSeriesBackend && e.seriesTable != nil {
-		for _, root := range e.seriesTable.roots {
-			root.durable = true
+	if publishedRoots != nil {
+		for _, root := range publishedRoots.roots {
+			root.published.Store(true)
+			if e.cfg.PrivateSeriesBackend {
+				root.durable = true
+			}
 		}
 	}
 	// Only a commit that landed discharges a want: the obligation is dropped from the engine's own
@@ -367,6 +371,9 @@ func (e *Engine) nextIndexLocked(ctx context.Context, parts []*part, epoch uint6
 	}
 	if e.uses64BitMetricIDs() {
 		ix.MetricFeatures |= bucketindex.MetricFeatureAssignedIDs
+		if e.cfg.WAL != nil {
+			ix.MetricFeatures |= bucketindex.MetricFeatureAssignedWALReuse
+		}
 		ix.MetricCollisionHighWater = signal.MetricSeriesID(e.assignedHighWater.Load())
 		ix.CompactMetricMetadata = false
 	}
@@ -1323,6 +1330,9 @@ func (e *Engine) establishTenureLocked(ctx context.Context) error {
 		return errors.Wrapf(bucketindex.ErrConflict, "establish term %d", term)
 	}
 
+	if e.uses64BitMetricIDs() && e.cfg.WAL != nil {
+		e.cfg.WAL.InvalidateRegistrationScope()
+	}
 	e.established = term
 
 	return nil
