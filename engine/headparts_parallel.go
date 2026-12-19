@@ -166,9 +166,9 @@ func (e *Engine) streamHeadParallel(
 		return nil, 0, err
 	}
 	if err := walkIdentityOrder(ctx, order.view, order.runs, func(_ signal.SeriesID, ref uint32) error {
-		buf := order.sampleBuffer(samples, ref)
-		if buf != nil && len(buf.ts) > 0 {
-			return b.add(ref, buf)
+		run := order.sampleRun(samples, ref)
+		if run.rows() > 0 {
+			return b.addRun(ref, run, 0)
 		}
 		return nil
 	}); err != nil {

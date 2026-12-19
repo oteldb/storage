@@ -321,7 +321,7 @@ func (p *preparedBatch) admit(
 		buffer: state.buffer, priorNewest: newest, hadNewest: seen,
 		identityRef: state.ref, knownRef: state.known, historical: state.historical,
 	}
-	acc.isNew = acc.buffer == nil
+	acc.isNew = !state.hasBuffer()
 	if acc.isNew && !acc.knownRef {
 		if !state.historical && limits.MaxSeries > 0 && h.cardinality()+p.otherPendingSeries+int64(b.registered) >= limits.MaxSeries {
 			return rejectCardinality

@@ -38,12 +38,12 @@ func (e *Engine) buildGenerationPair(ctx context.Context, older, newer *pressure
 	result := generationResult{generation: older, paired: newer}
 	// Reuse the older registry. A cold ID or unsorted tail falls back to
 	// independent builders without growing a union registry or copying rows.
-	for id, buf := range newer.sampleEntries() {
+	for id, run := range newer.sampleRuns {
+		buf := run.view()
 		if result.err = ctx.Err(); result.err != nil {
 			return result
 		}
-		first := older.sampleBuffer(id)
-		if first == nil || len(first.ts) == 0 || !ascendingInt64(buf.ts) {
+		if older.sampleRun(id).rows() == 0 || !ascendingInt64(buf.ts) {
 			return result
 		}
 	}

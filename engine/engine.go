@@ -1717,6 +1717,9 @@ func (e *Engine) HeadSampleCount() int {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
+	if e.head.buffers.columns != nil {
+		return int(e.head.bytes / SampleBytes)
+	}
 	n := 0
 	for _, buf := range e.head.sampleEntries() {
 		n += len(buf.ts)
@@ -2169,16 +2172,16 @@ func (e *Engine) planFetch(ids []signal.SeriesID, r fetch.Request) *enginePlan {
 		}
 
 		buffers := e.bufferedSamples(id)
-		if hb := bufBatch(buffers[0], id, p.series[i], r.Start, r.End, e); hb != nil {
+		if hb := bufBatch(&buffers[0], id, p.series[i], r.Start, r.End, e); hb != nil {
 			p.headB[id] = hb
 		}
 
-		if buf := buffers[1]; buf != nil {
+		if buf := &buffers[1]; len(buf.ts) != 0 {
 			if fb := bufBatch(buf, id, p.series[i], r.Start, r.End, e); fb != nil {
 				p.flushB[id] = fb
 			}
 		}
-		if buf := buffers[2]; buf != nil {
+		if buf := &buffers[2]; len(buf.ts) != 0 {
 			if fb := bufBatch(buf, id, p.series[i], r.Start, r.End, e); fb != nil {
 				if p.nextFlushB == nil {
 					p.nextFlushB = e.getBatchMap(len(ids))
@@ -2229,9 +2232,9 @@ func (e *Engine) planExistence(ids []signal.SeriesID, r fetch.Request, withIdent
 		}
 
 		buffers := e.bufferedSamples(id)
-		p.memActive[i] = bufHasInWindow(buffers[0], r.Start, r.End) ||
-			bufHasInWindow(buffers[1], r.Start, r.End) ||
-			bufHasInWindow(buffers[2], r.Start, r.End) ||
+		p.memActive[i] = bufHasInWindow(&buffers[0], r.Start, r.End) ||
+			bufHasInWindow(&buffers[1], r.Start, r.End) ||
+			bufHasInWindow(&buffers[2], r.Start, r.End) ||
 			(recent && bufHasInWindow(e.recent[id], r.Start, r.End))
 	}
 

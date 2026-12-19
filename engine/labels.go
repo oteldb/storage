@@ -279,8 +279,8 @@ func (p *labelProbe) seriesLive(ctx context.Context, e *Engine, id signal.Series
 	start, end := p.plan.start, p.plan.end
 
 	buffers := e.bufferedSamples(id)
-	if bufHasInWindow(buffers[0], start, end) || bufHasInWindow(buffers[1], start, end) ||
-		bufHasInWindow(buffers[2], start, end) {
+	if bufHasInWindow(&buffers[0], start, end) || bufHasInWindow(&buffers[1], start, end) ||
+		bufHasInWindow(&buffers[2], start, end) {
 		return true, nil
 	}
 

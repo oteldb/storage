@@ -50,12 +50,12 @@ func (b *headPartBuilder) headShapeBytes(ctx context.Context, order detachedIden
 					return 0, err
 				}
 			}
-			buf := order.sampleBuffer(samples, ref)
-			if buf == nil || len(buf.ts) == 0 {
+			rows := order.sampleRun(samples, ref).rows()
+			if rows == 0 {
 				continue
 			}
 			total = buildbudget.Add(total, buildbudget.Add(512, buildbudget.Mul(order.view.EncodingBytes(int(ref)), 4)))
-			sorting = max(sorting, buildbudget.Mul(int64(len(buf.ts)), 48))
+			sorting = max(sorting, buildbudget.Mul(int64(rows), 48))
 		}
 	}
 	return buildbudget.Add(total, sorting), ctx.Err()

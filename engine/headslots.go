@@ -122,8 +122,9 @@ func (s *headSlots) sizeBytes() int64 {
 type headBufferPage [headSlotSize]*sampleBuf
 
 type headBuffers struct {
-	pages []*headBufferPage
-	used  int
+	columns *headColumns
+	pages   []*headBufferPage
+	used    int
 }
 
 func (s *headBuffers) get(ref uint32) *sampleBuf {
@@ -150,18 +151,21 @@ func (s *headBuffers) set(ref uint32, buf *sampleBuf) {
 }
 
 func (s *headBuffers) sizeBytes() int64 {
-	return memsize.Slice(s.pages) + int64(s.used)*memsize.Of[headBufferPage]()
+	return memsize.Slice(s.pages) + int64(s.used)*memsize.Of[headBufferPage]() + s.columns.overheadBytes()
 }
 
 type headSeriesState struct {
 	descriptorLineage uint64
 	historical        bool
 	buffer            *sampleBuf
+	columnar          bool
 	newest            int64
 	ref               uint32
 	seen              bool
 	known             bool
 }
+
+func (s headSeriesState) hasBuffer() bool { return s.buffer != nil || s.columnar }
 
 func (h *head) seriesState(id signal.SeriesID) headSeriesState {
 	ref, ok := h.series.Ref(id)
@@ -187,8 +191,11 @@ func (h *head) seriesState(id signal.SeriesID) headSeriesState {
 func (h *head) knownSeriesState(ref uint32) headSeriesState {
 	slot := h.stateRefs[ref]
 	newest, seen := h.slots.get(slot)
-	state := headSeriesState{buffer: h.buffers.get(slot), newest: newest, ref: ref, seen: seen, known: true}
-	if h.sampleRefs != nil && state.buffer == nil && h.descriptorProofs.has(ref) {
+	state := headSeriesState{
+		buffer: h.buffers.get(slot), columnar: h.buffers.columns.location(slot) != 0,
+		newest: newest, ref: ref, seen: seen, known: true,
+	}
+	if h.sampleRefs != nil && !state.hasBuffer() && h.descriptorProofs.has(ref) {
 		state.descriptorLineage = h.descriptorProofs.lineage
 	}
 	return state
@@ -198,13 +205,16 @@ func (h *head) setBuffer(id signal.SeriesID, ref uint32, buf *sampleBuf) {
 	if h.replicaRetired.count != 0 {
 		h.replicaRetired.revive(ref)
 	}
-	if h.sampleRefs != nil {
+	slot := h.stateRefs[ref]
+	if old := h.buffers.columns.at(slot); old.page != nil {
+		h.buffers.columns.remove(slot)
+	} else if h.sampleRefs != nil {
 		h.sampleRefs = append(h.sampleRefs, ref)
 	}
 	if h.samples != nil {
 		h.samples[id] = buf
 	}
-	h.buffers.set(h.stateRefs[ref], buf)
+	h.buffers.set(slot, buf)
 }
 
 func (h *head) bufForRef(id signal.SeriesID, ref uint32) *sampleBuf {
@@ -212,6 +222,12 @@ func (h *head) bufForRef(id signal.SeriesID, ref uint32) *sampleBuf {
 	buf := h.buffers.get(slot)
 	if buf == nil {
 		buf = h.memory.buffer()
+		if old := h.buffers.columns.at(slot); old.page != nil {
+			view := old.view()
+			h.memory.initColumns(buf, len(view.ts)+1)
+			buf.ts = append(buf.ts, view.ts...)
+			buf.values = append(buf.values, view.values...)
+		}
 		h.setBuffer(id, ref, buf)
 	}
 	return buf
@@ -238,7 +254,11 @@ func (h *head) noteTSRef(ref uint32, ts int64) {
 }
 
 func (h *head) resetBuffers() {
+	columnar := h.buffers.columns != nil
 	h.buffers = headBuffers{}
+	if columnar {
+		h.buffers.columns = new(headColumns)
+	}
 	h.sampleRefs = h.sampleRefs[:0]
 	if h.series == nil {
 		return

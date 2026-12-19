@@ -19,10 +19,18 @@ import (
 const defaultFlushMemoryBytes = 64 << 20
 
 type headRunEntry struct {
-	buf     *sampleBuf
-	ref     uint32
-	ordered bool
-	work    uint16
+	buf        *sampleBuf
+	ref        uint32
+	ordered    bool
+	columnRows uint8
+	work       uint16
+}
+
+func (e headRunEntry) rows() int {
+	if e.buf != nil {
+		return len(e.buf.ts)
+	}
+	return int(e.columnRows)
 }
 
 type headPartBuilder struct {
@@ -141,15 +149,11 @@ func (e *Engine) streamHeadSerial(
 		return nil, 0, err
 	}
 	if err := walkIdentityOrder(ctx, order.view, order.runs, func(id signal.SeriesID, ref uint32) error {
-		buf := order.sampleBuffer(samples, ref)
-		if buf == nil || len(buf.ts) == 0 {
+		run := order.sampleRun(samples, ref)
+		if run.rows() == 0 {
 			return nil
 		}
-		var followingRows int
-		if next := b.followingBuffer(id); next != nil {
-			followingRows = len(next.ts)
-		}
-		return b.addRun(ref, buf, followingRows)
+		return b.addRun(ref, run, b.followingRun(id).rows())
 	}); err != nil {
 		return nil, 0, err
 	}
@@ -166,11 +170,11 @@ func (e *Engine) streamHeadSerial(
 	return b.parts, b.rows, nil
 }
 
-func (b *headPartBuilder) followingBuffer(id signal.SeriesID) *sampleBuf {
+func (b *headPartBuilder) followingRun(id signal.SeriesID) headSampleRun {
 	if b.input == nil || b.input.following == nil {
-		return nil
+		return headSampleRun{}
 	}
-	return b.input.following.sampleBuffer(id)
+	return b.input.following.sampleRun(id)
 }
 
 func (b *headPartBuilder) sampleSeriesCount(samples map[signal.SeriesID]*sampleBuf) int {
@@ -324,11 +328,8 @@ func (b *headPartBuilder) tryMetadataGrowth(rounded, exact int64) bool {
 	return false
 }
 
-func (b *headPartBuilder) add(ref uint32, buf *sampleBuf) error {
-	return b.addRun(ref, buf, 0)
-}
-
-func (b *headPartBuilder) addRun(ref uint32, buf *sampleBuf, followingRows int) error {
+func (b *headPartBuilder) addRun(ref uint32, run headSampleRun, followingRows int) error {
+	buf := run.view()
 	if len(b.entries) == cap(b.entries) {
 		if err := b.flushRun(); err != nil {
 			return err
@@ -394,7 +395,7 @@ func (b *headPartBuilder) addRun(ref uint32, buf *sampleBuf, followingRows int) 
 	if b.plan != nil {
 		work = headEntryWork(encoded, materialized, sorting, identityWorkspace, int64(rows))
 	}
-	b.entries = append(b.entries, headRunEntry{buf: buf, ref: ref, ordered: ordered, work: work})
+	b.entries = append(b.entries, headRunEntry{buf: run.buffer, columnRows: run.column.count, ref: ref, ordered: ordered, work: work})
 	return nil
 }
 
@@ -431,10 +432,10 @@ func (b *headPartBuilder) flushRun() error {
 		return err
 	}
 	for _, entry := range b.entries {
-		buf := entry.buf
+		buf := b.runView(entry)
 		ts, values, sf := buf.ts, buf.values, buf.weights()
 		if !entry.ordered {
-			ts, values, sf = sortedWindow(buf, minInt64, maxInt64, nil)
+			ts, values, sf = sortedWindow(&buf, minInt64, maxInt64, nil)
 		}
 		if err := b.appendHeadRun(entry.ref, ts, values, sf); err != nil {
 			return err
@@ -461,8 +462,8 @@ func (b *headPartBuilder) flushRun() error {
 
 func (b *headPartBuilder) appendHeadRun(ref uint32, ts []int64, values, sf []float64) error {
 	id := b.view.ID(int(ref))
-	key, following := idToU128(id), b.followingBuffer(id)
-	if following == nil {
+	key, following := idToU128(id), b.followingRun(id).view()
+	if len(following.ts) == 0 {
 		return b.append(key, ref, ts, values, sf, true)
 	}
 	if len(ts) == 1 && len(following.ts) == 1 {
@@ -471,7 +472,7 @@ func (b *headPartBuilder) appendHeadRun(ref uint32, ts []int64, values, sf []flo
 		points := [2]float64{values[0], following.values[0]}
 		var weights []float64
 		if sf != nil || following.sf != nil {
-			pair := [2]float64{1, bufSF(following, 0)}
+			pair := [2]float64{1, bufSF(&following, 0)}
 			if sf != nil {
 				pair[0] = sf[0]
 			}

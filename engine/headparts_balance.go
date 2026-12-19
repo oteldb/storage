@@ -61,11 +61,11 @@ func (p *headPartPlan) balanceCut(limit int) int {
 	oldCut := len(p.jobs[0].entries)
 	var total, oldLeft, totalRows int64
 	for i, entry := range p.entries {
-		if entry.work == 0 || entry.work == math.MaxUint16 || limit > 0 && len(entry.buf.ts) > limit {
+		if entry.work == 0 || entry.work == math.MaxUint16 || limit > 0 && entry.rows() > limit {
 			return oldCut
 		}
 		total += int64(entry.work)
-		totalRows += int64(len(entry.buf.ts))
+		totalRows += int64(entry.rows())
 		if i < oldCut {
 			oldLeft += int64(entry.work)
 		}
@@ -75,7 +75,7 @@ func (p *headPartPlan) balanceCut(limit int) int {
 	var left, rows int64
 	for i, entry := range p.entries[:len(p.entries)-1] {
 		left += int64(entry.work)
-		rows += int64(len(entry.buf.ts))
+		rows += int64(entry.rows())
 		if candidate := max(left, total-left); candidate < peak &&
 			headJobParts(rows, limit)+headJobParts(totalRows-rows, limit) <= p.parts {
 			cut, peak = i+1, candidate
@@ -103,9 +103,9 @@ func priceHeadJob(
 		job.encoded = buildbudget.Add(job.encoded, view.EncodingBytes(int(entry.ref)))
 		job.materialized = max(job.materialized, view.MaterializationBytes(int(entry.ref)))
 		if !entry.ordered {
-			job.sorting = max(job.sorting, buildbudget.Mul(int64(len(entry.buf.ts)), 48))
+			job.sorting = max(job.sorting, buildbudget.Mul(int64(entry.rows()), 48))
 		}
-		job.rows = buildbudget.Add(job.rows, int64(len(entry.buf.ts)))
+		job.rows = buildbudget.Add(job.rows, int64(entry.rows()))
 	}
 	job.identityBytes = identities.Bytes()
 	job.privateBytes = buildbudget.Add(base, job.identityBytes)

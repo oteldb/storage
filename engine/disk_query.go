@@ -166,9 +166,7 @@ func (e *Engine) diskHeadSelectionBytes(ids []signal.SeriesID, withIdentity, cou
 		}
 		if !countOnly {
 			for _, buf := range e.bufferedSamples(id) {
-				if buf != nil {
-					n = buildbudget.Add(n, buildbudget.Mul(int64(len(buf.ts)), 32))
-				}
+				n = buildbudget.Add(n, buildbudget.Mul(int64(len(buf.ts)), 32))
 			}
 		}
 	}
