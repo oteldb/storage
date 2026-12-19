@@ -32,10 +32,11 @@ type replicaTrimCapture struct {
 	rows      []replicaSampleProof
 	work      []replicaTrimWork
 	shortRuns []replicaShortRunSnapshot
+	skipped   bool
 }
 
 // trimReplicaBatchesLocked keeps the catalog pinned while exact proofs release the writer gate.
-func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (rebuild bool, err error) {
+func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (rebuild, complete bool, err error) {
 	h, term := e.head, e.term()
 	valid := func() bool {
 		return e.head == h && e.term() == term && !e.hasDetachedSamples() && e.diskSeriesCompleteLocked()
@@ -54,7 +55,7 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 			slices.SortFunc(ids, signal.SeriesID.Compare)
 			return ctx.Err()
 		}); err != nil {
-			return false, err
+			return false, false, err
 		}
 		count, idAt = len(ids), func(i int) signal.SeriesID { return ids[i] }
 	}
@@ -70,7 +71,8 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 	if c := h.buffers.columns; c != nil && c.rows > 0 {
 		capture.shortRuns = make([]replicaShortRunSnapshot, 0, min(int(c.rows), replicaTrimBatchSeries))
 	}
-	for next := 0; next < count && valid(); {
+	next := 0
+	for next < count && valid() {
 		var empty bool
 		next, empty = capture.fill(h, next, count, idAt)
 		rebuild = rebuild || empty
@@ -85,10 +87,11 @@ func (e *Engine) trimReplicaBatchesLocked(ctx context.Context, parts []*part) (r
 		}
 		clear(capture.work)
 		if err != nil {
-			return rebuild || !valid(), err
+			return rebuild || !valid(), false, err
 		}
 	}
-	return rebuild || !valid(), nil
+	current := valid()
+	return rebuild || !current, current && next == count && !capture.skipped && ctx.Err() == nil, nil
 }
 
 func (c *replicaTrimCapture) prove(ctx context.Context, parts []*part, readers *replicaTrimReaders) error {
@@ -104,6 +107,7 @@ func (c *replicaTrimCapture) prove(ctx context.Context, parts []*part, readers *
 			return errors.Wrap(err, "prove replica sample coverage")
 		}
 		item.supported = ok
+		c.skipped = c.skipped || !ok
 		if ok && item.shortRun != 0 {
 			item.keep = c.shortRuns[item.shortRun-1].kept(item.rowCount, proofs)
 		}
@@ -130,6 +134,7 @@ func (c *replicaTrimCapture) fill(h *head, start, end int, idAt func(int) signal
 			continue
 		}
 		if n > maxReplicaTrimSamples {
+			c.skipped = true
 			continue
 		}
 		if len(c.rows)+n > maxReplicaTrimSamples || len(c.work) == replicaTrimBatchSeries {
@@ -162,17 +167,23 @@ func (c *replicaTrimCapture) apply(h *head) {
 		proofs := c.rows[item.offset : item.offset+item.proofCount]
 		run := h.sampleRun(item.id)
 		if run.rows() != item.rowCount {
+			c.skipped = true
 			continue
 		}
 		if item.shortRun != 0 {
 			if run.column.page != nil {
-				h.applyReplicaShortTrim(run.column, &c.shortRuns[item.shortRun-1], item.keep)
+				if !h.applyReplicaShortTrim(run.column, &c.shortRuns[item.shortRun-1], item.keep) {
+					c.skipped = true
+				}
+			} else {
+				c.skipped = true
 			}
 			continue
 		}
 		buf := run.buffer
 		// Appends may extend a buffer or introduce conflicting values at a proved timestamp.
 		if buf != item.buffer {
+			c.skipped = true
 			continue
 		}
 		trimProvenReplicaSamples(buf, proofs)
@@ -199,14 +210,15 @@ func (s *replicaShortRunSnapshot) kept(count int, proofs []replicaSampleProof) u
 	return keep
 }
 
-func (h *head) applyReplicaShortTrim(column headColumnRun, snapshot *replicaShortRunSnapshot, keep uint8) {
+func (h *head) applyReplicaShortTrim(column headColumnRun, snapshot *replicaShortRunSnapshot, keep uint8) bool {
 	run := column.view()
 	for i, ts := range run.ts {
 		// Slot addresses and lengths can recur after reuse while the writer gate is released.
 		if ts != snapshot.ts[i] || math.Float64bits(run.values[i]) != snapshot.values[i] {
-			return
+			return false
 		}
 	}
 	removed := h.buffers.columns.trim(column.slot, keep)
 	h.bytes -= int64(removed) * SampleBytes
+	return true
 }
