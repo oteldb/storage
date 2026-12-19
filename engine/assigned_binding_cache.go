@@ -29,15 +29,19 @@ func assignedBindingCacheBudget(seriesBytes, processBytes int64) int64 {
 }
 
 func newAssignedBindingCache(limit int64) *assignedBindingCache {
-	entries := series.NewLookupMap[signal.MetricSeriesID](limit,
-		[]byte("instance"), []byte("cpu"), []byte("mode"), []byte("device"),
-		[]byte("mountpoint"), []byte("quantile"), []byte("le"))
+	entries := newCompactBindingMap[signal.MetricSeriesID](limit)
 	if entries == nil {
 		return nil
 	}
 	c := &assignedBindingCache{limit: limit}
 	c.entries.Store(entries)
 	return c
+}
+
+func newCompactBindingMap[V ~uint64](limit int64) *series.LookupMap[V] {
+	return series.NewLookupMap[V](limit,
+		[]byte("instance"), []byte("cpu"), []byte("mode"), []byte("device"),
+		[]byte("mountpoint"), []byte("quantile"), []byte("le"))
 }
 
 func (c *assignedBindingCache) lookup(lineage uint64, fingerprint signal.MetricSeriesID, raw []byte) signal.MetricSeriesID {
