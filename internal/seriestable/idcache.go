@@ -2,6 +2,7 @@ package seriestable
 
 import (
 	"container/list"
+	"slices"
 	"sync"
 
 	"github.com/oteldb/storage/internal/memsize"
@@ -19,11 +20,12 @@ type IDCache struct {
 }
 
 type cachedIDs struct {
-	owner  *Run
-	ids    []signal.SeriesID
-	elem   *list.Element
-	charge int64
-	pins   int
+	owner    *Run
+	ids      []signal.SeriesID
+	assigned []signal.MetricSeriesID
+	elem     *list.Element
+	charge   int64
+	pins     int
 }
 
 // WithCachedIDs lends the validated IDs to visit for the duration of the call.
@@ -92,13 +94,15 @@ func (c *IDCache) releaseFilter(filter *idRoutingFilter) {
 
 // Directories are pinned by the run, so they leave the filter's full share available.
 func (c *IDCache) reserveDirectory(bytes int64) bool {
-	if c == nil {
+	if c == nil || bytes > c.limit-c.filterLimit-memsize.Of[IDCache]()-memsize.MapBase {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if bytes > c.limit-c.used-c.filterLimit {
-		return false
+	for bytes > c.limit-c.used-c.filterLimit {
+		if !c.evictOldestLocked() {
+			return false
+		}
 	}
 	c.used += bytes
 	return true
@@ -116,7 +120,11 @@ func (c *IDCache) reserve(r *Run) *cachedIDs {
 	if c == nil {
 		return nil
 	}
-	charge := int64(r.Count())*memsize.Of[signal.SeriesID]() + memsize.Of[cachedIDs]() + memsize.Of[list.Element]()
+	width := memsize.Of[signal.SeriesID]()
+	if r.Assigned() {
+		width = memsize.Of[signal.MetricSeriesID]()
+	}
+	charge := int64(r.Count())*width + memsize.Of[cachedIDs]() + memsize.Of[list.Element]()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.runs[r] != nil {
@@ -141,7 +149,12 @@ func (c *IDCache) reserve(r *Run) *cachedIDs {
 		c.mapSlots++
 	}
 
-	entry := &cachedIDs{owner: r, ids: make([]signal.SeriesID, int(r.Count())), charge: charge}
+	entry := &cachedIDs{owner: r, charge: charge}
+	if r.Assigned() {
+		entry.assigned = make([]signal.MetricSeriesID, int(r.Count()))
+	} else {
+		entry.ids = make([]signal.SeriesID, int(r.Count()))
+	}
 	c.runs[r] = entry
 	c.used += charge
 	return entry
@@ -188,9 +201,9 @@ func (c *IDCache) removeLocked(r *Run) {
 	delete(c.runs, r)
 	c.used -= entry.charge
 	if len(c.runs) == 0 {
+		c.used -= int64(c.mapSlots) * 2 * memsize.MapEntry[*Run, *cachedIDs]()
 		c.runs = make(map[*Run]*cachedIDs)
 		c.mapSlots = 0
-		c.used = memsize.Of[IDCache]() + memsize.MapBase
 	}
 }
 
@@ -198,6 +211,21 @@ func (c *cachedIDs) set(ref uint32, id signal.SeriesID) {
 	if c != nil {
 		c.ids[ref] = id
 	}
+}
+
+func (c *cachedIDs) assignedIDs() []signal.MetricSeriesID {
+	if c == nil {
+		return nil
+	}
+	return c.assigned
+}
+
+func (c *cachedIDs) assignedOrdinal(id signal.SeriesID) (uint32, bool) {
+	if id.Hi != 0 {
+		return 0, false
+	}
+	i, found := slices.BinarySearch(c.assigned, signal.MetricSeriesID(id.Lo))
+	return uint32(i), found
 }
 
 func (c *IDCache) acquire(r *Run) *cachedIDs {

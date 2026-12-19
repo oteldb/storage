@@ -31,5 +31,9 @@ pages. A value from one dictionary has meaning only within that dictionary. Samp
 canonical IDs.
 
 Assigned-ID runs bind the indexed metric dictionary to their manifest and
-cross-check its ordinal directory against a 64-bit column. They expose the
-same run leases and label predicates as canonical-hash runs.
+cross-check its ordinal directory against a 64-bit column. The validation scan
+can retain the IDs at eight bytes each in the existing ID cache. Readers use
+this array for exact membership and ordinal translation before opening a
+descriptor cursor. Positive descriptor reads still validate dictionary pages.
+Iterators pin the same array so label postings can resolve ordinals without
+seeking the on-disk ordinal directory.

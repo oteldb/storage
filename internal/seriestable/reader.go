@@ -82,9 +82,9 @@ func (r *Reader) LookupRaw(id signal.SeriesID) ([]byte, bool, error) {
 	return raw, found, nil
 }
 
-// HasID tests exact membership without touching any descriptor record.
+// HasID uses the validated ID array for exact membership when it is retained.
 func (r *Reader) HasID(id signal.SeriesID) (bool, error) {
-	if r.run != nil && r.run.Assigned() {
+	if r.run != nil && r.run.Assigned() && r.ids == nil {
 		_, found, err := r.LookupRaw(id)
 		return found, err
 	}
@@ -94,7 +94,7 @@ func (r *Reader) HasID(id signal.SeriesID) (bool, error) {
 
 // IDs returns a sorted ID cursor valid while this reader pins the immutable run.
 func (r *Reader) IDs(ctx context.Context) postings.Postings {
-	if r.ids != nil {
+	if r.ids != nil && !r.run.Assigned() {
 		return postings.FromSlice(r.ids.ids)
 	}
 	return r.run.index.IDs(r.run.ReaderContext(ctx))
@@ -141,6 +141,7 @@ func (r *Reader) Close() error {
 // Iterator yields sorted canonical IDs and borrowed descriptors until Close.
 type Iterator struct {
 	run    *Run
+	ids    *cachedIDs
 	refs   postings.Postings
 	cursor *seriesindex.SeriesCursor
 	metric *seriesindex.MetricMatches
@@ -165,12 +166,14 @@ func (r *Run) Resolve(ctx context.Context, matchers []fetch.Matcher) (*Iterator,
 			return nil, err
 		}
 		ctx = r.ReaderContext(ctx)
-		matches, err := r.metric.Resolve(ctx, matchers)
+		ids := r.idCache.acquire(r)
+		matches, err := r.metric.ResolveWithOrdinals(ctx, matchers, ids.assignedIDs())
 		if err != nil {
+			r.idCache.release(ids)
 			r.release()
 			return nil, err
 		}
-		return &Iterator{run: r, metric: matches, ctx: ctx}, nil
+		return &Iterator{run: r, ids: ids, metric: matches, ctx: ctx}, nil
 	}
 	count := int64(max(len(matchers), 1))
 	n := (count+3)*r.MaxPageBytes() + count*((int64(r.Count())+63)/64)*8 + 4096
@@ -257,6 +260,8 @@ func (it *Iterator) Close() error {
 	if it == nil || it.run == nil {
 		return nil
 	}
+	it.run.idCache.release(it.ids)
+	it.ids = nil
 	it.run.release()
 	var err error
 	if it.metric != nil {
@@ -290,6 +295,10 @@ func (r *Reader) ordinalOf(id signal.SeriesID) (uint32, bool, error) {
 		return 0, false, nil
 	}
 	if r.ids != nil {
+		if r.run.Assigned() {
+			ordinal, found := r.ids.assignedOrdinal(id)
+			return ordinal, found, nil
+		}
 		ordinal, found := slices.BinarySearchFunc(r.ids.ids, id, signal.SeriesID.Compare)
 		return uint32(ordinal), found, nil
 	}
@@ -310,6 +319,7 @@ func (r *Reader) rawReader() *seriesindex.RawReader {
 func (r *Reader) metricReader() *seriesindex.MetricDictionaryReader {
 	if r.metric == nil {
 		r.metric = r.run.MetricReader(r.ctx)
+		r.metric.UseOrdinals(r.ids.assignedIDs())
 		if r.streaming {
 			r.metric.StreamPages()
 		}

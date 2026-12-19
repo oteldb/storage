@@ -102,27 +102,31 @@ func openAssignedRun(ctx context.Context, be backend.Backend, prefix string, p *
 		return nil, errors.Wrap(ErrCorrupt, "assigned dictionary manifest binding")
 	}
 	r := &Run{part: p, index: idx, metric: dict, idCache: cache, storedBytes: m.DiskBytes + indexBytes}
+	if bytes := dict.RadixBytes(); cache.reserveDirectory(bytes) {
+		r.radixBytes = bytes
+	}
 	if err := r.validateAssigned(ctx); err != nil {
 		return nil, err
 	}
-	if bytes := dict.RadixBytes(); cache.reserveDirectory(bytes) {
+	if r.radixBytes != 0 {
 		ready, err := dict.PrepareRadix(p.ReaderContext(ctx))
-		if ready {
-			r.radixBytes = bytes
-		} else {
-			cache.releaseDirectory(bytes)
-		}
 		if err != nil {
 			r.removeCachedIDs()
 			return nil, err
 		}
+		if !ready {
+			cache.releaseDirectory(r.radixBytes)
+			r.radixBytes = 0
+		}
 	}
+	cache.publish(r)
 	return r, nil
 }
 
 func (r *Run) validateAssigned(ctx context.Context) (err error) {
 	const window = 64 << 10
 	r.idFilter = r.idCache.reserveFilter(r.Count())
+	ids := r.idCache.reserve(r)
 	defer func() {
 		if err != nil {
 			r.removeCachedIDs()
@@ -152,6 +156,9 @@ func (r *Run) validateAssigned(ctx context.Context) (err error) {
 		r.maxCanonicalBytes = max(r.maxCanonicalBytes, int64(len(entry.Descriptor)))
 		if r.idFilter != nil {
 			r.idFilter.add(uint64(id))
+		}
+		if ids != nil {
+			ids.assigned[ref] = id
 		}
 		return nil
 	})

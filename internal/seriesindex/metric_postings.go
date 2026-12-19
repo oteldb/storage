@@ -67,6 +67,15 @@ func appendMetricOrdinal(dst []byte, ref uint32) []byte {
 
 // Resolve finds assigned identities matching typed label predicates.
 func (d *MetricDictionary) Resolve(ctx context.Context, matchers []fetch.Matcher) (*MetricMatches, error) {
+	return d.ResolveWithOrdinals(ctx, matchers, nil)
+}
+
+// ResolveWithOrdinals borrows validated ID column values while the iterator is open.
+func (d *MetricDictionary) ResolveWithOrdinals(
+	ctx context.Context,
+	matchers []fetch.Matcher,
+	ids []signal.MetricSeriesID,
+) (*MetricMatches, error) {
 	if d.table.flags&metricPostingsFlag == 0 {
 		return nil, errors.Wrap(ErrUnsupportedVersion, "metric dictionary has no label postings")
 	}
@@ -83,22 +92,23 @@ func (d *MetricDictionary) Resolve(ctx context.Context, matchers []fetch.Matcher
 		budget.Release(reserved)
 		return nil, err
 	}
+	reader := d.Reader(ctx)
+	reader.UseOrdinals(ids)
 	return &MetricMatches{
-		refs: refs, ordinal: d.table.Cursor(ctx), reader: d.Reader(ctx),
+		refs: refs, reader: reader,
 		budget: budget, bytes: reserved, count: index.count,
 	}, nil
 }
 
 // MetricMatches iterates matched descriptors in assigned-ID order.
 type MetricMatches struct {
-	refs    postings.Postings
-	ordinal *Cursor
-	reader  *MetricDictionaryReader
-	budget  *readbudget.Budget
-	bytes   int64
-	count   uint32
-	entry   MetricIdentity
-	err     error
+	refs   postings.Postings
+	reader *MetricDictionaryReader
+	budget *readbudget.Budget
+	bytes  int64
+	count  uint32
+	entry  MetricIdentity
+	err    error
 }
 
 // Next advances to the next matched identity.
@@ -116,7 +126,7 @@ func (m *MetricMatches) Next() bool {
 		m.err = errors.Wrap(ErrCorrupt, "metric postings ordinal")
 		return false
 	}
-	m.entry, m.err = m.identity(uint32(ref.Lo))
+	m.entry, m.err = m.reader.IdentityAt(uint32(ref.Lo))
 	return m.err == nil
 }
 
@@ -130,7 +140,7 @@ func (m *MetricMatches) Err() error { return m.err }
 func (m *MetricMatches) Close() error {
 	if m.refs != nil {
 		m.budget.Release(m.bytes)
-		m.refs, m.reader, m.ordinal = nil, nil, nil
+		m.refs, m.reader = nil, nil
 		m.entry = MetricIdentity{}
 	}
 	return nil
@@ -139,22 +149,23 @@ func (m *MetricMatches) Close() error {
 // Ordinal returns the current descriptor position in this dictionary.
 func (m *MetricMatches) Ordinal() uint32 { return uint32(m.refs.At().Lo) }
 
-func (m *MetricMatches) identity(ref uint32) (MetricIdentity, error) {
-	return m.reader.identityAt(m.ordinal, ref)
-}
-
 // IdentityAt returns a borrowed descriptor by its checked dictionary ordinal.
 func (r *MetricDictionaryReader) IdentityAt(ref uint32) (MetricIdentity, error) {
-	return r.identityAt(r.aliases, ref)
-}
-
-func (r *MetricDictionaryReader) identityAt(ordinal *Cursor, ref uint32) (MetricIdentity, error) {
-	var scratch [5]byte
-	key := appendMetricOrdinal(scratch[:0], ref)
-	if !ordinal.Seek(key) || !bytes.Equal(ordinal.Key(), key) || len(ordinal.Value()) != 8 {
-		return MetricIdentity{}, errors.Join(ordinal.Err(), errors.Wrap(ErrCorrupt, "missing metric ordinal"))
+	var id signal.MetricSeriesID
+	if r.ordinals != nil {
+		if uint64(ref) >= uint64(len(r.ordinals)) {
+			return MetricIdentity{}, errors.Wrap(ErrCorrupt, "missing metric ordinal")
+		}
+		id = r.ordinals[ref]
+	} else {
+		var scratch [5]byte
+		key := appendMetricOrdinal(scratch[:0], ref)
+		ordinal := r.aliases
+		if !ordinal.Seek(key) || !bytes.Equal(ordinal.Key(), key) || len(ordinal.Value()) != 8 {
+			return MetricIdentity{}, errors.Join(ordinal.Err(), errors.Wrap(ErrCorrupt, "missing metric ordinal"))
+		}
+		id = signal.MetricSeriesID(binary.BigEndian.Uint64(ordinal.Value()))
 	}
-	id := signal.MetricSeriesID(binary.BigEndian.Uint64(ordinal.Value()))
 	raw, found, err := r.Descriptor(id)
 	if err != nil {
 		return MetricIdentity{}, err
