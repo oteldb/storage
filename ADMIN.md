@@ -812,6 +812,9 @@ successful two-generation rotations by request trigger. Their time includes buil
 `generation_build_dispatch` and `generation_build` measure freeze-to-builder start and the builder
 lifetime. `build_descriptor_preflight` measures descriptor work and `build_descriptor_join`
 measures how long the numeric builder waits for it after completing its own work.
+`replica_coverage_check` measures coverage validation. `replica_coverage_write` and
+`replica_coverage_write_failed` measure coverage publication attempts before the catalog commit.
+`storage.flush.replica_covered_rows` counts rows retired through locally readable batch coverage.
 `retained_registry_generation` counts successful builds from sample-only rotations, with zero
 duration. Standalone assigned-ID engines with fixed two-generation rotation retain the registry
 by default within the resident head limit after reserving two rotation targets.

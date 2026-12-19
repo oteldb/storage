@@ -1373,6 +1373,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		SharedSeriesBackend:       separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
 		PrivateSeriesBackend:      separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend,
 		PrivateCatalogWAL:         separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend && !s.opts.ReadOnly,
+		ReplicaBatchCoverage:      separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend && s.Uses64BitMetricSeriesIDs(),
 		RepairSeriesRoot:          s.descriptorRepairerFor(tid, prefix),
 		PackedWAL:                 s.opts.MetricPackedWAL,
 		ResidentHeadBytes:         s.opts.MetricResidentHeadBytes,
