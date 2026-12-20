@@ -20,6 +20,8 @@ import (
 // It is used only when the block cache is enabled and the part's ts/value(/sf) columns are all
 // block-framed or can be synthesized from the variable chunk layout.
 type seriesBlockReader struct {
+	pagedColumns [3]bool
+	pagedRanges  []block.MetricPageRange
 	engine       *Engine
 	part         *part
 	blockRows    int
@@ -389,6 +391,8 @@ func (r *seriesBlockReader) releasePins() {
 	}
 	r.decoderPins = [3]*blockEntry{}
 	r.metadata = [3]*block.Decoder{}
+	r.pagedColumns = [3]bool{}
+	r.pagedRanges = nil
 	r.geometry = nil
 	r.tsDec, r.valDec, r.sfDec = nil, nil, nil
 	for _, e := range r.pins {
@@ -410,7 +414,7 @@ func (r *seriesBlockReader) partDecoder(ctx context.Context, name string) (*bloc
 	if err != nil {
 		return nil, err
 	}
-	if r.engine == nil || r.engine.blockCache == nil {
+	if cid, ok := metricNumericColumn(name); (ok && r.pagedColumns[cid]) || r.engine == nil || r.engine.blockCache == nil {
 		return metadata, nil
 	}
 	return metadata.Clone(ctx), nil
@@ -420,19 +424,19 @@ func (r *seriesBlockReader) partGeometry(ctx context.Context, name string) (*blo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var cid colID
-	switch name {
-	case colTs:
-		cid = colTsID
-	case colValue:
-		cid = colValID
-	case colSF:
-		cid = colSFID
-	default:
+	cid, ok := metricNumericColumn(name)
+	if !ok {
 		return r.part.reader.ColumnBlocks(ctx, name)
 	}
 	if d := r.metadata[cid]; d != nil {
 		return d, nil
+	}
+	if r.pagedColumns[cid] {
+		d, err := r.part.reader.OpenMetricPages(ctx, name, r.pagedRanges)
+		if err == nil {
+			r.metadata[cid] = d
+		}
+		return d, err
 	}
 	if r.engine == nil || r.engine.blockCache == nil {
 		d, err := r.part.reader.ColumnBlocks(ctx, name)
@@ -447,4 +451,17 @@ func (r *seriesBlockReader) partGeometry(ctx context.Context, name string) (*blo
 	}
 	r.decoderPins[cid], r.metadata[cid] = entry, entry.decoder
 	return entry.decoder, nil
+}
+
+func metricNumericColumn(name string) (colID, bool) {
+	switch name {
+	case colTs:
+		return colTsID, true
+	case colValue:
+		return colValID, true
+	case colSF:
+		return colSFID, true
+	default:
+		return 0, false
+	}
 }

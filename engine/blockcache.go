@@ -31,20 +31,20 @@ import (
 // budget-neutral — it never enlarges the resident set (the freelist is small and bounded), it only
 // stops the churn.
 type blockCache struct {
-	maxBytes      int64
-	hits, misses  atomic.Int64
-	evictions     atomic.Uint64
-	inflight      atomic.Int64
-	bytes         atomic.Int64 // Linked entries and in-flight insertion reservations.
-	marksBytes    atomic.Int64
-	metadataBytes atomic.Int64
-	seed          maphash.Seed
-	shards        []blockCacheShard
-	trimMu        sync.Mutex
-	trimming      atomic.Bool
-	trimNext      int
-	i64Free       bufFreeList[int64]
-	f64Free       bufFreeList[float64]
+	maxBytes                                           int64
+	hits, misses                                       atomic.Int64
+	sampleEvictions, directoryEvictions, markEvictions atomic.Uint64
+	inflight                                           atomic.Int64
+	bytes                                              atomic.Int64 // Linked entries and in-flight insertion reservations.
+	marksBytes                                         atomic.Int64
+	metadataBytes                                      atomic.Int64
+	seed                                               maphash.Seed
+	shards                                             []blockCacheShard
+	trimMu                                             sync.Mutex
+	trimming                                           atomic.Bool
+	trimNext                                           int
+	i64Free                                            bufFreeList[int64]
+	f64Free                                            bufFreeList[float64]
 }
 
 type blockCacheShard struct {
@@ -261,7 +261,14 @@ func (c *blockCache) evictOldestShardEntry(required int64) bool {
 			}
 			if back != nil {
 				c.removeElem(shard, back)
-				c.evictions.Add(1)
+				switch {
+				case back.key.col == colMarksID:
+					c.markEvictions.Add(1)
+				case back.key.blk == -1:
+					c.directoryEvictions.Add(1)
+				default:
+					c.sampleEvictions.Add(1)
+				}
 				shard.mu.Unlock()
 				return true
 			}
@@ -404,10 +411,11 @@ func (p *bufFreeList[T]) put(s []T) {
 
 // DecodeCacheStats is a snapshot of the decoded-block cache's effectiveness.
 type DecodeCacheStats struct {
-	Hits, Misses int64
-	Evictions    uint64
-	Bytes        int64
-	Items        int // cached blocks
+	Hits, Misses                                       int64
+	Evictions                                          uint64
+	SampleEvictions, DirectoryEvictions, MarkEvictions uint64
+	Bytes                                              int64
+	Items                                              int // cached blocks
 }
 
 func (c *blockCache) stats() DecodeCacheStats {
@@ -420,7 +428,11 @@ func (c *blockCache) stats() DecodeCacheStats {
 		}
 		shard.mu.Unlock()
 	}
-	return DecodeCacheStats{Hits: c.hits.Load(), Misses: c.misses.Load(), Bytes: c.bytes.Load(), Items: items, Evictions: c.evictions.Load()}
+	samples, directories, marks := c.sampleEvictions.Load(), c.directoryEvictions.Load(), c.markEvictions.Load()
+	return DecodeCacheStats{
+		Hits: c.hits.Load(), Misses: c.misses.Load(), Bytes: c.bytes.Load(), Items: items,
+		Evictions: samples + directories + marks, SampleEvictions: samples, DirectoryEvictions: directories, MarkEvictions: marks,
+	}
 }
 
 // DecodeCacheStats returns the engine's decoded-block cache statistics and whether a cache is

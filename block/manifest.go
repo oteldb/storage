@@ -129,8 +129,9 @@ const (
 	xCompactDir       byte = 1 << 4
 	xSharedRows       byte = 1 << 5
 	xPackedSeriesRows byte = 1 << 6
+	xPagedDir         byte = 1 << 7
 
-	xKnown = xTrailerDict | xSizing | xVariable | xTimeBounds | xCompactDir | xSharedRows | xPackedSeriesRows
+	xKnown = xTrailerDict | xSizing | xVariable | xTimeBounds | xCompactDir | xSharedRows | xPackedSeriesRows | xPagedDir
 )
 
 // maxSharedDictRaw is the format ceiling on a shared dictionary's decompressed size. Writers clamp
@@ -228,6 +229,8 @@ type ColumnDesc struct {
 
 	// CompactDir stores a bounded compressed directory for independent numeric chunks.
 	CompactDir bool
+	// PagedDir stores independently compressed directory pages in the numeric column footer.
+	PagedDir bool
 
 	// HasSizing reports that Sizing is set, which a writer given [WithSizingStats] does for every
 	// column with an object.
@@ -369,6 +372,9 @@ func (c *ColumnDesc) xflags() byte {
 	}
 	if c.CompactDir {
 		x |= xCompactDir
+	}
+	if c.PagedDir {
+		x |= xPagedDir
 	}
 	if c.PackedSeriesRows {
 		x |= xPackedSeriesRows
@@ -766,6 +772,7 @@ func decodeColumnDesc(r *bitstream.Reader, version uint32, rows uint64) (ColumnD
 	}
 
 	c.PackedSeriesRows = x&xPackedSeriesRows != 0
+	c.PagedDir = x&xPagedDir != 0
 
 	if flags&flagLossy != 0 {
 		bits, err := r.ReadByte()

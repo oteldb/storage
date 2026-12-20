@@ -66,6 +66,9 @@ func (d *Decoder) BlockForRow(row int) (int, error) {
 	if row < 0 || row >= d.rows {
 		return 0, errors.New("block: row outside column")
 	}
+	if d.paged != nil {
+		return d.paged.blockAt(row)
+	}
 	return d.streams.dir.blockAt(row), nil
 }
 
@@ -165,9 +168,11 @@ func (c *streamColumn) setIndependentGroups(w *StreamWriter) {
 	}
 	c.blk.dirComp = w.compressorFor(compress.AlgorithmLZ4)
 	c.blk.variable = true
+	c.blk.pagedNumeric = c.kind == KindInt64 || c.kind == KindFloat64
 	c.blk.timeBounds = c.timeBounds
 	if c.alt != nil {
 		c.alt.variable = true
+		c.alt.pagedNumeric = c.blk.pagedNumeric
 		c.alt.dirComp = c.blk.dirComp
 	}
 }
@@ -192,6 +197,13 @@ func (c *dirCursor) varint(field string) (int64, error) {
 
 // BlockTimeBounds returns independently checked int64 chunk bounds when recorded.
 func (d *Decoder) BlockTimeBounds(b int) (int64, int64, bool) {
+	if d.paged != nil {
+		dir, local, _, err := d.paged.forBlock(b)
+		if err != nil {
+			return 0, 0, false
+		}
+		return dir.chunks.bounds(local)
+	}
 	directory := d.streams.dir
 	if directory.chunks != nil {
 		return directory.chunks.bounds(b)
@@ -213,6 +225,11 @@ func (c *ColumnDesc) decodeChunkOptions(r *bitstream.Reader, x byte, version uin
 			return errors.Wrap(ErrCorrupt, "compact directory requires variable chunks")
 		}
 		c.CompactDir = true
+	}
+	if c.PagedDir && (c.MaxBlockRows == 0 || !c.Footer || c.CompactDir || c.Kind == KindBytes ||
+		c.Sizing.NumGranules != c.Sizing.NumFrames || c.Sizing.NumGranules <= metricPageChunks ||
+		uint64(c.Sizing.NumGranules) > uint64(^uint(0)>>1)) {
+		return errors.Wrap(ErrCorrupt, "invalid paged numeric directory")
 	}
 	if x&xTimeBounds != 0 {
 		if c.MaxBlockRows == 0 || c.Kind != KindInt64 {

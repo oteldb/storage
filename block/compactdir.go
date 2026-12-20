@@ -2,6 +2,7 @@ package block
 
 import (
 	"encoding/binary"
+	"hash/crc32"
 
 	"github.com/go-faster/errors"
 
@@ -21,11 +22,13 @@ func compactDirOpenBytes(desc ColumnDesc) int64 {
 	return compactDirBound(desc.Sizing, desc.TimeBounds)
 }
 
+var compactDirLZ4 = compress.NewCompressor(compress.AlgorithmLZ4, 0)
+
 func compactDirCompressor(comp *compress.Compressor) *compress.Compressor {
 	if comp != nil && comp.Algorithm() == compress.AlgorithmLZ4 {
 		return comp
 	}
-	return compress.NewCompressor(compress.AlgorithmLZ4, 0)
+	return compactDirLZ4
 }
 
 func parseCompactDir(dir []byte, frameBytes int64, chk dirCheck) (blockDir, error) {
@@ -35,23 +38,41 @@ func parseCompactDir(dir []byte, frameBytes int64, chk dirCheck) (blockDir, erro
 	if err := chk.dirLen(len(dir)); err != nil {
 		return blockDir{}, err
 	}
-	end := len(dir) - dirCRCBytes
-	if err := verifyDirCRC(dir, end); err != nil {
+	raw, err := unpackCompactDir(dir, compactDirBound(*chk.sizing, chk.timeBounds), chk.dirComp)
+	if err != nil {
 		return blockDir{}, err
 	}
-	n, k := binary.Uvarint(dir[:end])
-	if k <= 0 || n < dirCRCBytes || n > uint64(compactDirBound(*chk.sizing, chk.timeBounds)) || n > uint64(^uint(0)>>1) {
-		return blockDir{}, errors.Wrap(ErrCorrupt, "compact directory raw size")
-	}
-	raw, err := compactDirCompressor(chk.dirComp).DecompressLimit(nil, dir[k:end], int(n))
-	if err != nil {
-		return blockDir{}, errors.Errorf("%w: decompress directory: %w", ErrCorrupt, err)
-	}
-	if len(raw) != int(n) {
-		return blockDir{}, errors.Wrap(ErrCorrupt, "compact directory raw length differs")
-	}
+
 	sizing := *chk.sizing
-	sizing.DirLen = int64(n)
+	sizing.DirLen = int64(len(raw))
 	chk.sizing, chk.compactDir = &sizing, false
 	return parseDetachedDir(raw, frameBytes, chk)
+}
+
+func unpackCompactDir(dir []byte, bound int64, comp *compress.Compressor) ([]byte, error) {
+	if len(dir) < dirCRCBytes {
+		return nil, errors.Wrap(ErrCorrupt, "short compact directory")
+	}
+	end := len(dir) - dirCRCBytes
+	if err := verifyDirCRC(dir, end); err != nil {
+		return nil, err
+	}
+	n, k := binary.Uvarint(dir[:end])
+	if k <= 0 || n < dirCRCBytes || n > uint64(bound) || n > uint64(^uint(0)>>1) {
+		return nil, errors.Wrap(ErrCorrupt, "compact directory raw size")
+	}
+	raw, err := compactDirCompressor(comp).DecompressLimit(nil, dir[k:end], int(n))
+	if err != nil {
+		return nil, errors.Errorf("%w: decompress directory: %w", ErrCorrupt, err)
+	}
+	if len(raw) != int(n) {
+		return nil, errors.Wrap(ErrCorrupt, "compact directory raw length differs")
+	}
+	return raw, nil
+}
+
+func packCompactDir(dst, raw []byte, comp *compress.Compressor) []byte {
+	dst = binary.AppendUvarint(dst[:0], uint64(len(raw)))
+	dst = compactDirCompressor(comp).Compress(dst, raw)
+	return binary.LittleEndian.AppendUint32(dst, crc32.Checksum(dst, castagnoli))
 }

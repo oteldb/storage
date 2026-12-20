@@ -2,8 +2,6 @@ package block
 
 import (
 	"context"
-	"encoding/binary"
-	"hash/crc32"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -202,8 +200,7 @@ func FuzzOpenPart(f *testing.F) {
 	for _, tc := range v3Mutations() {
 		m := v3Manifest()
 		tc.mutate(&m)
-		body := v3Body(f, m, tc.unsupported)
-		f.Add(binary.BigEndian.AppendUint32(body, crc32.Checksum(body, castagnoli)))
+		f.Add(m.Encode(nil))
 	}
 
 	f.Add([]byte("garbage"))

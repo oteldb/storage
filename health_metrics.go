@@ -59,6 +59,7 @@ func (s *Storage) registerHealthMetrics() error {
 	cacheSize := gauge("storage.cache.bytes", "Resident bytes and configured capacity of enabled caches", "By")
 	cacheRequests := counter("storage.cache.requests", "Lookups in enabled storage caches by result", "{lookup}")
 	cacheEvictions := counter("storage.cache.evictions", "Automatic evictions from enabled storage caches", "{entry}")
+	decodeEvictions := counter("storage.metric.decode.cache.evictions", "Metric decode cache evictions by entry kind", "{entry}")
 	parts := gauge("storage.tenant.engine.parts", "Local tenant parts by state from the last maintenance pass", "{part}")
 	storeBytes := gauge("storage.tenant.engine.bytes", "Tenant bytes held in parts, the head, identities or the WAL", "By")
 	headItems := gauge("storage.tenant.head.items", "Tenant items held in active and frozen heads", "{item}")
@@ -92,7 +93,7 @@ func (s *Storage) registerHealthMetrics() error {
 		}
 		o.ObserveInt64(mergeSlots, int64(s.mergeFanoutLimit()))
 
-		s.observeCacheHealth(o, cacheSize, cacheRequests, cacheEvictions)
+		s.observeCacheHealth(o, cacheSize, cacheRequests, cacheEvictions, decodeEvictions)
 
 		if snapshot := h.parts.Load(); snapshot != nil {
 			for key, shape := range *snapshot {
@@ -124,7 +125,7 @@ func (s *Storage) registerHealthMetrics() error {
 			o.ObserveInt64(admission, a.SampledDropped, otelmetric.WithAttributes(tenant, attribute.String("outcome", "sampled_dropped")))
 		}
 		return nil
-	}, pool, mergeSlots, cacheSize, cacheRequests, cacheEvictions, parts, storeBytes, headItems, walSegments, admission)
+	}, pool, mergeSlots, cacheSize, cacheRequests, cacheEvictions, decodeEvictions, parts, storeBytes, headItems, walSegments, admission)
 	if err == nil {
 		s.healthMetrics = h
 	}
@@ -132,7 +133,7 @@ func (s *Storage) registerHealthMetrics() error {
 }
 
 func (s *Storage) observeCacheHealth(o otelmetric.Observer, cacheSize otelmetric.Int64ObservableGauge,
-	cacheRequests, cacheEvictions otelmetric.Int64ObservableCounter,
+	cacheRequests, cacheEvictions, decodeEvictions otelmetric.Int64ObservableCounter,
 ) {
 	observeCache := func(name, scope string, capacity int64, stats backend.CacheStats, labels ...attribute.KeyValue) {
 		labels = append(labels, attribute.String("cache", name), attribute.String("cache_scope", scope))
@@ -157,6 +158,14 @@ func (s *Storage) observeCacheHealth(o otelmetric.Observer, cacheSize otelmetric
 			observeCache("metric_decode", "tenant", s.opts.DecodeCacheBytes,
 				backend.CacheStats{Hits: d.Hits, Misses: d.Misses, Evictions: d.Evictions, Bytes: d.Bytes},
 				tenantLabel, shardLabel)
+			const marksEntry = "marks"
+			for _, entry := range [...]struct {
+				kind    string
+				evicted uint64
+			}{{"sample", d.SampleEvictions}, {"directory", d.DirectoryEvictions}, {marksEntry, d.MarkEvictions}} {
+				o.ObserveInt64(decodeEvictions, int64(min(entry.evicted, math.MaxInt64)), otelmetric.WithAttributes(
+					tenantLabel, shardLabel, attribute.String("entry", entry.kind)))
+			}
 		}
 		if capacity, stats, ok := eng.HistoricalSeriesCacheStats(); ok {
 			observeCache("metric_series_history", "tenant", capacity, stats, tenantLabel, shardLabel)

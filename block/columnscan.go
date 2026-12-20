@@ -78,7 +78,9 @@ func (r *PartReader) ScanBound(ctx context.Context, name string, window int64) (
 	rows := int64(r.manifest.RowCount)
 	n := sizedDirectoryBytes(desc, rows)
 	n += desc.DictRaw + (binary.MaxVarintLen32+24)*desc.DictEntries
-	if desc.CompactDir {
+	if desc.PagedDir {
+		open += metricPageOpeningBytes(desc)
+	} else if desc.CompactDir {
 		open += compactDirOpenBytes(desc)
 	}
 

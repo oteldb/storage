@@ -144,7 +144,7 @@ func checkSizing(c *ColumnDesc, s ColumnSizing, rows uint64) error {
 			s.DirLen, c.Bytes-c.DictOff-c.DictLen-footerLenBytes)
 	case s.DirLen > dirMax:
 		return errors.Wrapf(ErrCorrupt, "directory of %d bytes in an object of %d", s.DirLen, c.Bytes)
-	case s.NumFrames > s.NumGranules, uint64(s.NumGranules) > rows, (!c.CompactDir && s.NumGranules > s.DirLen):
+	case s.NumFrames > s.NumGranules, uint64(s.NumGranules) > rows, (!c.CompactDir && !c.PagedDir && s.NumGranules > s.DirLen):
 		return errors.Wrapf(ErrCorrupt, "%d frames, %d granules for %d rows in a %d-byte directory",
 			s.NumFrames, s.NumGranules, rows, s.DirLen)
 	case s.MaxFrameBytes > c.Bytes:

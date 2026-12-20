@@ -194,3 +194,24 @@ func TestReleaseSeriesPinsKeepsMemo(t *testing.T) {
 	assert.Zero(t, entB.refs)
 	assert.Zero(t, entV.refs)
 }
+
+func TestBlockCacheEvictionEntryKinds(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		key                         blockKey
+		samples, directories, marks uint64
+	}{
+		{key: blockKey{col: colTsID, blk: 0}, samples: 1},
+		{key: blockKey{col: colTsID, blk: -1}, directories: 1},
+		{key: blockKey{col: colMarksID, blk: -1}, marks: 1},
+	} {
+		cache := newBlockCacheWithShards(8, 1)
+		cache.release(cache.insert(&blockEntry{key: test.key, bytes: 8}))
+		cache.release(cache.insert(&blockEntry{key: blockKey{prefix: "replacement", col: colValID}, bytes: 8}))
+		stats := cache.stats()
+		require.Equal(t, uint64(1), stats.Evictions)
+		require.Equal(t, test.samples, stats.SampleEvictions)
+		require.Equal(t, test.directories, stats.DirectoryEvictions)
+		require.Equal(t, test.marks, stats.MarkEvictions)
+	}
+}
