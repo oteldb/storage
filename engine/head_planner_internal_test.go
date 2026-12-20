@@ -14,6 +14,7 @@ import (
 	"github.com/oteldb/storage/internal/memlimit"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/readbudget"
+	"github.com/oteldb/storage/signal"
 )
 
 func TestFixedHeadRotationUsesSeparateCredit(t *testing.T) {
@@ -140,17 +141,54 @@ func TestHeadPlannerBuildsNumericWhileDescriptorsAreBlocked(t *testing.T) {
 func TestSelectiveCountFitsLargeHeadBudget(t *testing.T) {
 	t.Parallel()
 	e := New(Config{Backend: backend.Memory(), DiskSeries: true, ResidentHeadBytes: 1 << 30})
-	defer func() { require.NoError(t, e.Close(t.Context())) }()
+	t.Cleanup(func() { require.NoError(t, e.Close(context.Background())) })
 	in := nodeExporterInputBatch(4096, 0)
 	res := in.append(e)
 	require.NoError(t, res.err)
 	require.Equal(t, 4096, res.result.Accepted)
-	instance := fetch.EqualMatcher{Name: "instance", Value: cpuHost(0)}
-	r := fetch.Request{
-		Start: cpuFixtureBase, End: cpuFixtureBase,
-		Matchers: []fetch.Matcher{{Name: []byte(instance.Name), Match: instance.Predicate(), Spec: &instance}},
+	exact := func(name, value string) fetch.Matcher {
+		eq := fetch.EqualMatcher{Name: name, Value: value}
+		return fetch.Matcher{Name: []byte(name), Match: eq.Predicate(), Spec: &eq}
 	}
-	n, err := e.Count(readbudget.With(t.Context(), readbudget.New(64<<10)), r)
-	require.NoError(t, err)
-	require.Len(t, cpuFixtureModes, n)
+	const metric = "node_cpu_seconds_total"
+	host := cpuHost(0)
+	for _, name := range []string{metric, "another_metric"} {
+		_, err := e.Append(signal.Series{Attributes: signal.Attributes{
+			{Key: []byte("__name__"), Value: signal.StringValue([]byte(name))},
+			{Key: []byte("instance"), Value: signal.StringValue([]byte(host))},
+		}}, cpuFixtureBase, 1)
+		require.NoError(t, err)
+	}
+
+	instance, metricName := exact("instance", host), exact("__name__", metric)
+	idle := fetch.EqualMatcher{Value: "idle"}.Predicate()
+	notIdle := fetch.Matcher{Name: []byte("mode"), Match: func(v signal.Value) bool { return !idle(v) }}
+	missing := fetch.Matcher{Name: []byte("mode"), Match: func(v signal.Value) bool { return v.Kind() == signal.KindEmpty }}
+
+	for _, tt := range []struct {
+		name     string
+		matchers []fetch.Matcher
+		want     int
+	}{
+		{name: "exact", matchers: []fetch.Matcher{instance, metricName}, want: len(cpuFixtureModes) + 1},
+		{name: "negative first", matchers: []fetch.Matcher{notIdle, instance, metricName}, want: len(cpuFixtureModes)},
+		{name: "negative last", matchers: []fetch.Matcher{metricName, instance, notIdle}, want: len(cpuFixtureModes)},
+		{name: "absent", matchers: []fetch.Matcher{instance, metricName, missing}, want: 1},
+		{name: "disjoint positives", matchers: []fetch.Matcher{metricName, instance, exact("instance", cpuHost(1)), notIdle}},
+		{name: "absent metric", matchers: []fetch.Matcher{notIdle, instance, exact("__name__", "absent_metric")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			b := readbudget.New(64 << 10)
+			ctx := readbudget.With(t.Context(), b)
+			r := fetch.Request{Start: cpuFixtureBase, End: cpuFixtureBase, Matchers: tt.matchers}
+			count, err := e.Count(ctx, r)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, count)
+			series, err := e.Series(ctx, r)
+			require.NoError(t, err)
+			require.Len(t, series, tt.want)
+			require.EqualValues(t, 64<<10, b.Remaining())
+		})
+	}
 }

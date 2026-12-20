@@ -691,6 +691,12 @@ func (h *head) resolvePostings(matchers []fetch.Matcher) []signal.SeriesID {
 		return h.canonicalIDs(drain(h.post.All()))
 	}
 
+	if len(matchers) > 1 {
+		if plan := h.planHeadPostings(matchers); plan.anchor >= 0 {
+			return h.resolvePositivePostings(matchers, plan)
+		}
+	}
+
 	its := make([]postings.Postings, len(matchers))
 	for i := range matchers {
 		match := matchers[i].Match
@@ -711,19 +717,7 @@ func (h *head) resolvePostings(matchers []fetch.Matcher) []signal.SeriesID {
 		if selected, ok := h.stringPostings(uint32(nameID), matchers[i]); ok {
 			its[i] = selected
 		} else {
-			its[i] = h.post.Select(uint32(nameID), func(valueID uint32) bool {
-				raw, ok := h.sym.Get(symbols.ID(valueID))
-				if !ok {
-					return false
-				}
-
-				v, _, err := signal.DecodeValue(raw)
-				if err != nil {
-					return false
-				}
-
-				return match(v)
-			})
+			its[i] = h.selectLabelPostings(uint32(nameID), match)
 		}
 
 		if absent {
@@ -732,6 +726,17 @@ func (h *head) resolvePostings(matchers []fetch.Matcher) []signal.SeriesID {
 	}
 
 	return h.canonicalIDs(drain(postings.Intersect(its...)))
+}
+
+func (h *head) selectLabelPostings(nameID uint32, match func(signal.Value) bool) postings.Postings {
+	return h.post.Select(nameID, func(valueID uint32) bool {
+		raw, ok := h.sym.Get(symbols.ID(valueID))
+		if !ok {
+			return false
+		}
+		v, _, err := signal.DecodeValue(raw)
+		return err == nil && match(v)
+	})
 }
 
 func (h *head) canonicalIDs(refs []signal.SeriesID) []signal.SeriesID {

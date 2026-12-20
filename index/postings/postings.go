@@ -121,6 +121,11 @@ func (p *memoryPostings[T]) PostingCount(nameID, valueID uint32) int {
 	return len(p.bucket(pos - 1).series)
 }
 
+// ValueCount returns the number of value lists indexed for nameID.
+func (p *memoryPostings[T]) ValueCount(nameID uint32) int {
+	return len(p.byName[nameID])
+}
+
 // ForName returns the series that carry the attribute nameID with any value.
 func (p *memoryPostings[T]) ForName(nameID uint32) Postings {
 	p.ensureSorted()
