@@ -2558,6 +2558,13 @@ publishing samples. The assigned dictionary and collision high-water mark
 travel with the sample catalog when a private backend mirrors a shard. Fetch
 results retain canonical identity and ordering across shards and tenants.
 
+An engine-local replica cache retains exact two-way catalog bindings after the
+active registry is trimmed. It shares the verified membership allowance and
+scopes proofs to the catalog snapshot and writer term. A hit still checks the
+head and staged batch. In a file-backed 512-series post-trim replay with the
+object cache enabled, median apply time is about 1.06 ms and allocation is
+1 MiB per batch, with 225 KiB of charged binding cache.
+
 The resident series registry uses 24-byte rows for assigned IDs. A registry
 that receives a full-width ID widens its rows without changing the existing
 ordinals. Previously captured views retain their original backing slices.

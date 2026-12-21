@@ -10,6 +10,7 @@ import (
 
 	"github.com/oteldb/storage/backend"
 	backendfile "github.com/oteldb/storage/backend/file"
+	"github.com/oteldb/storage/index/series"
 	"github.com/oteldb/storage/internal/replbatch"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/wal"
@@ -124,6 +125,97 @@ func BenchmarkAssignedReplicaWarmBindings(b *testing.B) {
 			}
 			b.ReportMetric(float64(reads.Bytes())/float64(b.N), "backend-B/op")
 			b.ReportMetric(float64(batchSize*b.N)/b.Elapsed().Seconds(), "samples/s")
+		})
+	}
+}
+
+func recreateAssignedReplicaHead(tb testing.TB, e *Engine) {
+	tb.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, err := e.trimDiskReplicaLocked(tb.Context())
+	require.NoError(tb, err)
+	e.compactDiskHeadLocked()
+	require.Zero(tb, e.head.series.Len())
+}
+
+func TestAssignedReplicaReusesCatalogBindingAfterTrim(t *testing.T) {
+	t.Parallel()
+	s := stagedTestSeries("published")
+	e, reads := openAssignedReplicaWithHistory(t, []signal.Series{s}, 0)
+	data := assignedReplicaFrames(t, []signal.Series{s}, 100)
+	var sequence replbatch.Sequencer
+	firstTerm := replbatch.WithTag(t.Context(), sequence.Next(1))
+
+	require.NoError(t, e.ApplyReplicatedContext(firstTerm, data))
+	recreateAssignedReplicaHead(t, e)
+	reads.Reset()
+	require.NoError(t, e.ApplyReplicatedContext(firstTerm, data))
+	require.Zero(t, reads.Bytes(), "an exact catalog binding survives head recreation")
+
+	recreateAssignedReplicaHead(t, e)
+	e.mu.LockWriter()
+	old := e.seriesTable
+	next := newSeriesSnapshot(old.roots)
+	next.lineage = old.lineage
+	err := e.installSeriesSnapshotLocked(next, nil)
+	e.mu.UnlockWriter()
+	require.NoError(t, err)
+	reads.Reset()
+	require.NoError(t, e.ApplyReplicatedContext(firstTerm, data))
+	require.Positive(t, reads.Bytes(), "a catalog version change rechecks the binding")
+
+	recreateAssignedReplicaHead(t, e)
+	nextTerm := replbatch.WithTag(t.Context(), sequence.Next(2))
+	reads.Reset()
+	require.NoError(t, e.ApplyReplicatedContext(nextTerm, data))
+	require.Positive(t, reads.Bytes(), "a term change rechecks the binding")
+
+	recreateAssignedReplicaHead(t, e)
+	e.mu.LockWriter()
+	const conflictingAlias = signal.MetricCollisionBit + 1
+	e.head.register(series.Entry{ID: assignedKey(conflictingAlias), Series: s})
+	e.noteAssignedAlias(signal.MetricFingerprint(s.AppendHashInput(nil)), conflictingAlias)
+	e.mu.UnlockWriter()
+	require.ErrorIs(t, e.ApplyReplicatedContext(nextTerm, data), wal.ErrCorrupt,
+		"a catalog proof cannot override a conflicting live binding")
+}
+
+func BenchmarkAssignedReplicaBindingsAfterTrim(b *testing.B) {
+	const batchSize = 512
+	input := nodeExporterInputBatch(batchSize, 0)
+	data := assignedReplicaFrames(b, input.series, 100)
+	for _, mode := range []struct {
+		name       string
+		cacheBytes int64
+	}{
+		{name: "file"},
+		{name: "object-cache", cacheBytes: 64 << 20},
+	} {
+		b.Run(mode.name, func(b *testing.B) {
+			e, reads := openAssignedReplicaWithHistory(b, input.series, mode.cacheBytes)
+			var sequence replbatch.Sequencer
+			ctx := replbatch.WithTag(b.Context(), sequence.Next(1))
+			require.NoError(b, e.ApplyReplicatedContext(ctx, data))
+			recreateAssignedReplicaHead(b, e)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(data)))
+			var readBytes int64
+			for b.Loop() {
+				reads.Reset()
+				if err := e.ApplyReplicatedContext(ctx, data); err != nil {
+					b.Fatal(err)
+				}
+				readBytes += reads.Bytes()
+				b.StopTimer()
+				recreateAssignedReplicaHead(b, e)
+				b.StartTimer()
+			}
+			b.ReportMetric(float64(readBytes)/float64(b.N), "backend-B/op")
+			b.ReportMetric(float64(batchSize*b.N)/b.Elapsed().Seconds(), "samples/s")
+			if e.replicaBindings != nil {
+				b.ReportMetric(float64(e.replicaBindings.Stats().Bytes), "binding-B")
+			}
 		})
 	}
 }

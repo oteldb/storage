@@ -58,10 +58,9 @@ func (e *Engine) applyPreparedAssignedReplica(ctx context.Context, p *replicaPre
 		raw = s.AppendHashInput(raw[:0])
 		id := signal.MetricSeriesID(run.id.Lo)
 		if !e.head.hasVerifiedReplicaBinding(run.id, raw) {
-			if err := e.checkAssignedBinding(ctx, id, raw); err != nil {
+			if err := e.checkAssignedReplicaBinding(ctx, id, raw, proofs.lineage, term); err != nil {
 				return err
 			}
-			e.noteAssignedAlias(signal.MetricFingerprint(raw), id)
 			needsProofs = true
 		}
 		if err := e.stageReplicaRun(run.id, s, true, run.ts, run.values, run.weights); err != nil {
@@ -80,6 +79,31 @@ func (e *Engine) applyPreparedAssignedReplica(ctx context.Context, p *replicaPre
 		}
 	}
 	e.assignedReplicaTerm = max(e.assignedReplicaTerm, term)
+	return nil
+}
+
+func (e *Engine) checkAssignedReplicaBinding(ctx context.Context, id signal.MetricSeriesID, raw []byte, version, term uint64) error {
+	fingerprint := signal.MetricFingerprint(raw)
+	// A cached catalog binding still needs to agree with the live head and this batch.
+	if err := e.checkAssignedHeadBinding(assignedKey(id), fingerprint, raw); err != nil {
+		return err
+	}
+	directory := e.replicaBindings
+	key := signal.SeriesID{Hi: version, Lo: uint64(id)}
+	if directory != nil && version != 0 {
+		if verifiedTerm, found := directory.Get(key, raw); found && verifiedTerm == term {
+			e.noteAssignedAlias(fingerprint, id)
+			return nil
+		}
+	}
+	published, err := e.checkAssignedCatalogBinding(ctx, id, fingerprint, raw)
+	if err != nil {
+		return err
+	}
+	if published && directory != nil && version != 0 {
+		directory.Put(key, raw, term)
+	}
+	e.noteAssignedAlias(fingerprint, id)
 	return nil
 }
 

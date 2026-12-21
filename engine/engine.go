@@ -205,6 +205,7 @@ type Config struct {
 	// the rest holds watermarks. Standalone assigned-ID mode uses half its verified-ID
 	// allowance and a separate descriptor binding cache capped at twice SeriesCacheBytes,
 	// 1 GiB and one eighth of the process memory limit.
+	// Assigned-ID cluster engines share the verified-ID allowance with their replica binding cache.
 	// Zero uses 512 MiB, allocated on demand; negative disables both caches.
 	SeriesCacheBytes int64
 	// SeriesContexts shares bounded immutable resource/scope payloads across engines.
@@ -275,6 +276,7 @@ type Engine struct {
 	assignedAliases       map[signal.MetricSeriesID][]signal.MetricSeriesID
 	assignedLookups       assignedLookupQueue
 	assignedBindings      *assignedBindingCache
+	replicaBindings       *series.LookupMap[uint64] // Protected by engine state ownership.
 	metricSeriesRanges    []bucketindex.MetricSeriesRange
 	pendingMetricRanges   []bucketindex.MetricSeriesRange
 	pendingMetricRefMark  bucketindex.MetricSeriesRef
@@ -507,11 +509,14 @@ func newEngine(cfg Config, ids64 bool) *Engine {
 	if cfg.SeparateSeries {
 		e.seriesIDs = seriestable.NewIDCache(cfg.SeriesCacheBytes / 8)
 		verificationBytes := cfg.SeriesCacheBytes / 8
-		if e.standaloneAssignedHeads() {
+		switch {
+		case e.standaloneAssignedHeads():
 			e.assignedBindings = newAssignedBindingCache(assignedBindingCacheBudget(cfg.SeriesCacheBytes, memlimit.Bytes()))
-			if e.assignedBindings != nil {
-				verificationBytes /= 2
-			}
+		case e.uses64BitMetricIDs() && cfg.Term != nil:
+			e.replicaBindings = newCompactBindingMap[uint64](verificationBytes / 2)
+		}
+		if e.assignedBindings != nil || e.replicaBindings != nil {
+			verificationBytes /= 2
 		}
 		e.verifiedIdentities = newVerifiedIdentityCache(verificationBytes)
 	}
