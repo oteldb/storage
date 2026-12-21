@@ -25,9 +25,12 @@ const (
 	MetricFeatureAssignedIDs
 	// MetricFeatureAssignedWALReuse allows recovery from the catalog or an earlier segment in the WAL epoch.
 	MetricFeatureAssignedWALReuse
+	// MetricFeaturePrivateCatalogWAL requires descriptor repair before replay on private storage.
+	MetricFeaturePrivateCatalogWAL
 
 	knownMetricFeatures = MetricFeaturePackedWAL | MetricFeatureSharedSeries | metricFeatureRefHighWater |
-		MetricFeatureCompactReferenceWAL | MetricFeatureAssignedIDs | MetricFeatureAssignedWALReuse
+		MetricFeatureCompactReferenceWAL | MetricFeatureAssignedIDs | MetricFeatureAssignedWALReuse |
+		MetricFeaturePrivateCatalogWAL
 )
 
 // HasSeparateSeries reports whether this catalog uses shared metric descriptors.
@@ -101,6 +104,10 @@ func validateAssignedMetricIDs(ix *Index) error {
 	assigned := ix.MetricFeatures&MetricFeatureAssignedIDs != 0
 	if ix.MetricFeatures&MetricFeatureAssignedWALReuse != 0 && !assigned {
 		return errors.Wrap(ErrCorrupt, "assigned WAL reuse requires assigned metric IDs")
+	}
+	const privateRequired = MetricFeatureSharedSeries | MetricFeatureAssignedWALReuse
+	if ix.MetricFeatures&MetricFeaturePrivateCatalogWAL != 0 && ix.MetricFeatures&privateRequired != privateRequired {
+		return errors.Wrap(ErrCorrupt, "private catalog WAL requires clustered assigned WAL reuse")
 	}
 	if ix.MetricCollisionHighWater != 0 && (!assigned || ix.MetricCollisionHighWater < signal.MetricCollisionBit) {
 		return errors.Wrap(ErrCorrupt, "invalid metric collision high-water mark")

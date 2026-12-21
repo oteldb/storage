@@ -160,6 +160,9 @@ func (s *Storage) descriptorRepairerFor(tid signal.TenantID, prefix string) func
 	}
 	return func(ctx context.Context, root bucketindex.SeriesRoot) error {
 		if s.cluster == nil {
+			if repair, ok := ctx.Value(recoveryDescriptorRepairKey{}).(*recoveryDescriptorRepair); ok {
+				return repair.fetch(ctx, prefix, root)
+			}
 			return backend.ErrNotExist
 		}
 		_, peers := s.completeOwners(tid)

@@ -1102,6 +1102,11 @@ func (s *Storage) recover(ctx context.Context) error {
 		return nil
 	}
 
+	if s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend && s.Uses64BitMetricSeriesIDs() && !s.opts.ReadOnly {
+		repair := &recoveryDescriptorRepair{storage: s}
+		defer repair.close(ctx)
+		ctx = context.WithValue(ctx, recoveryDescriptorRepairKey{}, repair)
+	}
 	ctx = s.obs.Base(ctx)
 	log := s.obs.Logger(ctx)
 	log.Debug("recovery: scanning backend for flushed parts")
@@ -1367,6 +1372,7 @@ func (s *Storage) metricEngineFor(ctx context.Context, tid signal.TenantID) (*en
 		MetricSeriesReferences:    s.opts.MetricSeriesReferences,
 		SharedSeriesBackend:       separateSeries && s.opts.Cluster != nil && !s.opts.Cluster.PrivateBackend,
 		PrivateSeriesBackend:      separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend,
+		PrivateCatalogWAL:         separateSeries && s.opts.Cluster != nil && s.opts.Cluster.PrivateBackend && !s.opts.ReadOnly,
 		RepairSeriesRoot:          s.descriptorRepairerFor(tid, prefix),
 		PackedWAL:                 s.opts.MetricPackedWAL,
 		ResidentHeadBytes:         s.opts.MetricResidentHeadBytes,

@@ -22,9 +22,7 @@ func (e *Engine) assignedRegistrationRecoverable(a *walSeriesAcc, scope uint64) 
 }
 
 func (e *Engine) assignedCatalogCanRecover(a *walSeriesAcc) bool {
-	// Private startup must replay the local suffix while descriptor repair is
-	// still deferred. Keep an independent registration in that WAL epoch.
-	if e.cfg.PrivateSeriesBackend {
+	if e.cfg.PrivateSeriesBackend && e.metricFeatures&bucketindex.MetricFeaturePrivateCatalogWAL == 0 {
 		return false
 	}
 	lineage := e.seriesTable.membershipLineage()

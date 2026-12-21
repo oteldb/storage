@@ -222,6 +222,8 @@ type Config struct {
 	SharedSeriesBackend bool
 	// PrivateSeriesBackend permits separate series with descriptor-aware part mirroring.
 	PrivateSeriesBackend bool
+	// PrivateCatalogWAL allows the local WAL to depend on roots repaired before replay.
+	PrivateCatalogWAL bool
 	// RepairSeriesRoot restores an unavailable catalog-bound descriptor run from the shard's owners.
 	RepairSeriesRoot func(context.Context, bucketindex.SeriesRoot) error
 	// PackedWAL packs references to durable series into local WAL blocks.
