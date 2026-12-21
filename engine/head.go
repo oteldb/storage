@@ -41,6 +41,8 @@ type head struct {
 	encodedRefs                  []uint32
 	descriptorProofs             descriptorProofs
 	replicaBindings              replicaBindingProofs
+	replicaSlabs                 replicaBatchSlabs
+	primaryCovered               primaryReplicaCoverage
 	maxEncodedDescriptor         int
 	samples                      map[signal.SeriesID]*sampleBuf
 	sampleRefs                   []uint32 // Non-nil tracks the ordinals belonging to this sample generation.
@@ -184,7 +186,7 @@ func (h *head) ownedIdentityBytes() int64 {
 	if h.nonStringLabels != nil {
 		n += memsize.Map(h.nonStringLabels)
 	}
-	return n + h.sampleRegistrationBytes()
+	return n + h.sampleRegistrationBytes() + h.replicaSlabs.bytes + h.primaryCovered.sizeBytes()
 }
 
 // rebuildIdentity returns fresh symbol, series and postings structures holding only the identities
@@ -825,6 +827,8 @@ func (h *head) detach() (map[signal.SeriesID]*sampleBuf, int64, time.Time) {
 	detached, bytes, since := h.samples, h.bytes, h.since
 	h.frozenMemory, h.memory = h.memory, sampleArena{}
 	h.replicaTrimmedBytes = 0
+	h.primaryCovered = primaryReplicaCoverage{}
+	h.replicaSlabs = replicaBatchSlabs{}
 	h.samples = make(map[signal.SeriesID]*sampleBuf)
 	h.buffers = headBuffers{}
 	h.bytes = 0

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
 
 	"github.com/go-faster/errors"
 
@@ -32,6 +33,9 @@ func (e *Engine) applyAssignedReplica(ctx context.Context, data []byte) error {
 	}
 	p.prepareReplicaBindings()
 	tag, tagged := replbatch.FromContext(ctx)
+	if tagged && e.cfg.ReplicaBatchCoverage {
+		p.batchDigest = sha256.Sum256(data)
+	}
 	return e.applyCheckedAssignedReplica(ctx, p, tag, tagged)
 }
 
@@ -66,7 +70,13 @@ func (e *Engine) applyCheckedAssignedReplica(ctx context.Context, p *replicaPrep
 		}
 	}
 	defer e.clearDiskPendingLocked()
-	return e.applyPreparedAssignedReplica(p, tag.Term)
+	if slab := e.head.replicaSlabs.batches[tag]; slab != nil {
+		if slab.digest != p.batchDigest {
+			return errors.Wrap(wal.ErrCorrupt, "replica batch tag has a different payload")
+		}
+		return nil
+	}
+	return e.applyPreparedAssignedReplica(p, tag)
 }
 
 func (e *Engine) checkReplicaAuthority(ctx context.Context, tag replbatch.Tag, tagged bool) error {
@@ -82,11 +92,11 @@ func (e *Engine) checkReplicaAuthority(ctx context.Context, tag replbatch.Tag, t
 	return nil
 }
 
-func (e *Engine) applyPreparedAssignedReplica(p *replicaPreparation, term uint64) error {
+func (e *Engine) applyPreparedAssignedReplica(p *replicaPreparation, tag replbatch.Tag) error {
 	defer e.walB.reset()
 	e.preloadAuthoritativeSeriesBatchLocked(p.ids)
 	proofs := &e.head.replicaBindings
-	proofs.begin(e.seriesTable, term)
+	proofs.begin(e.seriesTable, tag.Term)
 	needsProofs := false
 	for _, run := range p.runs {
 		binding := &p.bindings[run.descriptor-1]
@@ -105,8 +115,9 @@ func (e *Engine) applyPreparedAssignedReplica(p *replicaPreparation, term uint64
 			return err
 		}
 	}
+	e.installReplicaBatchSlab(tag, p.batchDigest)
 	e.walB.apply(e.head)
-	e.rememberReplicaBindings(p, proofs.lineage, term)
+	e.rememberReplicaBindings(p, proofs.lineage, tag.Term)
 	if needsProofs {
 		for i, id := range e.walB.order {
 			acc := &e.walB.accs[i]
@@ -117,7 +128,7 @@ func (e *Engine) applyPreparedAssignedReplica(p *replicaPreparation, term uint64
 			proofs.add(ref, proofs.lineage)
 		}
 	}
-	e.assignedReplicaTerm = max(e.assignedReplicaTerm, term)
+	e.assignedReplicaTerm = max(e.assignedReplicaTerm, tag.Term)
 	return nil
 }
 
