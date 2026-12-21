@@ -383,10 +383,15 @@ series retain their slots at installation; only dead slots are cleared and recyc
 made while rebuilding therefore keep their watermarks, and a reused slot inherits no old bound.
 `IdentityBytes` includes persistent slot references, watermark pages and reusable slot IDs.
 
-Exact matcher specs and finite string hints seek symbol IDs and postings directly when a label
-has only string values. A metered set of names with non-string values keeps those labels on the
-full predicate scan, preserving canonical text equality across types. Necessary hints still run
-the original predicate; absent-label unions are unchanged. Identity rebuilds replace the set too.
+Exact matcher specs and finite string hints seek symbol IDs and postings directly for string
+labels. The head intersects eligible exact postings with the shortest list first, then seeks
+residual string predicates against the intersection. Admission charges the candidate bound and
+the temporary posting unions separately. A residual that accepts a missing label also checks
+the label's presence postings at each candidate.
+
+The head keeps the full estimate for queries without an exact anchor or with mixed label types.
+Necessary hints still run the original predicate. Identity rebuilds replace the tracked set of
+mixed label names.
 
 Metric flushes emit identities in canonical SeriesID order across the whole frozen generation,
 then split that stream by the existing encoding/workspace limits. Parts from one generation have
