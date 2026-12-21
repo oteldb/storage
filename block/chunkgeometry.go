@@ -73,7 +73,7 @@ func (g *chunkGeometry) bytes() int64 {
 	return int64(unsafe.Sizeof(*g)) + int64(len(g.rows)+len(g.minima)+len(g.spans))
 }
 
-func readChunkGeometry(c *dirCursor, count int, chk dirCheck) (*chunkGeometry, error) {
+func newChunkGeometry(count int, chk dirCheck) (*chunkGeometry, uint64, int64) {
 	rowCeiling := maxPartRows
 	if chk.rows > 0 {
 		rowCeiling = uint64(chk.rows)
@@ -85,6 +85,11 @@ func readChunkGeometry(c *dirCursor, count int, chk dirCheck) (*chunkGeometry, e
 	}
 	g := &chunkGeometry{count: count, timeBounds: chk.timeBounds,
 		rowWidth: directoryWidth(rowCeiling), minWidth: timeWidth, spanWidth: timeWidth}
+	return g, rowCeiling, timeBase
+}
+
+func readChunkGeometry(c *dirCursor, count int, chk dirCheck) (*chunkGeometry, error) {
+	g, rowCeiling, timeBase := newChunkGeometry(count, chk)
 	var rows, previous int64
 	for i := range count {
 		n, err := c.uvarint("chunk rows")
@@ -95,15 +100,7 @@ func readChunkGeometry(c *dirCursor, count int, chk dirCheck) (*chunkGeometry, e
 			return nil, errors.Wrap(ErrCorrupt, "invalid chunk row count")
 		}
 		rows += int64(n)
-		if i == 0 {
-			g.fixedRows = int64(n)
-		}
-		if g.rows == nil && int64(n) != g.fixedRows {
-			g.expandRows(i)
-		}
-		if g.rows != nil {
-			appendDirectoryUint(g.rows, i+1, g.rowWidth, uint64(rows))
-		}
+		g.putRows(i, int64(n), rows)
 		if !chk.timeBounds {
 			continue
 		}
@@ -127,6 +124,18 @@ func readChunkGeometry(c *dirCursor, count int, chk dirCheck) (*chunkGeometry, e
 		return nil, errors.Wrap(ErrCorrupt, "chunk rows differ from manifest")
 	}
 	return g, nil
+}
+
+func (g *chunkGeometry) putRows(i int, n, rows int64) {
+	if i == 0 {
+		g.fixedRows = n
+	}
+	if g.rows == nil && n != g.fixedRows {
+		g.expandRows(i)
+	}
+	if g.rows != nil {
+		appendDirectoryUint(g.rows, i+1, g.rowWidth, uint64(rows))
+	}
 }
 
 func (g *chunkGeometry) expandRows(i int) {

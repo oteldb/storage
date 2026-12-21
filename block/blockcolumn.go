@@ -323,6 +323,8 @@ type dirCheck struct {
 	timeRange          bool
 	minTime, maxTime   int64
 	compactDir         bool
+	pagedDir           bool
+	pageChunks         int
 	dirComp            *compress.Compressor
 	checked            bool
 	// sizing is the manifest's record of the directory, nil when it keeps none. Counts are compared
@@ -335,7 +337,7 @@ type dirCheck struct {
 
 func newDirCheck(desc ColumnDesc, lim decodeLimits) dirCheck {
 	chk := dirCheck{
-		checked: desc.Checked, rawMax: lim.frames, rawPerGranule: lim.framesPerGranule,
+		checked: desc.Checked, pagedDir: desc.PagedDir, rawMax: lim.frames, rawPerGranule: lim.framesPerGranule,
 		rows: lim.rows, maxBlockRows: desc.MaxBlockRows, timeBounds: desc.TimeBounds, compactDir: desc.CompactDir,
 		timeRange: desc.TimeBounds, minTime: desc.MinInt64, maxTime: desc.MaxInt64,
 	}
@@ -553,6 +555,9 @@ func parseFramedDirAt(dir, data []byte, chk dirCheck) (blockDir, error) {
 // parseDetachedDir parses a directory held apart from the frameBytes of frames it describes,
 // requiring it to span dir exactly and the frames to total frameBytes.
 func parseDetachedDir(dir []byte, frameBytes int64, chk dirCheck) (blockDir, error) {
+	if chk.pagedDir {
+		return parseMetricPages(dir, frameBytes, chk)
+	}
 	if chk.compactDir {
 		return parseCompactDir(dir, frameBytes, chk)
 	}
@@ -623,6 +628,10 @@ func parseFramedDirFields(dir []byte, dataMax int64, chk dirCheck) (blockDir, in
 	if sz := chk.sizing; sz != nil && (nGranules64 != uint64(sz.NumGranules) || nFrames64 != uint64(sz.NumFrames)) {
 		return blockDir{}, 0, 0, errors.Wrapf(ErrCorrupt, "block dir counts %d/%d, the manifest says %d/%d",
 			nGranules64, nFrames64, sz.NumGranules, sz.NumFrames)
+	}
+
+	if chk.pageChunks > 0 && (nGranules64 != uint64(chk.pageChunks) || nFrames64 != nGranules64) {
+		return blockDir{}, 0, 0, errors.Wrap(ErrCorrupt, "metric directory page chunk count")
 	}
 
 	nGranules, nFrames := int(nGranules64), int(nFrames64)
@@ -1326,11 +1335,13 @@ func decodeBlockedRange[T any](
 // that decodes several blocks (e.g. a per-block cache filling its misses) does not re-parse it per
 // block. Obtain one via [ColumnReader.Decoder]; it holds the column's already-read object.
 type Decoder struct {
-	rows  int
-	kind  Kind
-	codec chunk.Codec
-	i64   decodeFunc[int64]
-	f64   decodeFunc[float64]
+	paged      *selectedMetricPages
+	activePage int
+	rows       int
+	kind       Kind
+	codec      chunk.Codec
+	i64        decodeFunc[int64]
+	f64        decodeFunc[float64]
 
 	// shared is the column's shared dictionary. Every granule that joined it carries only ids into
 	// it, so it is parsed at open and resolved against here.
@@ -1350,35 +1361,55 @@ type Decoder struct {
 }
 
 // NumBlocks returns the column's block count.
-func (d *Decoder) NumBlocks() int { return d.streams.dir.nBlocks() }
+func (d *Decoder) NumBlocks() int {
+	if d.paged != nil {
+		return d.paged.table.chunks
+	}
+	return d.streams.dir.nBlocks()
+}
 
 // BlockRows returns the column's nominal block size in rows.
 func (d *Decoder) BlockRows() int { return d.streams.dir.blockRows }
 
 // BlockSpan returns block blk's half-open row range [lo, hi) in the column.
 func (d *Decoder) BlockSpan(blk int) (lo, hi int) {
+	if p := d.paged; p != nil {
+		dir, local, rows, err := p.forBlock(blk)
+		if err != nil {
+			return d.rows, d.rows
+		}
+		lo, hi = dir.span(local, rows)
+		base := p.table.row(blk / metricPageChunks)
+		return base + lo, base + hi
+	}
 	return d.streams.dir.span(blk, d.rows)
 }
 
 // DecodeInt64 decodes block blk into a fresh slice (for an int64 column).
 func (d *Decoder) DecodeInt64(blk int) ([]int64, error) {
-	return decodeOneBlockInto(&d.streams, d.rows, blk, nil, d.i64)
+	return d.DecodeInt64Into(blk, nil)
 }
 
 // DecodeInt64Into decodes block blk into dst (for an int64 column), reusing dst's backing array when
 // it has room for the block's rows — so a caller drawing dst from a pool decodes without allocating
 // the output. Passing a nil dst is equivalent to [Decoder.DecodeInt64].
 func (d *Decoder) DecodeInt64Into(blk int, dst []int64) ([]int64, error) {
+	if d.paged != nil {
+		return decodePagedMetricChunk(d, blk, dst, d.i64)
+	}
 	return decodeOneBlockInto(&d.streams, d.rows, blk, dst, d.i64)
 }
 
 // DecodeFloat64 decodes block blk into a fresh slice (for a float64 column).
 func (d *Decoder) DecodeFloat64(blk int) ([]float64, error) {
-	return decodeOneBlockInto(&d.streams, d.rows, blk, nil, d.f64)
+	return d.DecodeFloat64Into(blk, nil)
 }
 
 // DecodeFloat64Into is the float64 analog of [Decoder.DecodeInt64Into].
 func (d *Decoder) DecodeFloat64Into(blk int, dst []float64) ([]float64, error) {
+	if d.paged != nil {
+		return decodePagedMetricChunk(d, blk, dst, d.f64)
+	}
 	return decodeOneBlockInto(&d.streams, d.rows, blk, dst, d.f64)
 }
 

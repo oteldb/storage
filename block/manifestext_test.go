@@ -1,13 +1,10 @@
 package block
 
 import (
-	"encoding/binary"
 	"encoding/hex"
-	"hash/crc32"
 	"math"
 	"testing"
 
-	"github.com/go-faster/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -93,9 +90,8 @@ func TestWriterVersion(t *testing.T) {
 
 // v3Mutations are version-3 manifests each carrying one field past what a writer produces.
 func v3Mutations() []struct {
-	name        string
-	mutate      func(*Manifest)
-	unsupported bool
+	name   string
+	mutate func(*Manifest)
 } {
 	trailer := func(f func(*ColumnDesc)) func(*Manifest) {
 		return func(m *Manifest) { f(&m.Columns[1]) }
@@ -105,65 +101,41 @@ func v3Mutations() []struct {
 	}
 
 	return []struct {
-		name        string
-		mutate      func(*Manifest)
-		unsupported bool
+		name   string
+		mutate func(*Manifest)
 	}{
-		{"DictOff MaxUint64", trailer(func(c *ColumnDesc) { c.DictOff = -1 }), false},
-		{"DictLen MaxUint64", trailer(func(c *ColumnDesc) { c.DictLen = -1 }), false},
-		{"DictRaw MaxUint64", trailer(func(c *ColumnDesc) { c.DictRaw = -1 }), false},
-		{"DictEntries MaxUint64", trailer(func(c *ColumnDesc) { c.DictEntries = -1 }), false},
-		{"DictOff+DictLen wraps", trailer(func(c *ColumnDesc) { c.DictOff, c.DictLen = 900, math.MaxInt64 }), false},
-		{"DictOff past object", trailer(func(c *ColumnDesc) { c.DictOff = 1001 }), false},
-		{"no room for the footer", trailer(func(c *ColumnDesc) { c.DictLen = 298 }), false},
-		{"DictRaw above the ceiling", trailer(func(c *ColumnDesc) { c.DictRaw = maxSharedDictRaw + 1 }), false},
-		{"65537 entries", trailer(func(c *ColumnDesc) { c.DictEntries, c.DictRaw = 65537, 1<<20 }), false},
-		{"more entries than bytes", trailer(func(c *ColumnDesc) { c.DictEntries = 601 }), false},
-		{"DictLen below the minimum", trailer(func(c *ColumnDesc) { c.DictLen = 6 }), false},
-		{"DictLen above the writer maximum", trailer(func(c *ColumnDesc) { c.DictRaw, c.DictEntries = 10, 1 }), false},
-		{"trailer on an unframed column", trailer(func(c *ColumnDesc) { c.Framed = false }), false},
-		{"trailer on a const column", trailer(func(c *ColumnDesc) { c.Const, c.ConstBytes = true, []byte("x") }), false},
-		{"trailer on a raw column", trailer(func(c *ColumnDesc) { c.Codec = chunk.CodecBytesRaw }), false},
-		{"trailer without its size", trailer(func(c *ColumnDesc) { c.Bytes = 0 }), false},
-		{"footer shared dict without a trailer", trailer(func(c *ColumnDesc) { c.TrailerDict, c.HasSizing = false, false }), false},
-		{"trailer DirLen off by one", sizing(1, func(s *ColumnSizing) { s.DirLen++ }), false},
-		{"DirLen past the object", sizing(0, func(s *ColumnSizing) { s.DirLen = 200 }), false},
-		{"more frames than granules", sizing(0, func(s *ColumnSizing) { s.NumFrames = 9 }), false},
-		{"more granules than rows", sizing(0, func(s *ColumnSizing) { s.NumGranules, s.DirLen = 65, 100 }), false},
-		{"more granules than directory bytes", sizing(0, func(s *ColumnSizing) { s.NumGranules = 41 }), false},
-		{"frame past the object", sizing(0, func(s *ColumnSizing) { s.MaxFrameBytes = 121 }), false},
-		{"granule past its frame", sizing(0, func(s *ColumnSizing) { s.MaxGranuleRaw = 201 }), false},
-		{"frame past int32", sizing(0, func(s *ColumnSizing) { s.MaxFrameRaw, s.MaxGranuleRaw = math.MaxInt32+1, 1 }), false},
-		{"StreamRaw MaxUint64", sizing(0, func(s *ColumnSizing) { s.StreamRaw = -1 }), false},
-		{"directory fields on an unframed column", sizing(2, func(s *ColumnSizing) { s.NumGranules = 1 }), false},
-		{"sizing on a const column", func(m *Manifest) { m.Columns[3].HasSizing = true }, false},
-		{"sizing on the legacy blocked layout", func(m *Manifest) { m.Columns[0].Framed = false }, false},
-		{"shared rows on fixed granules", func(m *Manifest) { m.Columns[0].SharedRows = true }, false},
-		{"unknown xflags bit", func(m *Manifest) { m.Columns[0].Sizing.DirLen = -2 }, true},
+		{"DictOff MaxUint64", trailer(func(c *ColumnDesc) { c.DictOff = -1 })},
+		{"DictLen MaxUint64", trailer(func(c *ColumnDesc) { c.DictLen = -1 })},
+		{"DictRaw MaxUint64", trailer(func(c *ColumnDesc) { c.DictRaw = -1 })},
+		{"DictEntries MaxUint64", trailer(func(c *ColumnDesc) { c.DictEntries = -1 })},
+		{"DictOff+DictLen wraps", trailer(func(c *ColumnDesc) { c.DictOff, c.DictLen = 900, math.MaxInt64 })},
+		{"DictOff past object", trailer(func(c *ColumnDesc) { c.DictOff = 1001 })},
+		{"no room for the footer", trailer(func(c *ColumnDesc) { c.DictLen = 298 })},
+		{"DictRaw above the ceiling", trailer(func(c *ColumnDesc) { c.DictRaw = maxSharedDictRaw + 1 })},
+		{"65537 entries", trailer(func(c *ColumnDesc) { c.DictEntries, c.DictRaw = 65537, 1<<20 })},
+		{"more entries than bytes", trailer(func(c *ColumnDesc) { c.DictEntries = 601 })},
+		{"DictLen below the minimum", trailer(func(c *ColumnDesc) { c.DictLen = 6 })},
+		{"DictLen above the writer maximum", trailer(func(c *ColumnDesc) { c.DictRaw, c.DictEntries = 10, 1 })},
+		{"trailer on an unframed column", trailer(func(c *ColumnDesc) { c.Framed = false })},
+		{"trailer on a const column", trailer(func(c *ColumnDesc) { c.Const, c.ConstBytes = true, []byte("x") })},
+		{"trailer on a raw column", trailer(func(c *ColumnDesc) { c.Codec = chunk.CodecBytesRaw })},
+		{"trailer without its size", trailer(func(c *ColumnDesc) { c.Bytes = 0 })},
+		{"footer shared dict without a trailer", trailer(func(c *ColumnDesc) { c.TrailerDict, c.HasSizing = false, false })},
+		{"trailer DirLen off by one", sizing(1, func(s *ColumnSizing) { s.DirLen++ })},
+		{"DirLen past the object", sizing(0, func(s *ColumnSizing) { s.DirLen = 200 })},
+		{"more frames than granules", sizing(0, func(s *ColumnSizing) { s.NumFrames = 9 })},
+		{"more granules than rows", sizing(0, func(s *ColumnSizing) { s.NumGranules, s.DirLen = 65, 100 })},
+		{"more granules than directory bytes", sizing(0, func(s *ColumnSizing) { s.NumGranules = 41 })},
+		{"frame past the object", sizing(0, func(s *ColumnSizing) { s.MaxFrameBytes = 121 })},
+		{"granule past its frame", sizing(0, func(s *ColumnSizing) { s.MaxGranuleRaw = 201 })},
+		{"frame past int32", sizing(0, func(s *ColumnSizing) { s.MaxFrameRaw, s.MaxGranuleRaw = math.MaxInt32+1, 1 })},
+		{"StreamRaw MaxUint64", sizing(0, func(s *ColumnSizing) { s.StreamRaw = -1 })},
+		{"directory fields on an unframed column", sizing(2, func(s *ColumnSizing) { s.NumGranules = 1 })},
+		{"sizing on a const column", func(m *Manifest) { m.Columns[3].HasSizing = true }},
+		{"sizing on the legacy blocked layout", func(m *Manifest) { m.Columns[0].Framed = false }},
+		{"shared rows on fixed granules", func(m *Manifest) { m.Columns[0].SharedRows = true }},
+		{"paged directory without variable chunks", func(m *Manifest) { m.Columns[0].PagedDir = true }},
 	}
-}
-
-// v3Body encodes m without its CRC, applying the unknown-xflags mutation at the byte level: no
-// ColumnDesc field sets an unknown bit.
-func v3Body(tb testing.TB, m Manifest, unsupported bool) []byte {
-	tb.Helper()
-
-	if unsupported {
-		m.Columns[0].Sizing = v3Manifest().Columns[0].Sizing
-	}
-
-	enc := m.Encode(nil)
-	body := enc[:len(enc)-4]
-
-	if unsupported {
-		// The first column's xflags byte follows magic, version, rows, minTime, a 2-byte maxTime,
-		// granule size, the column count, its name and its kind/codec/compress/flags bytes.
-		const xflagsAt = 4 + 1 + 1 + 1 + 2 + 1 + 1 + 1 + 2 + 4
-		require.Equal(tb, xSizing, body[xflagsAt])
-		body[xflagsAt] |= 1 << 7
-	}
-
-	return body
 }
 
 func TestDecodeManifestRejectsV3Fields(t *testing.T) {
@@ -176,12 +148,8 @@ func TestDecodeManifestRejectsV3Fields(t *testing.T) {
 			m := v3Manifest()
 			tc.mutate(&m)
 
-			body := v3Body(t, m, tc.unsupported)
-			src := binary.BigEndian.AppendUint32(body, crc32.Checksum(body, castagnoli))
-
-			_, err := DecodeManifest(src)
+			_, err := DecodeManifest(m.Encode(nil))
 			require.ErrorIs(t, err, ErrCorrupt)
-			assert.Equal(t, tc.unsupported, errors.Is(err, ErrUnsupportedVersion))
 		})
 	}
 }

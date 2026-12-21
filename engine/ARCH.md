@@ -2621,3 +2621,8 @@ Native batches with shared immutable point attributes can supply ordered series
 runs. Once a point stages the requested identity, later points in the run reuse
 its accumulator and still apply their individual admission rules.
 Folded labels are materialized on registration.
+
+For a paged metric column, SIDX row ranges select which directory pages to open. Fetch admission
+charges the table, an upper bound on the selected pages, and private numeric frame scratch.
+The aggregate decoded-cache eviction counter has a companion
+`storage.metric.decode.cache.evictions` counter split by `sample`, `directory`, and `marks` entries.

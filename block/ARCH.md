@@ -689,3 +689,13 @@ wire bytes are unchanged. Synthetic accumulators without counters keep the conse
 The stream writer exposes a read-only borrowed run view after an ID append. The view follows
 writer mutation and is not independently owned; sidecar writers refresh it after append or
 reservation and never modify it. Numeric and sidecar serialization use the same ID ordering.
+
+Streamed variable numeric columns with more than 256 chunks store a paged footer directory.
+Each page contains up to 256 chunks in the compact directory encoding. A checksummed footer
+table maps the first row in each page to both the frame and directory offsets. Offsets in the
+table are 64-bit. Frame checksums and the sample codecs are shared across the two directory
+layouts. The column manifest marks paged directories with a descriptor extension bit.
+
+A selective reader loads a single footer table and opens pages intersecting its selected row
+ranges. It uses those pages to prune by time and read the matching frames. Whole-column readers
+and scans use the same page decoder and rebuild the usual packed directory.

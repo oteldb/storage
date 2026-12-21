@@ -146,12 +146,37 @@ func (p *enginePlan) variableDecodeEstimate(ctx context.Context, pt *part, range
 			columns = append(columns, colSF)
 		}
 	}
-	for _, name := range columns {
+	workspaceColumns := columns
+	if time, ok := pt.reader.ColumnDescByName(colTs); !need.values && ok && time.Const {
+		// With constant timestamps the first nonconstant numeric column supplies the row geometry.
+		for _, name := range []string{colValue, colSF} {
+			if desc, ok := pt.reader.ColumnDescByName(name); ok && !desc.Const {
+				workspaceColumns = append(workspaceColumns, name)
+				break
+			}
+		}
+	}
+	for _, name := range workspaceColumns {
 		desc, ok := pt.reader.ColumnDescByName(name)
 		if !ok {
 			return 0, errors.Wrap(block.ErrCorrupt, "missing chunk column")
 		}
 		if !desc.Const {
+			if reader := p.blockReaders[pt]; reader != nil {
+				if size, ok := pt.reader.MetricPageBound(ctx, name, int64(len(ranges)), selected); ok {
+					cid, _ := metricNumericColumn(name)
+					reader.pagedColumns[cid] = true
+					if reader.pagedRanges == nil {
+						reader.pagedRanges = make([]block.MetricPageRange, 0, len(ranges))
+						for _, rng := range ranges {
+							reader.pagedRanges = append(reader.pagedRanges, block.MetricPageRange{Start: rng.start, End: rng.end})
+						}
+						total += int64(len(ranges)) * memsize.Of[block.MetricPageRange]()
+					}
+					total += size
+					continue
+				}
+			}
 			retained, open, ok := pt.reader.ScanBound(ctx, name, 0)
 			if !ok {
 				return 0, errors.New("cannot bound variable chunk metadata")

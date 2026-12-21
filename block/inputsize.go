@@ -102,7 +102,9 @@ func sizedInput(desc ColumnDesc, rows int64) ColumnInputSize {
 		in.OpenBytes = s.DirLen
 	}
 
-	if desc.CompactDir {
+	if desc.PagedDir {
+		in.OpenBytes = satAdd(in.OpenBytes, metricPageOpeningBytes(desc))
+	} else if desc.CompactDir {
 		in.OpenBytes = satAdd(in.OpenBytes, compactDirOpenBytes(desc))
 	}
 	return in
@@ -176,4 +178,10 @@ func (r *PartReader) sourceWideInput(desc ColumnDesc) ColumnInputSize {
 	in.Resident, in.WholeResident = charge, charge
 
 	return in
+}
+
+func metricPageOpeningBytes(desc ColumnDesc) int64 {
+	count := min(int64(metricPageChunks), desc.Sizing.NumGranules)
+	s := ColumnSizing{NumGranules: count, NumFrames: count}
+	return compactDirBound(s, desc.TimeBounds) + count*48 + (4 << 10)
 }

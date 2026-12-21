@@ -1249,7 +1249,7 @@ func (c *streamColumn) finish(ctx context.Context, granuleSize int, sizing bool)
 		return ColumnDesc{}, nil, 0, err
 	}
 
-	desc.CompactDir = acc.packedDir
+	desc.CompactDir, desc.PagedDir = acc.packedDir, acc.pagedDir
 	if sizing {
 		desc.HasSizing, desc.Sizing = true, acc.sizing()
 	}
@@ -1321,10 +1321,11 @@ func appendFloat64Granule(dst []byte, codec chunk.Codec, budget uint8, vals []fl
 // they all are — is written after them as a footer. Either way the directory itself stays in memory:
 // it is two integers per frame and one per granule, kilobytes against a column of hundreds of MiB.
 type blockAccum struct {
-	compactDir, packedDir bool
-	comp                  *compress.Compressor
-	dirComp               *compress.Compressor
-	compressBytes         int
+	compactDir, packedDir  bool
+	pagedDir, pagedNumeric bool
+	comp                   *compress.Compressor
+	dirComp                *compress.Compressor
+	compressBytes          int
 
 	frames                     [][]byte // retained frames; empty once a sink is attached
 	frameDir                   []byte
@@ -1501,6 +1502,10 @@ func (a *blockAccum) finish(ctx context.Context, blockRows int, region []byte) (
 	}
 
 	if a.sink != nil {
+		if a.usePagedDirectory(blockRows, region) {
+			n, err := a.finishPagedDirectory(ctx, blockRows)
+			return nil, n, err
+		}
 		dir := a.encodeDir(blockRows)
 		a.dirLen = len(dir)
 
@@ -1624,14 +1629,33 @@ func (a *blockAccum) finishDirectoryBytes(timeBounds bool) int64 {
 	if timeBounds {
 		pendingChunk += 2 * binary.MaxVarintLen64
 	}
-	return known + 3*binary.MaxVarintLen64 + dirCRCBytes + footerLenBytes + 2*pendingChunk
+	n := known + 3*binary.MaxVarintLen64 + dirCRCBytes + footerLenBytes + 2*pendingChunk
+	if a.pagedNumeric && a.sink != nil && a.frameCount+2 > metricPageChunks {
+		n += metricTableBytes(int64(a.frameCount)+2) + 2*compactDirBound(
+			ColumnSizing{NumGranules: metricPageChunks, NumFrames: metricPageChunks}, timeBounds)
+	}
+	return n
 }
 
 // encodeDir serializes the frame/granule directory, the same bytes under both layouts.
 func (a *blockAccum) encodeDir(blockRows int) []byte {
-	var dir []byte
+	dir := a.appendRawDir(nil, blockRows)
+	a.packedDir = false
+	if a.variable && a.compactDir {
+		packed := packCompactDir(nil, dir, a.dirComp)
+		if len(packed) < len(dir) {
+			a.packedDir = true
+			return packed
+		}
+	}
+	return dir
+}
+
+func (a *blockAccum) appendRawDir(dir []byte, blockRows int) []byte {
 	if a.directoryTracked {
-		dir = make([]byte, 0, a.rawDirectoryBytes(blockRows))
+		if n := int(a.rawDirectoryBytes(blockRows)); cap(dir)-len(dir) < n {
+			dir = append(make([]byte, 0, len(dir)+n), dir...)
+		}
 	}
 	dir = binary.AppendUvarint(dir, uint64(len(a.gLens)))
 	dir = binary.AppendUvarint(dir, uint64(blockRows))
@@ -1655,15 +1679,6 @@ func (a *blockAccum) encodeDir(blockRows int) []byte {
 		}
 	}
 	dir = binary.LittleEndian.AppendUint32(dir, crc32.Checksum(dir, castagnoli))
-	a.packedDir = false
-	if a.variable && a.compactDir {
-		packed := binary.AppendUvarint(nil, uint64(len(dir)))
-		packed = a.dirComp.Compress(packed, dir)
-		if len(packed)+dirCRCBytes < len(dir) {
-			a.packedDir = true
-			return binary.LittleEndian.AppendUint32(packed, crc32.Checksum(packed, castagnoli))
-		}
-	}
 	return dir
 }
 

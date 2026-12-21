@@ -111,11 +111,19 @@ func (d *Decoder) Int64Cursor(blk int) (chunk.TsCursor, error) {
 	if blk < 0 || blk >= d.NumBlocks() {
 		return nil, errors.Wrapf(ErrCorrupt, "block %d outside [0,%d)", blk, d.NumBlocks())
 	}
-	stream, err := d.streams.granule(blk)
+	local, total := blk, d.rows
+	if d.paged != nil {
+		var err error
+		local, total, err = d.useMetricPage(blk)
+		if err != nil {
+			return nil, err
+		}
+	}
+	stream, err := d.streams.granule(local)
 	if err != nil {
 		return nil, err
 	}
-	rows := blockRowsAt(d.streams.dir, d.rows, blk)
+	rows := blockRowsAt(d.streams.dir, total, local)
 	if d.codec == chunk.CodecT64 {
 		d.ints, _, err = chunk.DecodeIntsT64(d.ints[:0], stream, rows)
 		if err != nil {

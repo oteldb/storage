@@ -468,7 +468,8 @@ func FuzzManifestDecodeBody(f *testing.F) {
 	for _, tc := range v3Mutations() {
 		m := v3Manifest()
 		tc.mutate(&m)
-		f.Add(v3Body(f, m, tc.unsupported))
+		encoded := m.Encode(nil)
+		f.Add(encoded[:len(encoded)-4])
 	}
 
 	f.Fuzz(func(t *testing.T, body []byte) {
