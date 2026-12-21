@@ -409,7 +409,7 @@ Metric instruments (all prefixed `storage.`):
 | `wal.appends` / `wal.fsyncs` / `wal.rotations` | — | WAL activity |
 | `wal.written` | By | Cumulative bytes written to WAL files before checkpointing |
 | `wal.descriptor_references` | — | First-sample series references to published metric descriptors, including references in packed blocks |
-| `wal.descriptors_omitted` | — | Primary WAL series frames omitted because the same local segment already contains the descriptor |
+| `wal.descriptors_omitted` | — | Primary WAL registrations omitted through a local WAL or confirmed catalog binding |
 | `wal.packed_blocks` | — | WAL frames carrying multiple singleton references |
 | `wal.sync_failures` / `wal.sync_failing` | — | background fsyncs that failed, and a gauge: 1 while the latest sync pass had a failure (`StoreStats.WALSync`). A non-zero gauge means `WALSyncInterval`'s power-loss bound is not holding; the sync retries every tick, so it clears on its own once the disk recovers |
 | `corruption.detected` | `component`, `disposition` | on-disk artifacts that failed an integrity check. `disposition=fatal` is an operation that failed on one: a corrupt manifest or bucket index (`part`, `bucket_index`) fails the load. These count only errors carrying a corruption sentinel, never a backend that failed to answer. `disposition=wanted` is a part that stayed corrupt over three consecutive loads and was handed to repair as a want (`part`), one count when it is handed over. `disposition=tolerated` is corruption the engine fell back from and served on: a bloom sidecar (`bloom` — the part stops pruning on that column), a part's identity object (`part_identity` — its rows stay unresolvable until a merge rewrites the part), the paged series index or series-stats sidecar (`series_index`, `series_stats` — slower opens and aggregates), marks (`marks` — no granule pruning), an adopted part (`part` — left out of the read set), a record part whose rows are not timestamp-ordered within a stream, or whose stream column is not grouped in stream order (`stream_order` — merged without losing a row from a whole decode, once per merge that reads it, but its windowed reads are already unreliable), a damaged WAL region (`wal` — one count per region replay skipped at `Open`; its records are lost, a Warn log names the segment, offset and bytes, and the segment is copied aside as `{segment}.damaged`, the newest four kept). A tolerated artifact counts at every open or first read that meets it, so a steady rate is one damaged part read repeatedly, not new damage |
@@ -850,6 +850,15 @@ flush snapshot. The `confirmed_head` result counts IDs verified using the frozen
 lineage. `storage.series.descriptor_plan_retries` counts plans invalidated by a newer descriptor
 snapshot. Postings spill bytes use the `descriptor_delta` phase for initial files and
 `descriptor_spill_reduce` for intermediate files.
+
+The assigned-ID metric WAL publishes `storage.wal.assigned.bytes{component}` after a
+successful local append. Registration bytes include the canonical `series_identity`,
+assigned ID `binding` and `registration_framing`. Sample frames contribute `series_ref`,
+`timestamp`, `value`, optional `weight` and `sample_framing`, which includes the run count.
+`storage.wal.assigned.registrations`, `.samples` and `.series_runs` count written records,
+points and runs. A run counts its series once within the append. These counters cover the
+local WAL frames after same-segment omission. The replication envelope, WALs for other
+formats or signals, and failed or torn appends use separate accounting.
 
 `storage.ingest.prepared.attempts{outcome=done|pressure|snapshot|work_limit|error}` counts
 parallel preparation attempts. `storage.ingest.prepared.batches{path,reason}` counts completed

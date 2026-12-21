@@ -61,6 +61,7 @@ func (c *assignedBindingCache) lookup(lineage uint64, fingerprint signal.MetricS
 	return 0
 }
 
+// Only bindings verified against a published root may enter this cache.
 func (c *assignedBindingCache) remember(lineage uint64, fingerprint, id signal.MetricSeriesID, raw []byte) {
 	if c == nil || lineage == 0 || id == 0 {
 		return

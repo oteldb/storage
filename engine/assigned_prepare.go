@@ -38,6 +38,7 @@ type assignedProbe struct {
 	fingerprint       signal.MetricSeriesID
 	id                signal.MetricSeriesID
 	occupied          bool
+	recoverable       bool
 	err               error
 }
 
@@ -200,7 +201,7 @@ func probeAssignedGroup(ctx context.Context, snapshot *seriesSnapshot, cache *as
 			probe := &p.probes[i]
 			raw := p.raw[probe.start:probe.end]
 			if id := cache.lookup(lineage, probe.fingerprint, raw); id != 0 {
-				probe.id, probe.occupied = id, true
+				probe.id, probe.occupied, probe.recoverable = id, true, true
 				continue
 			}
 			candidates = append(candidates, candidate{probe, raw})
@@ -222,7 +223,8 @@ func probeAssignedGroup(ctx context.Context, snapshot *seriesSnapshot, cache *as
 			}
 			id, taken, err := reader.Probe(p.fingerprint, item.raw)
 			p.id, p.occupied, p.err = id, p.occupied || taken, err
-			if err == nil {
+			if err == nil && id != 0 && root.published.Load() {
+				p.recoverable = true
 				cache.remember(lineage, p.fingerprint, id, item.raw)
 			}
 		}
