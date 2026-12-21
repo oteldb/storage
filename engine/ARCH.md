@@ -22,6 +22,10 @@ The order is catalog → writer → state. Append, replica apply and WAL operati
 ordering; catalog/reload/repair operations take all three. Queries take the state read lock;
 lazy postings sorting takes only state exclusion. None of these locks is reentrant.
 
+Replica binding misses probe the immutable series snapshot outside the writer gate. They retry
+after a snapshot or term change. Apply checks the live and staged bindings under the gate before
+publishing any samples.
+
 `ReadRevision` pairs engine identity with the guard's monotone publication version. Append, replay,
 reset, reload, repair, flush and merge advance it through exclusive writer unlock or batch
 publication; derived postings sorts
