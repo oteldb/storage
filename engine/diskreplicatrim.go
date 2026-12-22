@@ -29,6 +29,7 @@ type replicaSampleProof struct {
 // The caller owns catalog, writer and state. Proofs release writer and state ownership in batches.
 func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err error) {
 	if e.hasDetachedSamples() || !e.diskSeriesCompleteLocked() {
+		e.head.replicaTrim.clear()
 		return false, nil
 	}
 	parts := e.readablePartsLocked()
@@ -37,6 +38,14 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err e
 		return false, nil
 	}
 	h = e.head
+	canStamp := e.canStampReplicaTrim(parts)
+	if canStamp && h.replicaTrim.matches(e.indexVersion, e.generation.Term, parts) {
+		if e.replicaIdentityCleanupDueLocked() {
+			e.compactDiskHeadLocked()
+		}
+		return false, ctx.Err()
+	}
+	h.replicaTrim.clear()
 	// The buffered minimum stays conservative after trimming. Keep the cleanup
 	// path if the head also holds identities without sample buffers.
 	if h.bufferedKnown && !h.hasUnprovedEmptyIdentities() {
@@ -59,7 +68,12 @@ func (e *Engine) trimDiskReplicaLocked(ctx context.Context) (rebuild bool, err e
 			part.release()
 		}
 	}()
-	return e.trimReplicaBatchesLocked(ctx, parts)
+	h.replicaTrim.dirty = false
+	rebuild, complete, err := e.trimReplicaBatchesLocked(ctx, parts)
+	if canStamp && complete && err == nil && !rebuild && e.head == h && !h.replicaTrim.dirty {
+		h.replicaTrim.remember(e.indexVersion, e.generation.Term, parts)
+	}
+	return rebuild, err
 }
 
 func copyReplicaProofRows(dst []replicaSampleProof, buf *sampleBuf) {

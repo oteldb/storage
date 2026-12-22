@@ -23,15 +23,22 @@ import (
 type replicaColumnarFixture struct {
 	owner, replica *Engine
 	term           atomic.Uint64
+	files          *cpuFixtureFile
 }
 
 func newReplicaColumnarFixture(tb testing.TB, compact bool) *replicaColumnarFixture {
 	tb.Helper()
+	return newReplicaColumnarFixtureWithCache(tb, compact, 64<<20)
+}
+
+func newReplicaColumnarFixtureWithCache(tb testing.TB, compact bool, cache int64) *replicaColumnarFixture {
+	tb.Helper()
 	dir := tb.TempDir()
 	files, err := file.New(filepath.Join(dir, "parts"))
 	require.NoError(tb, err)
+	measured := &cpuFixtureFile{File: files}
 	cfg := Config{
-		Backend: backend.Cached(files, 64<<20), Prefix: "replica-columns",
+		Backend: backend.Cached(measured, cache), Prefix: "replica-columns",
 		DiskSeries: true, SeparateSeries: true, PrivateSeriesBackend: true, MetricSeriesChunks: true,
 		AsyncPressureFlush: true, PressureGenerations: 2, ResidentHeadBytes: 512 << 20, HeadRotationBytes: 128 << 20,
 		OOOWindow: 10,
@@ -48,7 +55,7 @@ func newReplicaColumnarFixture(tb testing.TB, compact bool) *replicaColumnarFixt
 		require.NotNil(tb, e.head.buffers.columns)
 		return e
 	}
-	f := &replicaColumnarFixture{}
+	f := &replicaColumnarFixture{files: measured}
 	f.owner = open("owner", func() uint64 { return 7 })
 	f.replica = open("replica", f.term.Load)
 	if !compact {

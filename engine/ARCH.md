@@ -366,6 +366,9 @@ pressure flush records the exact accepted sequence range and batch digests besid
 Replica retirement requires the adopted catalog and all bound output parts locally. A whole slab
 can be freed while a newer batch stays buffered. Missing or potentially conflicting coverage
 uses exact verification.
+An exhaustive pass stamps its surviving samples against the catalog and exact local part handles.
+An unchanged refresh can skip sample proof and still run identity cleanup. Writes, incomplete
+proofs, and replaced part handles require a new pass.
 Ordinary refreshes of separate-series replicas adjust the distinct count from added and removed part IDs.
 Existing part indexes are probed for overlap only when a changed ID cannot be accounted for by the head.
 Resident watermarks advance from new parts, and an unchanged catalog reuses the existing state.
