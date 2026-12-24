@@ -11,6 +11,15 @@ import (
 	"github.com/oteldb/storage/query/fetch"
 )
 
+type pressureDrainFile struct {
+	*backendfile.File
+}
+
+func (pressureDrainFile) FreeSpace(context.Context) (int64, error) {
+	// Let the configured merge ceiling determine the cap on every runner.
+	return 4 << 30, nil
+}
+
 // pressureDrainReplay builds real parts with a synthetic size distribution. The newest part can
 // contain a later value at the same series and timestamp and must participate in an older rewrite.
 func pressureDrainReplay(tb testing.TB, admission func(context.Context, int64, bool) (func(), bool, error)) *Engine {
@@ -18,7 +27,7 @@ func pressureDrainReplay(tb testing.TB, admission func(context.Context, int64, b
 	files, err := backendfile.New(tb.TempDir())
 	require.NoError(tb, err)
 	e := newCanonicalTestEngine(Config{
-		Backend: files, Prefix: "pressure-drain",
+		Backend: pressureDrainFile{File: files}, Prefix: "pressure-drain",
 		DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true,
 		AsyncPressureFlush: true, PressureGenerations: 2,
 		ResidentHeadBytes: 2 << 30, HeadRotationBytes: 384 << 20,
