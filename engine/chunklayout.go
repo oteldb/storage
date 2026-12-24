@@ -161,28 +161,14 @@ func (p *enginePlan) variableDecodeEstimate(ctx context.Context, pt *part, range
 		if !ok {
 			return 0, errors.Wrap(block.ErrCorrupt, "missing chunk column")
 		}
-		if !desc.Const {
-			if reader := p.blockReaders[pt]; reader != nil {
-				if size, ok := pt.reader.MetricPageBound(ctx, name, int64(len(ranges)), selected); ok {
-					cid, _ := metricNumericColumn(name)
-					reader.pagedColumns[cid] = true
-					if reader.pagedRanges == nil {
-						reader.pagedRanges = make([]block.MetricPageRange, 0, len(ranges))
-						for _, rng := range ranges {
-							reader.pagedRanges = append(reader.pagedRanges, block.MetricPageRange{Start: rng.start, End: rng.end})
-						}
-						total += int64(len(ranges)) * memsize.Of[block.MetricPageRange]()
-					}
-					total += size
-					continue
-				}
-			}
-			retained, open, ok := pt.reader.ScanBound(ctx, name, 0)
-			if !ok {
-				return 0, errors.New("cannot bound variable chunk metadata")
-			}
-			total += retained + open + (4 << 10)
+		if desc.Const {
+			continue
 		}
+		size, err := p.variableMetadataEstimate(ctx, pt, name, ranges, selected)
+		if err != nil {
+			return 0, err
+		}
+		total += size
 	}
 	// One reservation covers metadata discovery and the largest possible touched-block set.
 	// No directory is opened while waiting for another reservation.
@@ -201,6 +187,31 @@ func (p *enginePlan) variableDecodeEstimate(ctx context.Context, pt *part, range
 		total += selected * 8 * int64(len(columns))
 	}
 	return total, nil
+}
+
+func (p *enginePlan) variableMetadataEstimate(
+	ctx context.Context, pt *part, name string, ranges []rowRange, selected int64,
+) (int64, error) {
+	if reader := p.blockReaders[pt]; reader != nil {
+		if size, ok := pt.reader.MetricPageBound(ctx, name, int64(len(ranges)), selected); ok {
+			cid, _ := metricNumericColumn(name)
+			reader.pagedColumns[cid] = true
+			// All paged columns share one copy of the selected ranges.
+			if reader.pagedRanges == nil {
+				reader.pagedRanges = make([]block.MetricPageRange, 0, len(ranges))
+				for _, rng := range ranges {
+					reader.pagedRanges = append(reader.pagedRanges, block.MetricPageRange{Start: rng.start, End: rng.end})
+				}
+				size += int64(len(ranges)) * memsize.Of[block.MetricPageRange]()
+			}
+			return size, nil
+		}
+	}
+	retained, open, ok := pt.reader.ScanBound(ctx, name, 0)
+	if !ok {
+		return 0, errors.New("cannot bound variable chunk metadata")
+	}
+	return retained + open + (4 << 10), nil
 }
 
 func variableMetricSchema(r *block.PartReader) (bool, bool, error) {
