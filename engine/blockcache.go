@@ -261,14 +261,7 @@ func (c *blockCache) evictOldestShardEntry(required int64) bool {
 			}
 			if back != nil {
 				c.removeElem(shard, back)
-				switch {
-				case back.key.col == colMarksID:
-					c.markEvictions.Add(1)
-				case back.key.blk == -1:
-					c.directoryEvictions.Add(1)
-				default:
-					c.sampleEvictions.Add(1)
-				}
+				c.recordEviction(back.key)
 				shard.mu.Unlock()
 				return true
 			}
@@ -276,6 +269,17 @@ func (c *blockCache) evictOldestShardEntry(required int64) bool {
 		}
 	}
 	return false
+}
+
+func (c *blockCache) recordEviction(key blockKey) {
+	switch {
+	case key.col == colMarksID:
+		c.markEvictions.Add(1)
+	case key.blk == -1:
+		c.directoryEvictions.Add(1)
+	default:
+		c.sampleEvictions.Add(1)
+	}
 }
 
 func (c *blockCache) release(e *blockEntry) {
