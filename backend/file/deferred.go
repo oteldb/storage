@@ -22,8 +22,8 @@ func (f *File) WriteDeferred(_ context.Context, key string, data []byte) error {
 
 // DeleteDeferred is [File.Delete] without the directory syncs: a power cut may bring the object
 // back, as an orphan. Implements [backend.DeferredSyncer].
-func (f *File) DeleteDeferred(_ context.Context, key string) error {
-	return f.remove(key, false)
+func (f *File) DeleteDeferred(ctx context.Context, key string) error {
+	return f.remove(ctx, key, false)
 }
 
 // SyncPrefix makes every deferred write and delete under the directory prefix names durable: each
