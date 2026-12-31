@@ -160,7 +160,8 @@ func (p *enginePlan) selectSharedNumericMetadata(ctx context.Context, pt *part) 
 	if err != nil {
 		return err
 	}
-	// Without usable stats, the aggregate reads samples and has no coverage lookup.
+	// Shared summaries are matched to SIDX before use. Aggregation never needs
+	// the replication watermark, even when the summary is available.
 	if len(stats) == 0 {
 		return nil
 	}
@@ -170,19 +171,13 @@ func (p *enginePlan) selectSharedNumericMetadata(ctx context.Context, pt *part) 
 	metadata := make(map[signal.SeriesID]seriesindex.Metadata)
 	p.diskMetadata[pt] = metadata
 	for id, stat := range stats {
-		meta, found, err := pt.sharedSeriesMetadata(ctx, id)
-		if err != nil {
-			return err
-		}
-		if !found {
-			continue
-		}
 		if err := p.reserveSelection(2 * memsize.MapEntry[signal.SeriesID, seriesindex.Metadata]()); err != nil {
 			return err
 		}
-		meta.HasStats = true
-		meta.Stats = seriesindex.Stats{Count: stat.Rows, Sum: stat.Sum, Min: stat.Min, Max: stat.Max}
-		metadata[id] = meta
+		metadata[id] = seriesindex.Metadata{
+			HasStats: true,
+			Stats:    seriesindex.Stats{Count: stat.Rows, Sum: stat.Sum, Min: stat.Min, Max: stat.Max},
+		}
 	}
 	return nil
 }
@@ -344,11 +339,35 @@ func (p *part) sharedStatsFor(ctx context.Context, selected []signal.SeriesID) (
 			return nil, nil
 		}
 		stats, err = decodeSelectedSeriesStats(raw, selected)
+		// Legacy ID-bearing stats are not bound to SIDX. Check membership before
+		// allowing a summary to stand in for a run lookup.
+		if err == nil && selected != nil {
+			if err := p.checkLegacyStatsMembership(ctx, selected, stats); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err != nil {
 		return nil, nil
 	}
 	return stats, nil
+}
+
+func (p *part) checkLegacyStatsMembership(ctx context.Context, selected []signal.SeriesID, stats map[signal.SeriesID]SeriesAgg) error {
+	var cursor sidxPositionCursor
+	for _, id := range selected {
+		if _, ok := stats[id]; !ok {
+			continue
+		}
+		_, found, err := cursor.position(ctx, p.index, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			delete(stats, id)
+		}
+	}
+	return nil
 }
 
 func (p *part) validateSharedSeriesIDs(ctx context.Context) error {

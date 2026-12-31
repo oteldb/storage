@@ -311,25 +311,37 @@ func (e *Engine) bucketSeries(
 // bucketPart folds one part's contribution of series id into grid: the stats sidecar when the part
 // fits a single bucket, else the decoded in-window rows of the series' run.
 func (p *enginePlan) bucketPart(ctx context.Context, pt *part, id signal.SeriesID, grid *stepGrid) error {
-	rng, ok, err := p.lookupRange(ctx, pt, id)
-	if err != nil {
+	// A part wholly inside one bucket contributes entirely to it — fold its sidecar, no decode.
+	whole := grid.bucketOf(pt.minTime) == grid.bucketOf(pt.maxTime)
+	stat, rng, ok, err := p.aggregateRun(ctx, pt, id, whole)
+	if err != nil || !ok {
 		return err
 	}
-
-	if !ok {
+	if stat.Rows != 0 {
+		grid.mergeStat(pt.minTime, stat)
 		return nil
 	}
+	return p.foldPart(ctx, pt, rng, grid, nil)
+}
 
-	// A part wholly inside one bucket contributes entirely to it — fold its sidecar, no decode.
-	if grid.bucketOf(pt.minTime) == grid.bucketOf(pt.maxTime) {
-		if st, ok := p.seriesStat(ctx, pt, id); ok {
-			grid.mergeStat(pt.minTime, st)
-
-			return nil
+// Shared summaries already establish SIDX membership. Inline summaries still
+// require a run lookup before use. Only the decode path needs the row range.
+func (p *enginePlan) aggregateRun(ctx context.Context, pt *part, id signal.SeriesID, whole bool) (SeriesAgg, rowRange, bool, error) {
+	if whole && pt.sharedSeries != nil {
+		if stat, ok := p.seriesStat(ctx, pt, id); ok {
+			return stat, rowRange{}, true, nil
 		}
 	}
-
-	return p.foldPart(ctx, pt, rng, grid, nil)
+	rng, ok, err := p.lookupRange(ctx, pt, id)
+	if err != nil || !ok {
+		return SeriesAgg{}, rowRange{}, false, err
+	}
+	if whole && pt.sharedSeries == nil {
+		if stat, ok := p.seriesStat(ctx, pt, id); ok {
+			return stat, rng, true, nil
+		}
+	}
+	return SeriesAgg{}, rng, true, nil
 }
 
 // bucketStart returns the start of the step-aligned bucket containing ts (floored to a multiple of
@@ -460,21 +472,17 @@ func (p *enginePlan) aggViaStats(ctx context.Context, id signal.SeriesID) (Serie
 	var agg SeriesAgg
 
 	for _, pt := range p.liveParts {
-		rng, ok, err := p.lookupRange(ctx, pt, id)
+		stat, rng, ok, err := p.aggregateRun(ctx, pt, id, true)
 		if err != nil {
 			return SeriesAgg{}, err
 		}
-
 		if !ok {
 			continue
 		}
-
-		if st, ok := p.seriesStat(ctx, pt, id); ok {
-			agg.merge(st)
-
+		if stat.Rows != 0 {
+			agg.merge(stat)
 			continue
 		}
-
 		if err := p.foldPart(ctx, pt, rng, nil, &agg); err != nil {
 			return agg, err
 		}
