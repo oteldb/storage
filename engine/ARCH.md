@@ -2058,6 +2058,11 @@ fetch went on deduping it. Derived, so absent or corrupt means decode. In cluste
 it survives the network — each owner aggregates locally and ships per-series identity plus buckets, so
 only aggregates cross the wire.
 
+Shared disk queries check coverage and bucket boundaries before reading statistics. The sidecar
+has one checksum, so a qualifying read validates the whole object but materializes only the
+selected series. An absent summary or a part spanning buckets uses the fetch plan's block readers
+or per-part decode memo. This keeps the reads within the same reservation as a normal fetch.
+
 **The rejection is reported, not just taken.** `aggPushdownCheck` returns a reason and the number of
 sources that tripped it, on every aggregate span. The three causes — query shape, store layout,
 boundary mismatch — are unrelated and need separating; `ADMIN.md` reads them operationally.

@@ -69,7 +69,7 @@ func (e *Engine) AggregateRange(ctx context.Context, r fetch.Request) (map[signa
 	ctx, span := e.startAggregateSpan(ctx, "engine.aggregateRange")
 	defer span.End()
 
-	ids, plan, err := e.planAggregate(ctx, r)
+	plan, push, err := e.planAggregate(ctx, r, &stepGrid{})
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (e *Engine) AggregateRange(ctx context.Context, r fetch.Request) (map[signa
 	defer plan.releaseParts()
 	defer func() { span.SetAttributes(samplesDecodedAttr(plan)) }()
 
-	push := aggPushdownCheck(plan)
+	ids := plan.ids
 	safe := push.safe()
 
 	span.SetAttributes(aggregatePlanAttrs(ids, plan, push)...)
@@ -91,7 +91,7 @@ func (e *Engine) AggregateRange(ctx context.Context, r fetch.Request) (map[signa
 		)
 
 		if safe {
-			agg, err = e.aggViaStats(ctx, plan, id)
+			agg, err = plan.aggViaStats(ctx, id)
 		} else {
 			agg, err = aggViaDecode(ctx, plan, id)
 		}
@@ -111,22 +111,16 @@ func (e *Engine) AggregateRange(ctx context.Context, r fetch.Request) (map[signa
 	return out, nil
 }
 
-// planAggregate resolves r's matched ids and builds the fetch plan for an aggregate read, reserving
-// the value column the fold needs. It is the aggregate counterpart of [Engine.planCount], and it
-// owns the read lock's whole lifetime: the label index sorts lazily on the first read after a write,
-// so it holds the shared lock and, while the index is still unsorted, upgrades to sort and re-checks
-// — once it holds the read lock over a sorted index no writer can be running. The caller must
-// releaseParts, unless it returned an error (the plan is released here).
-func (e *Engine) planAggregate(ctx context.Context, r fetch.Request) ([]signal.SeriesID, *enginePlan, error) {
+// planAggregate snapshots sources before checking which summaries can answer the query.
+// A nil grid denotes a misaligned window. The caller releases the plan on success.
+func (e *Engine) planAggregate(ctx context.Context, r fetch.Request, grid *stepGrid) (*enginePlan, pushdownDecision, error) {
 	var plan *enginePlan
-	var ids []signal.SeriesID
 	if e.cfg.DiskSeries {
 		var err error
 		plan, err = e.planDiskQuery(ctx, r, true, false, true)
 		if err != nil {
-			return nil, nil, err
+			return nil, pushdownDecision{}, err
 		}
-		ids = plan.ids
 	} else {
 		e.mu.RLock()
 		for !e.head.indexSorted() {
@@ -137,18 +131,32 @@ func (e *Engine) planAggregate(ctx context.Context, r fetch.Request) ([]signal.S
 			e.mu.RLock()
 		}
 
-		ids = e.head.resolve(r.Matchers)
+		ids := e.head.resolve(r.Matchers)
 		plan = e.planFetch(ids, r)
 		e.mu.RUnlock()
 	}
 
+	push := pushdownDecision{reason: pushdownGridUnusable}
+	if grid != nil {
+		push = aggPushdownCheck(plan)
+	}
+	if push.safe() && e.cfg.DiskSeries && len(plan.ids) != 0 {
+		for _, pt := range plan.liveParts {
+			if pt.sharedSeries == nil || pt.hasSF || grid.bucketOf(pt.minTime) != grid.bucketOf(pt.maxTime) {
+				continue
+			}
+			if err := plan.selectSharedNumericMetadata(ctx, pt); err != nil {
+				plan.releaseParts()
+				return nil, pushdownDecision{}, err
+			}
+		}
+	}
 	if err := plan.acquireDecodeBudget(ctx, r, colNeed{values: true}); err != nil {
 		plan.releaseParts()
-
-		return nil, nil, err
+		return nil, pushdownDecision{}, err
 	}
 
-	return ids, plan, nil
+	return plan, push, nil
 }
 
 // BucketAgg is one step-aligned bucket's aggregate for a series: the bucket's start timestamp and
@@ -173,7 +181,7 @@ func (e *Engine) AggregateStep(ctx context.Context, r fetch.Request, step int64)
 	ctx, span := e.startAggregateSpan(ctx, "engine.aggregateStep")
 	defer span.End()
 
-	ids, plan, err := e.planAggregate(ctx, r)
+	plan, push, err := e.planAggregate(ctx, r, &stepGrid{step: step})
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +189,7 @@ func (e *Engine) AggregateStep(ctx context.Context, r fetch.Request, step int64)
 	defer plan.releaseParts()
 	defer func() { span.SetAttributes(samplesDecodedAttr(plan)) }()
 
-	push := aggPushdownCheck(plan)
+	ids := plan.ids
 	safe := push.safe()
 
 	span.SetAttributes(append(aggregatePlanAttrs(ids, plan, push),
@@ -220,7 +228,7 @@ func (e *Engine) AggregateStepNamed(ctx context.Context, r fetch.Request, step i
 	ctx, span := e.startAggregateSpan(ctx, "engine.aggregateStepNamed")
 	defer span.End()
 
-	ids, plan, err := e.planAggregate(ctx, r)
+	plan, push, err := e.planAggregate(ctx, r, &stepGrid{step: step})
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +236,7 @@ func (e *Engine) AggregateStepNamed(ctx context.Context, r fetch.Request, step i
 	defer plan.releaseParts()
 	defer func() { span.SetAttributes(samplesDecodedAttr(plan)) }()
 
-	push := aggPushdownCheck(plan)
+	ids := plan.ids
 	safe := push.safe()
 
 	span.SetAttributes(append(aggregatePlanAttrs(ids, plan, push),
@@ -279,7 +287,7 @@ func (e *Engine) bucketSeries(
 	}
 
 	for _, p := range plan.liveParts {
-		if err := e.bucketPart(ctx, plan, p, id, grid); err != nil {
+		if err := plan.bucketPart(ctx, p, id, grid); err != nil {
 			return err
 		}
 	}
@@ -302,8 +310,8 @@ func (e *Engine) bucketSeries(
 
 // bucketPart folds one part's contribution of series id into grid: the stats sidecar when the part
 // fits a single bucket, else the decoded in-window rows of the series' run.
-func (e *Engine) bucketPart(ctx context.Context, plan *enginePlan, p *part, id signal.SeriesID, grid *stepGrid) error {
-	rng, ok, err := p.index.lookup(ctx, id)
+func (p *enginePlan) bucketPart(ctx context.Context, pt *part, id signal.SeriesID, grid *stepGrid) error {
+	rng, ok, err := p.lookupRange(ctx, pt, id)
 	if err != nil {
 		return err
 	}
@@ -313,33 +321,15 @@ func (e *Engine) bucketPart(ctx context.Context, plan *enginePlan, p *part, id s
 	}
 
 	// A part wholly inside one bucket contributes entirely to it — fold its sidecar, no decode.
-	if grid.bucketOf(p.minTime) == grid.bucketOf(p.maxTime) {
-		if st, ok := plan.seriesStat(ctx, p, id); ok {
-			grid.mergeStat(p.minTime, st)
+	if grid.bucketOf(pt.minTime) == grid.bucketOf(pt.maxTime) {
+		if st, ok := p.seriesStat(ctx, pt, id); ok {
+			grid.mergeStat(pt.minTime, st)
 
 			return nil
 		}
 	}
 
-	dp, err := e.decodeOf(ctx, p, colNeed{values: true}, nil)
-	if err != nil {
-		return err
-	}
-
-	n := 0
-
-	for i := rng.start; i < rng.end; i++ {
-		ts := dp.ts[i]
-		if ts < plan.start || ts > plan.end || i+1 < rng.end && ts == dp.ts[i+1] {
-			continue
-		}
-		grid.addSample(ts, dp.vals[i], weightAt(dp.sf, i))
-		n++
-	}
-
-	plan.samplesDecoded += n
-
-	return nil
+	return p.foldPart(ctx, pt, rng, grid, nil)
 }
 
 // bucketStart returns the start of the step-aligned bucket containing ts (floored to a multiple of
@@ -466,11 +456,11 @@ func batchMapSpan(m map[signal.SeriesID]*fetch.Batch) (lo, hi int64, ok bool) {
 // aggViaStats folds id's aggregate from each covering part's stats sidecar (decoding only a part
 // whose sidecar is absent — old or sampled), plus the in-window in-memory samples. Used only
 // when [aggPushdownSafe] holds, so every contribution is range-exact and disjoint.
-func (e *Engine) aggViaStats(ctx context.Context, plan *enginePlan, id signal.SeriesID) (SeriesAgg, error) {
+func (p *enginePlan) aggViaStats(ctx context.Context, id signal.SeriesID) (SeriesAgg, error) {
 	var agg SeriesAgg
 
-	for _, p := range plan.liveParts {
-		rng, ok, err := plan.lookupRange(ctx, p, id)
+	for _, pt := range p.liveParts {
+		rng, ok, err := p.lookupRange(ctx, pt, id)
 		if err != nil {
 			return SeriesAgg{}, err
 		}
@@ -479,28 +469,23 @@ func (e *Engine) aggViaStats(ctx context.Context, plan *enginePlan, id signal.Se
 			continue
 		}
 
-		if st, ok := plan.seriesStat(ctx, p, id); ok {
+		if st, ok := p.seriesStat(ctx, pt, id); ok {
 			agg.merge(st)
 
 			continue
 		}
 
-		// No sidecar (a pre-sidecar or sampled part): decode this part's run and fold it. Coverage
-		// is full (safe), so the whole run is in range.
-		dp, err := e.decodeOf(ctx, p, colNeed{values: true}, nil)
-		if err != nil {
+		if err := p.foldPart(ctx, pt, rng, nil, &agg); err != nil {
 			return agg, err
 		}
-
-		plan.samplesDecoded += foldRange(&agg, dp, rng, plan.start, plan.end)
 	}
 
-	for _, b := range plan.memBatches(id) {
+	for _, b := range p.memBatches(id) {
 		if b == nil {
 			continue
 		}
 
-		foldBatch(&agg, b, plan.start, plan.end)
+		foldBatch(&agg, b, p.start, p.end)
 	}
 
 	return agg, nil
@@ -534,21 +519,24 @@ func samplesDecodedAttr(plan *enginePlan) attribute.KeyValue {
 	return attribute.Int("storage.samples_decoded", plan.samplesDecoded)
 }
 
-// foldRange folds dp's value rows [rng.start, rng.end) whose timestamp is within [start, end], and
-// returns how many it folded.
-func foldRange(agg *SeriesAgg, dp *decodedPart, rng rowRange, start, end int64) int {
-	n := 0
-
-	for i := rng.start; i < rng.end; i++ {
-		if dp.ts[i] < start || dp.ts[i] > end || i+1 < rng.end && dp.ts[i] == dp.ts[i+1] {
-			continue
-		}
-
-		agg.addSample(dp.vals[i], weightAt(dp.sf, i))
-		n++
+// foldPart handles a missing summary or a part spanning multiple buckets. A series may cross a
+// block boundary, so deduplicate its runs together before letting the reader recycle the blocks.
+func (p *enginePlan) foldPart(ctx context.Context, pt *part, rng rowRange, grid *stepGrid, agg *SeriesAgg) error {
+	var m sampleMerge
+	if err := p.addPartRange(ctx, pt, rng, &m); err != nil {
+		return err
 	}
-
-	return n
+	ts, values, sf := m.collect(nil, nil)
+	p.releaseSeriesPins()
+	p.samplesDecoded += len(ts)
+	for i, t := range ts {
+		if grid != nil {
+			grid.addSample(t, values[i], weightAt(sf, i))
+		} else {
+			agg.addSample(values[i], weightAt(sf, i))
+		}
+	}
+	return nil
 }
 
 // foldBatch folds a fetch batch's values whose timestamp is within [start, end].

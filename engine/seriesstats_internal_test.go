@@ -32,6 +32,10 @@ func TestComputeAndRoundTripSeriesStats(t *testing.T) {
 
 	assert.Equal(t, SeriesAgg{Count: 3, Rows: 3, Sum: 36, Min: 6, Max: 20}, got[signal.SeriesID{Lo: 1}])
 	assert.Equal(t, SeriesAgg{Count: 1, Rows: 1, Sum: 5, Min: 5, Max: 5}, got[signal.SeriesID{Lo: 2}])
+
+	selected, err := decodeSelectedSeriesStats(enc, []signal.SeriesID{{Lo: 2}})
+	require.NoError(t, err)
+	require.Equal(t, map[signal.SeriesID]SeriesAgg{{Lo: 2}: got[signal.SeriesID{Lo: 2}]}, selected)
 }
 
 func TestDecodeSeriesStatsRejectsCorruption(t *testing.T) {

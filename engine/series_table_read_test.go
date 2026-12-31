@@ -192,7 +192,13 @@ func TestSharedSeriesQueryResolvesPredicatesOnce(t *testing.T) {
 			require.NoError(t, e.seriesTable.visit(t.Context(), r.Matchers, func(signal.SeriesID, []byte) error { return nil }))
 			once := calls
 			calls = 0
-			plan, err := e.planDiskQuery(t.Context(), r, tc.withIdentity, tc.countOnly, tc.needStats)
+			var plan *enginePlan
+			var err error
+			if tc.needStats {
+				plan, _, err = e.planAggregate(t.Context(), r, &stepGrid{})
+			} else {
+				plan, err = e.planDiskQuery(t.Context(), r, tc.withIdentity, tc.countOnly, false)
+			}
 			require.NoError(t, err)
 			defer plan.releaseParts()
 			require.Positive(t, once)
