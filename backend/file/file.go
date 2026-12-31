@@ -305,7 +305,11 @@ func (f *File) NativeSize(ctx context.Context, key string) (int64, bool, error) 
 // The prefix bounds the work, not just the result: keys map to paths, so only the subtree
 // under the prefix's directory component is traversed, and within it only the children whose
 // name can still extend into the prefix's final (possibly partial) segment.
-func (f *File) List(_ context.Context, prefix string) ([]string, error) {
+func (f *File) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	dirKey, leaf := path.Split(prefix)
 
 	base, err := f.rel(dirKey)
@@ -319,8 +323,17 @@ func (f *File) List(_ context.Context, prefix string) ([]string, error) {
 	}
 	defer func() { _ = root.Close() }()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// A prefix whose directory does not exist lists empty, as on an object store.
+	if !isDir(root, base) {
+		return nil, ctx.Err()
+	}
+
 	var keys []string
-	if err := walk(root, base, 0, leaf, prefix, &keys); err != nil {
+	if err := walk(ctx, root, base, 0, leaf, prefix, &keys); err != nil {
 		return nil, errors.Wrap(err, "walk")
 	}
 
@@ -332,10 +345,9 @@ func (f *File) List(_ context.Context, prefix string) ([]string, error) {
 // walk appends to keys every key under dir matching prefix. depth counts levels below the prefix's
 // directory component, so the leaf filter — which only constrains the prefix's own last, possibly
 // partial, segment — applies to that directory's immediate children and nothing deeper.
-func walk(root vfs.FS, dir string, depth int, leaf, prefix string, keys *[]string) error {
-	// A prefix whose directory does not exist lists empty, as on an object store.
-	if depth == 0 && !isDir(root, dir) {
-		return nil
+func walk(ctx context.Context, root vfs.FS, dir string, depth int, leaf, prefix string, keys *[]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	entries, err := root.ReadDir(dir)
@@ -344,7 +356,7 @@ func walk(root vfs.FS, dir string, depth int, leaf, prefix string, keys *[]strin
 		// this one. An object store lists whatever still exists rather than failing the listing,
 		// and callers (partsync's peer listing above all) depend on that.
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return ctx.Err()
 		}
 
 		return err
@@ -358,7 +370,7 @@ func walk(root vfs.FS, dir string, depth int, leaf, prefix string, keys *[]strin
 				continue
 			}
 
-			if err := walk(root, p, depth+1, leaf, prefix, keys); err != nil {
+			if err := walk(ctx, root, p, depth+1, leaf, prefix, keys); err != nil {
 				return err
 			}
 
@@ -375,7 +387,7 @@ func walk(root vfs.FS, dir string, depth int, leaf, prefix string, keys *[]strin
 		}
 	}
 
-	return nil
+	return ctx.Err()
 }
 
 func isDir(root vfs.FS, name string) bool {
@@ -385,8 +397,8 @@ func isDir(root vfs.FS, name string) bool {
 }
 
 // Delete removes key, or returns an [backend.ErrNotExist]-wrapping error if absent.
-func (f *File) Delete(_ context.Context, key string) error {
-	return f.remove(key, true)
+func (f *File) Delete(ctx context.Context, key string) error {
+	return f.remove(ctx, key, true)
 }
 
 // openRoot opens a filesystem handle for one operation. The caller closes it.
@@ -401,9 +413,9 @@ func (f *File) openRoot() (vfs.FS, error) {
 // pruneParents removes the directories left empty by deleting p, up to (but never including)
 // the root. Without it a deleted part leaves its directories behind forever, and every List
 // keeps paying for them: the traversal cost grows with parts ever created, not parts retained.
-func (f *File) pruneParents(root vfs.FS, p string, durable bool) {
+func (f *File) pruneParents(ctx context.Context, root vfs.FS, p string, durable bool) {
 	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		if !f.removeEmptyDir(root, dir) {
+		if ctx.Err() != nil || !f.removeEmptyDir(ctx, root, dir) {
 			return
 		}
 
@@ -490,8 +502,8 @@ func (f *File) publish(root vfs.FS, dir string) error {
 // removeEmptyDir removes dir if it holds nothing, reporting whether it did. The directory stops
 // being known durable before the remove, not after: in between, a writer could recreate it and
 // skip the sync the new entry needs.
-func (f *File) removeEmptyDir(root vfs.FS, dir string) bool {
-	if entries, err := root.ReadDir(dir); err != nil || len(entries) > 0 {
+func (f *File) removeEmptyDir(ctx context.Context, root vfs.FS, dir string) bool {
+	if entries, err := root.ReadDir(dir); err != nil || len(entries) > 0 || ctx.Err() != nil {
 		return false
 	}
 
@@ -578,7 +590,11 @@ func (f *File) write(key string, data []byte, durable bool) (rerr error) {
 	return nil
 }
 
-func (f *File) remove(key string, durable bool) error {
+func (f *File) remove(ctx context.Context, key string, durable bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	p, err := f.rel(key)
 	if err != nil {
 		return err
@@ -589,6 +605,10 @@ func (f *File) remove(key string, durable bool) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	mutationDone := readerpool.BeginMutation(f.readerNamespace(), p)
 	defer mutationDone()
@@ -606,7 +626,7 @@ func (f *File) remove(key string, durable bool) error {
 		}
 	}
 
-	f.pruneParents(root, p, durable)
+	f.pruneParents(ctx, root, p, durable)
 
 	return nil
 }

@@ -78,6 +78,11 @@ a demonstration.
   owners may share the root, and an empty directory there can be one a writer still holds open (a WAL's,
   after a clean close), and a read-only open must not mutate the tree.
 
+  `List` checks for cancellation between directory reads and discards incomplete listings.
+  `Delete` and `DeleteDeferred` check before unlinking the key. Once the key is gone,
+  cancellation stops parent pruning without turning a successful deletion into an error.
+  `Delete` still syncs each removal. A context cannot interrupt a filesystem call in progress.
+
   **Durability against power loss, not only against a process crash.** Syncing the temp file
   commits its *bytes*; the directory entry that names them is a separate promise, and a rename is
   the classic case a journalling filesystem does not make for free. Every publish therefore ends by
