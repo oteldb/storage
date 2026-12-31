@@ -88,6 +88,14 @@ func (w *OrdinalWriter) flush(ctx context.Context) error {
 	return nil
 }
 
+// AppendOrdinalFooter binds an ordinal stream or page directory to its parent index.
+func AppendOrdinalFooter(dst []byte, binding [32]byte, count int, checksum uint32) []byte {
+	start := len(dst)
+	dst = append(dst, binding[:]...)
+	dst = binary.BigEndian.AppendUint64(dst, uint64(count))
+	return binary.BigEndian.AppendUint32(dst, crc32.Update(checksum, checksums, dst[start:]))
+}
+
 // CheckOrdinalFooter validates the expected binding, record count, and checksum.
 func CheckOrdinalFooter(footer []byte, binding [32]byte, count int, checksum uint32) error {
 	if len(footer) != OrdinalFooterBytes || [32]byte(footer[:32]) != binding ||

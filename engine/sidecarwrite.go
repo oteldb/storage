@@ -92,8 +92,8 @@ func (p *partStreamWriter) writeBufferedSeriesSidecars(ctx context.Context) erro
 	if err := p.writeBufferedCoverage(ctx); err != nil {
 		return err
 	}
-	if p.e.uses64BitMetricIDs() && p.hasExactStats() {
-		return p.writeBufferedAssignedStats(ctx)
+	if p.e.cfg.SeparateSeries && p.hasExactStats() {
+		return p.writeBufferedPagedStats(ctx)
 	}
 	if p.hasExactStats() {
 		return backend.WriteDeferred(ctx, p.e.cfg.Backend, statsKey(p.prefix), encodeSeriesStatsEntries(len(p.runs), p.runIDAt, p.stats))
@@ -140,6 +140,9 @@ func (p *partStreamWriter) writeSampleMetadata(ctx context.Context, scratch []by
 	if err := watermark.WriteEntries(ctx, p.e.cfg.Backend, watermark.Key(p.prefix), len(p.runs), p.watermarkAt); err != nil {
 		return err
 	}
+	if p.e.cfg.SeparateSeries && p.hasExactStats() {
+		return p.writeBufferedPagedStats(ctx)
+	}
 	if p.hasExactStats() {
 		header := binary.BigEndian.AppendUint32(scratch[:0], statsMagic)
 		header = binary.AppendUvarint(header, uint64(len(p.runs)))
@@ -151,24 +154,23 @@ func (p *partStreamWriter) writeSampleMetadata(ctx context.Context, scratch []by
 	return nil
 }
 
-func (p *partStreamWriter) writeBufferedAssignedStats(ctx context.Context) error {
+func (p *partStreamWriter) writeBufferedPagedStats(ctx context.Context) error {
 	manifest, err := p.sampleManifestDigest(ctx)
 	if err != nil {
 		return err
 	}
 	binding := bindOrdinalMetadata(manifest, p.indexCRC)
-	stats, err := sidecar.OpenOrdinalWriter(ctx, p.e.cfg.Backend, statsKey(p.prefix), statsOrdinalMagic)
+	stats, err := openStatsPageWriter(ctx, p.e.cfg.Backend, statsKey(p.prefix))
 	if err != nil {
 		return err
 	}
 	defer stats.Abort()
-	var buf [binary.MaxVarintLen64 + 24]byte
-	for _, stat := range p.stats {
-		if err := stats.Append(ctx, appendStatsValues(buf[:0], stat)); err != nil {
+	for i, stat := range p.stats {
+		if err := stats.append(ctx, stat, p.runs[i].Count); err != nil {
 			return err
 		}
 	}
-	return stats.Commit(ctx, binding, len(p.runs))
+	return stats.commit(ctx, binding, len(p.runs))
 }
 
 func (p *partStreamWriter) bufferedOrdinalCoverage() bool {
@@ -220,6 +222,27 @@ func (p *partStreamWriter) writeSpoolSidecars(ctx context.Context, scratch []byt
 		return err
 	}
 	buf.Reset(r)
+	if p.e.cfg.SeparateSeries {
+		manifest, err := p.sampleManifestDigest(ctx)
+		if err != nil {
+			return err
+		}
+		stats, err := openStatsPageWriter(ctx, p.e.cfg.Backend, statsKey(p.prefix))
+		if err != nil {
+			return err
+		}
+		defer stats.Abort()
+		for _, run := range p.runs {
+			_, agg, err := readSeriesMetadata(buf)
+			if err != nil {
+				return err
+			}
+			if err := stats.append(ctx, agg, run.Count); err != nil {
+				return err
+			}
+		}
+		return stats.commit(ctx, bindOrdinalMetadata(manifest, p.indexCRC), len(p.runs))
+	}
 	header := binary.BigEndian.AppendUint32(scratch, statsMagic)
 	header = binary.AppendUvarint(header, uint64(len(p.runs)))
 	return sidecar.WriteChecked(ctx, p.e.cfg.Backend, statsKey(p.prefix), header, len(p.runs),

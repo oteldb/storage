@@ -126,8 +126,22 @@ func (c *sidxPositionCursor) position(ctx context.Context, idx partIndex, id sig
 	if idx.paged == nil {
 		return idx.position(ctx, id)
 	}
-	pos, _, found, err := idx.paged.lookupPositionCursor(ctx, id, indexPageEntries, c)
+	pos, _, found, err := c.positionRange(ctx, idx, id)
 	return pos, found, err
+}
+
+func (c *sidxPositionCursor) positionRange(ctx context.Context, idx partIndex, id signal.SeriesID) (int, rowRange, bool, error) {
+	if idx.paged != nil {
+		return idx.paged.lookupPositionCursor(ctx, id, indexPageEntries, c)
+	}
+	pos, found, err := idx.position(ctx, id)
+	if err != nil || !found {
+		return 0, rowRange{}, false, err
+	}
+	if pos+1 >= len(idx.starts) {
+		return 0, rowRange{}, false, errSidxCorrupt
+	}
+	return pos, rowRange{int(idx.starts[pos]), int(idx.starts[pos+1])}, true, nil
 }
 
 func (p *pagedIndex) positionPage(ctx context.Context, start, readN int, c *sidxPositionCursor) ([]byte, error) {

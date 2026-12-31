@@ -2044,7 +2044,7 @@ the sliding-window accumulator adds and subtracts entries as windows move, and o
 survives that exactly, where a float count could leave an epsilon behind and report a window the
 data has already left.
 
-The stats sidecar stays integral and unversioned because **both writers gate it on the part having
+The stats sidecar stays integral because **both writers gate it on the part having
 no weight column**: every weight in a sidecar is 1, so Count equals Rows there, and a sampled part
 has no sidecar and takes the weighted decode path.
 
@@ -2058,9 +2058,11 @@ fetch went on deduping it. Derived, so absent or corrupt means decode. In cluste
 it survives the network — each owner aggregates locally and ships per-series identity plus buckets, so
 only aggregates cross the wire.
 
-Shared disk queries check coverage and bucket boundaries before reading statistics. The sidecar
-has one checksum, so a qualifying read validates the whole object but materializes only the
-selected series. An absent summary or a part spanning buckets uses the fetch plan's block readers
+Shared disk queries check coverage and bucket boundaries before reading statistics. STA3 stores
+sum, min and max in SIDX order and takes the exact count from the run length. A checksummed
+directory binds the page CRCs to the manifest and SIDX. A selective read checks only the pages
+it uses (256 series each). Older sidecars use whole-object validation. An absent summary or a
+part spanning buckets uses the fetch plan's block readers
 or per-part decode memo. This keeps the reads within the same reservation as a normal fetch.
 
 **The rejection is reported, not just taken.** `aggPushdownCheck` returns a reason and the number of
