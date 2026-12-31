@@ -210,7 +210,8 @@ func TestSharedSeriesQueryResolvesPredicatesOnce(t *testing.T) {
 			if tc.needStats {
 				for i, pt := range e.parts {
 					meta := plan.diskMetadata[pt][identity.Hash()]
-					require.EqualValues(t, 100+i, meta.Covered)
+					require.Zero(t, meta.Covered, "aggregate planning does not read replication watermarks")
+					require.EqualValues(t, 1, meta.Stats.Count)
 					require.True(t, meta.HasStats)
 					require.InDelta(t, i, meta.Stats.Sum, 0)
 				}
@@ -219,13 +220,29 @@ func TestSharedSeriesQueryResolvesPredicatesOnce(t *testing.T) {
 	}
 }
 
-func TestSharedAggregateWithoutStatsSkipsWatermarks(t *testing.T) {
+func TestSharedAggregateSkipsWatermarks(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		withStats bool
+	}{
+		{"without stats", false},
+		{"with stats", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testSharedAggregateSkipsWatermarks(t, tc.withStats)
+		})
+	}
+}
+
+func testSharedAggregateSkipsWatermarks(t *testing.T, withStats bool) {
+	t.Helper()
 	ctx := t.Context()
 	files, err := file.New(t.TempDir())
 	require.NoError(t, err)
 	counter := backendtest.NewSizedByteCounter(files)
-	e := newCanonicalTestEngine(Config{Backend: counter, Prefix: "aggregate-raw", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true})
+	e := newCanonicalTestEngine(Config{Backend: counter, Prefix: "aggregate-raw", DiskSeries: true, SeparateSeries: true, MetricSeriesChunks: true, AggregateStats: withStats})
 	t.Cleanup(func() { require.NoError(t, e.Close(ctx)) })
 	id := benchSeries(0)
 	for i := range 2 {
@@ -252,6 +269,9 @@ func TestSharedAggregateWithoutStatsSkipsWatermarks(t *testing.T) {
 	}
 	for _, p := range e.parts {
 		require.NotContains(t, counter.Report(), watermark.Key(p.prefix))
+		if withStats {
+			require.Contains(t, counter.Report(), statsKey(p.prefix))
+		}
 	}
 }
 
