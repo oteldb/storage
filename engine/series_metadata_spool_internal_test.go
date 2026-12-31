@@ -31,6 +31,7 @@ func TestSpilledSeriesSidecarsPreserveStatsAndCoverage(t *testing.T) {
 	require.NotNil(t, p.meta)
 	require.Len(t, p.covered, 1)
 	require.Len(t, p.stats, 1)
+	require.NoError(t, block.WriteStreamPartWithScratch(t.Context(), files, p.prefix, p.w, nil))
 	require.NoError(t, p.writeSeriesSidecars(t.Context()))
 	coverageRaw, err := files.Read(t.Context(), watermark.Key(p.prefix))
 	require.NoError(t, err)
@@ -39,7 +40,10 @@ func TestSpilledSeriesSidecarsPreserveStatsAndCoverage(t *testing.T) {
 	require.Len(t, coverage, seriesMetadataMemoryLimit+2)
 	statsRaw, err := files.Read(t.Context(), statsKey(p.prefix))
 	require.NoError(t, err)
-	stats, err := decodeSeriesStats(statsRaw)
+	part, err := openPart(t.Context(), files, p.prefix, e.cfg.Obs.Corruption)
+	require.NoError(t, err)
+	t.Cleanup(part.closeReaders)
+	stats, err := part.decodePartStats(t.Context(), statsRaw)
 	require.NoError(t, err)
 	for i, ent := range coverage {
 		id := signal.SeriesID{Hi: 1, Lo: uint64(i)}
@@ -113,7 +117,7 @@ func testOrdinalSeriesSidecarsSkipSpool(t *testing.T, paged bool) {
 	stats, err := part.decodePartStats(t.Context(), statsRaw)
 	require.NoError(t, err)
 	require.Len(t, stats, count)
-	require.Len(t, statsRaw, 4+count*25+sidecar.OrdinalFooterBytes)
+	require.Len(t, statsRaw, int(statsPageSize(count)))
 	cursor := r.Cursor(t.Context())
 	for _, i := range []int{0, count / 2, count - 1} {
 		id := signal.SeriesID{Hi: 1, Lo: uint64(i)}

@@ -22,7 +22,7 @@ const (
 
 type ordinalMetadata struct {
 	covered *watermark.OrdinalWriter
-	stats   *sidecar.OrdinalWriter
+	stats   *statsPageWriter
 }
 
 func (p *partStreamWriter) ordinalWorkspace() (n int64, known bool) {
@@ -52,18 +52,17 @@ func (p *partStreamWriter) appendOrdinalMetadata() error {
 			return err
 		}
 	}
-	var raw [binary.MaxVarintLen64 + 24]byte
 	if err := m.covered.Append(ctx, p.covered[0]); err != nil {
 		return err
 	}
 	if p.hasExactStats() {
 		if m.stats == nil {
-			m.stats, err = sidecar.OpenOrdinalWriter(ctx, b, statsKey(p.prefix), statsOrdinalMagic)
+			m.stats, err = openStatsPageWriter(ctx, b, statsKey(p.prefix))
 			if err != nil {
 				return err
 			}
 		}
-		if err := m.stats.Append(ctx, appendStatsValues(raw[:0], p.stats[0])); err != nil {
+		if err := m.stats.append(ctx, p.stats[0], p.runs[len(p.runs)-1].Count); err != nil {
 			return err
 		}
 	}
@@ -89,7 +88,7 @@ func (p *partStreamWriter) finishOrdinalMetadata(ctx context.Context) error {
 		return err
 	}
 	if p.ordinal.stats != nil && p.hasExactStats() {
-		return p.ordinal.stats.Commit(ctx, binding, len(p.runs))
+		return p.ordinal.stats.commit(ctx, binding, len(p.runs))
 	}
 	return nil
 }
@@ -118,6 +117,8 @@ func (p *part) decodePartStats(ctx context.Context, raw []byte) (map[signal.Seri
 		return nil, errStatsCorrupt
 	}
 	switch binary.BigEndian.Uint32(raw) {
+	case statsPageMagic:
+		return p.decodePagedStats(ctx, raw)
 	case statsOrdinalMagic:
 	case statsOrdinalMagicLegacy:
 		return nil, errStatsUnverified

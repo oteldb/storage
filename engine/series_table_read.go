@@ -14,6 +14,7 @@ import (
 	"github.com/oteldb/storage/internal/memsize"
 	"github.com/oteldb/storage/internal/seriesindex"
 	"github.com/oteldb/storage/internal/seriestable"
+	"github.com/oteldb/storage/internal/sidecar"
 	"github.com/oteldb/storage/internal/watermark"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/readbudget"
@@ -47,8 +48,11 @@ func (p *part) sharedStatsWorkspace(ctx context.Context, selected int) (int64, e
 	if !known || size < 0 {
 		return 0, errors.Wrap(readbudget.ErrExceeded, "cannot bound numeric series statistics")
 	}
-	// The encoded object is validated as a whole, but the temporary map contains only matches.
-	entries := buildbudget.Mul(int64(min(selected, p.index.seriesCount())), 2*memsize.MapEntry[signal.SeriesID, SeriesAgg]())
+	n := p.index.seriesCount()
+	if selected < n && size == statsPageSize(n) && backend.RangesNatively(ctx, p.be, statsKey(p.prefix)) {
+		size = min(size, int64(4+statsPageCount(n)*4+sidecar.OrdinalFooterBytes+statsPageBytes*statsReadAheadPages))
+	}
+	entries := buildbudget.Mul(int64(min(selected, n)), 2*memsize.MapEntry[signal.SeriesID, SeriesAgg]())
 	return buildbudget.Add(size, buildbudget.Add(2*memsize.MapBase, entries)), nil
 }
 
@@ -255,7 +259,7 @@ func (p *part) lookupSharedDiskSeries(ctx context.Context, id signal.SeriesID) (
 	if err != nil || !found {
 		return signal.Series{}, seriesindex.Metadata{}, false, err
 	}
-	stats, err := p.sharedSeriesStats(ctx)
+	stats, err := p.sharedStatsFor(ctx, []signal.SeriesID{id})
 	if err != nil {
 		return signal.Series{}, seriesindex.Metadata{}, false, err
 	}
@@ -308,49 +312,60 @@ func (p *part) sharedSeriesStats(ctx context.Context) (map[signal.SeriesID]Serie
 	return p.sharedStatsFor(ctx, nil)
 }
 
-//nolint:nilnil,nilerr // Missing or corrupt optional statistics fall back to sample decoding.
+//nolint:nilnil // Missing or corrupt optional statistics fall back to sample decoding.
 func (p *part) sharedStatsFor(ctx context.Context, selected []signal.SeriesID) (map[signal.SeriesID]SeriesAgg, error) {
 	if p.hasSF {
 		return nil, nil
 	}
-	raw, err := backend.ReadUncached(p.reader.ReaderContext(ctx), p.be, statsKey(p.prefix))
-	if errors.Is(err, backend.ErrNotExist) {
+	ctx = p.reader.ReaderContext(ctx)
+	stats, err := p.readSharedStats(ctx, selected)
+	if errors.Is(err, errStatsCorrupt) || errors.Is(err, errStatsUnverified) || errors.Is(err, backend.ErrNotExist) {
 		return nil, nil
 	}
+	return stats, err
+}
+
+func (p *part) readSharedStats(ctx context.Context, selected []signal.SeriesID) (map[signal.SeriesID]SeriesAgg, error) {
+	key := statsKey(p.prefix)
+	if selected != nil && p.index.seriesCount() > statsPageRows && backend.RangesNatively(ctx, p.be, key) {
+		header, err := backend.ReadPageView(ctx, p.be, key, 0, 4)
+		if err != nil {
+			return nil, err
+		}
+		if len(header) == 4 && binary.BigEndian.Uint32(header) == statsPageMagic {
+			return p.selectedPagedStats(ctx, selected, nil)
+		}
+	}
+	raw, err := backend.ReadUncached(ctx, p.be, key)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) < 8 {
-		return nil, nil
+		return nil, errStatsCorrupt
 	}
-	var stats map[signal.SeriesID]SeriesAgg
-	ordinal := binary.BigEndian.Uint32(raw) == statsOrdinalMagic
-	switch {
-	case ordinal && selected != nil:
-		stats, err = p.selectedOrdinalStats(p.reader.ReaderContext(ctx), raw, selected)
-		if err != nil && !errors.Is(err, errStatsCorrupt) {
-			return nil, err
+	switch binary.BigEndian.Uint32(raw) {
+	case statsPageMagic:
+		if selected != nil {
+			return p.selectedPagedStats(ctx, selected, raw)
 		}
-	case ordinal:
-		stats, err = p.decodePartStats(p.reader.ReaderContext(ctx), raw)
-	default:
-		count, used := binary.Uvarint(raw[4 : len(raw)-4])
-		if used <= 0 || count != uint64(p.index.seriesCount()) || count > uint64((len(raw)-8)/41) {
-			return nil, nil
+		return p.decodePagedStats(ctx, raw)
+	case statsOrdinalMagic:
+		if selected != nil {
+			return p.selectedOrdinalStats(ctx, raw, selected)
 		}
-		stats, err = decodeSelectedSeriesStats(raw, selected)
-		// Legacy ID-bearing stats are not bound to SIDX. Check membership before
-		// allowing a summary to stand in for a run lookup.
-		if err == nil && selected != nil {
-			if err := p.checkLegacyStatsMembership(ctx, selected, stats); err != nil {
-				return nil, err
-			}
-		}
+		return p.decodePartStats(ctx, raw)
 	}
-	if err != nil {
-		return nil, nil
+	count, used := binary.Uvarint(raw[4 : len(raw)-4])
+	if used <= 0 || count != uint64(p.index.seriesCount()) || count > uint64((len(raw)-8)/41) {
+		return nil, errStatsCorrupt
 	}
-	return stats, nil
+	stats, err := decodeSelectedSeriesStats(raw, selected)
+	if err != nil || selected == nil {
+		return stats, err
+	}
+	// Legacy ID-bearing stats are not bound to SIDX. Check membership before
+	// allowing a summary to stand in for a run lookup.
+	return stats, p.checkLegacyStatsMembership(ctx, selected, stats)
 }
 
 func (p *part) checkLegacyStatsMembership(ctx context.Context, selected []signal.SeriesID, stats map[signal.SeriesID]SeriesAgg) error {

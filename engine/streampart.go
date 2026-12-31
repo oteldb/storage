@@ -378,6 +378,9 @@ func (p *partStreamWriter) residentBytes() int64 {
 	total += int64(cap(p.covered))*8 + p.metaWorkspace
 	if p.ordinal != nil {
 		total += p.ordinal.covered.DirectoryBytes()
+		if p.ordinal.stats != nil {
+			total += memsize.Slice(p.ordinal.stats.checksums)
+		}
 	}
 	total += int64(cap(p.ones)) * 8
 
