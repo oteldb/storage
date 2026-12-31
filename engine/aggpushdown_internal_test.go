@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/signal"
@@ -112,13 +113,17 @@ func TestWindowerPushdownGridUnusable(t *testing.T) {
 
 	plan := &enginePlan{start: 0, end: 100, liveParts: []*part{{minTime: 0, maxTime: 10}}}
 
-	w := newWindower(plan, WindowSpec{Step: 30, Window: 70})
+	spec := WindowSpec{Step: 30, Window: 70}
+	require.Nil(t, spec.aggregateGrid())
+	w := newWindower(plan, spec, pushdownDecision{reason: pushdownGridUnusable})
 	assert.Nil(t, w.grid)
 	assert.Equal(t, pushdownGridUnusable, w.push.reason)
 	assert.Zero(t, w.push.parts)
 	assert.False(t, w.safe)
 
-	aligned := newWindower(plan, WindowSpec{Step: 30, Window: 90})
+	spec.Window = 90
+	require.NotNil(t, spec.aggregateGrid())
+	aligned := newWindower(plan, spec, aggPushdownCheck(plan))
 	assert.NotNil(t, aligned.grid)
 	assert.Equal(t, pushdownOK, aligned.push.reason)
 	assert.True(t, aligned.safe)

@@ -26,14 +26,14 @@ func (p *part) sharedSeriesWorkspace(ctx context.Context, matchers int) (int64, 
 	n := buildbudget.Add(snapshot.workspace(matchers), 64<<10)
 	n = buildbudget.Add(n, buildbudget.Add(memsize.MapBase,
 		buildbudget.Mul(int64(p.index.seriesCount()), 2*memsize.MapEntry[signal.SeriesID, struct{}]())))
-	stats, err := p.sharedStatsWorkspace(ctx)
+	stats, err := p.sharedStatsWorkspace(ctx, p.index.seriesCount())
 	if err != nil {
 		return 0, err
 	}
 	return buildbudget.Add(n, stats), nil
 }
 
-func (p *part) sharedStatsWorkspace(ctx context.Context) (int64, error) {
+func (p *part) sharedStatsWorkspace(ctx context.Context, selected int) (int64, error) {
 	if p.hasSF {
 		return 0, nil
 	}
@@ -47,12 +47,14 @@ func (p *part) sharedStatsWorkspace(ctx context.Context) (int64, error) {
 	if !known || size < 0 {
 		return 0, errors.Wrap(readbudget.ErrExceeded, "cannot bound numeric series statistics")
 	}
-	return buildbudget.Mul(size, 16), nil
+	// The encoded object is validated as a whole, but the temporary map contains only matches.
+	entries := buildbudget.Mul(int64(min(selected, p.index.seriesCount())), 2*memsize.MapEntry[signal.SeriesID, SeriesAgg]())
+	return buildbudget.Add(size, buildbudget.Add(2*memsize.MapBase, entries)), nil
 }
 
 // selectSharedDiskParts resolves global predicates once, retaining only identities in the read window.
 func (p *enginePlan) selectSharedDiskParts(ctx context.Context, r fetch.Request,
-	selected map[signal.SeriesID]diskSelection, withIdentity, withMetadata bool,
+	selected map[signal.SeriesID]diskSelection, withIdentity bool,
 ) error {
 	snapshot, err := p.sharedQuerySnapshot()
 	if err != nil {
@@ -90,17 +92,7 @@ func (p *enginePlan) selectSharedDiskParts(ctx context.Context, r fetch.Request,
 		}
 		return nil
 	})
-	if err != nil || !withMetadata {
-		return err
-	}
-	for _, pt := range p.liveParts {
-		if pt.sharedSeries != nil {
-			if err := p.selectSharedNumericMetadata(ctx, pt, selected); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return err
 }
 
 func (p *enginePlan) sharedQuerySnapshot() (*seriesSnapshot, error) {
@@ -155,8 +147,8 @@ func (p *enginePlan) sharedNumericContains(ctx context.Context, id signal.Series
 	return false, nil
 }
 
-func (p *enginePlan) selectSharedNumericMetadata(ctx context.Context, pt *part, selected map[signal.SeriesID]diskSelection) error {
-	workspace, err := pt.sharedStatsWorkspace(ctx)
+func (p *enginePlan) selectSharedNumericMetadata(ctx context.Context, pt *part) error {
+	workspace, err := pt.sharedStatsWorkspace(ctx, len(p.ids))
 	if err != nil {
 		return err
 	}
@@ -164,7 +156,7 @@ func (p *enginePlan) selectSharedNumericMetadata(ctx context.Context, pt *part, 
 		return err
 	}
 	defer p.selectionBudget.Release(workspace)
-	stats, err := pt.sharedSeriesStats(ctx)
+	stats, err := pt.sharedStatsFor(ctx, p.ids)
 	if err != nil {
 		return err
 	}
@@ -177,7 +169,7 @@ func (p *enginePlan) selectSharedNumericMetadata(ctx context.Context, pt *part, 
 	}
 	metadata := make(map[signal.SeriesID]seriesindex.Metadata)
 	p.diskMetadata[pt] = metadata
-	for id := range selected {
+	for id, stat := range stats {
 		meta, found, err := pt.sharedSeriesMetadata(ctx, id)
 		if err != nil {
 			return err
@@ -188,10 +180,8 @@ func (p *enginePlan) selectSharedNumericMetadata(ctx context.Context, pt *part, 
 		if err := p.reserveSelection(2 * memsize.MapEntry[signal.SeriesID, seriesindex.Metadata]()); err != nil {
 			return err
 		}
-		if stat, ok := stats[id]; ok {
-			meta.HasStats = true
-			meta.Stats = seriesindex.Stats{Count: stat.Rows, Sum: stat.Sum, Min: stat.Min, Max: stat.Max}
-		}
+		meta.HasStats = true
+		meta.Stats = seriesindex.Stats{Count: stat.Rows, Sum: stat.Sum, Min: stat.Min, Max: stat.Max}
 		metadata[id] = meta
 	}
 	return nil
@@ -319,8 +309,12 @@ func (p *part) sharedWatermarkReader(ctx context.Context) (*watermark.Reader, er
 	return r, nil
 }
 
-//nolint:nilnil,nilerr // Missing or corrupt optional statistics fall back to sample decoding.
 func (p *part) sharedSeriesStats(ctx context.Context) (map[signal.SeriesID]SeriesAgg, error) {
+	return p.sharedStatsFor(ctx, nil)
+}
+
+//nolint:nilnil,nilerr // Missing or corrupt optional statistics fall back to sample decoding.
+func (p *part) sharedStatsFor(ctx context.Context, selected []signal.SeriesID) (map[signal.SeriesID]SeriesAgg, error) {
 	if p.hasSF {
 		return nil, nil
 	}
@@ -334,13 +328,23 @@ func (p *part) sharedSeriesStats(ctx context.Context) (map[signal.SeriesID]Serie
 	if len(raw) < 8 {
 		return nil, nil
 	}
-	if binary.BigEndian.Uint32(raw) != statsOrdinalMagic {
+	var stats map[signal.SeriesID]SeriesAgg
+	ordinal := binary.BigEndian.Uint32(raw) == statsOrdinalMagic
+	switch {
+	case ordinal && selected != nil:
+		stats, err = p.selectedOrdinalStats(p.reader.ReaderContext(ctx), raw, selected)
+		if err != nil && !errors.Is(err, errStatsCorrupt) {
+			return nil, err
+		}
+	case ordinal:
+		stats, err = p.decodePartStats(p.reader.ReaderContext(ctx), raw)
+	default:
 		count, used := binary.Uvarint(raw[4 : len(raw)-4])
 		if used <= 0 || count != uint64(p.index.seriesCount()) || count > uint64((len(raw)-8)/41) {
 			return nil, nil
 		}
+		stats, err = decodeSelectedSeriesStats(raw, selected)
 	}
-	stats, err := p.decodePartStats(p.reader.ReaderContext(ctx), raw)
 	if err != nil {
 		return nil, nil
 	}

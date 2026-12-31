@@ -979,22 +979,9 @@ func (p *enginePlan) mergeSeries(ctx context.Context, id signal.SeriesID) (sampl
 			continue
 		}
 
-		// Block-sliceable part with a cache: stream the series' rows straight from cached blocks (no
-		// whole-part decodedPart). Otherwise decode the part once (memoized) and slice it.
-		if r := p.blockReaders[part]; r != nil {
-			if err := r.addRange(ctx, rng, &m, p.start, p.end); err != nil {
-				return m, err
-			}
-
-			continue
-		}
-
-		d, err := p.decodePart(ctx, part)
-		if err != nil {
+		if err := p.addPartRange(ctx, part, rng, &m); err != nil {
 			return m, err
 		}
-
-		d.mergeSeriesInto(rng, &m, part.rollup, p.start, p.end)
 	}
 
 	for _, b := range p.memBatches(id) {
@@ -1006,6 +993,19 @@ func (p *enginePlan) mergeSeries(ctx context.Context, id signal.SeriesID) (sampl
 	}
 
 	return m, nil
+}
+
+// addPartRange uses the same block selection and decode memo as the plan's admission estimate.
+func (p *enginePlan) addPartRange(ctx context.Context, pt *part, rng rowRange, m *sampleMerge) error {
+	if r := p.blockReaders[pt]; r != nil {
+		return r.addRange(ctx, rng, m, p.start, p.end)
+	}
+	d, err := p.decodePart(ctx, pt)
+	if err != nil {
+		return err
+	}
+	d.mergeSeriesInto(rng, m, pt.rollup, p.start, p.end)
+	return nil
 }
 
 // memSources are the plan's in-memory sample maps, oldest source first: the recent tier (already

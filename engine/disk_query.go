@@ -66,7 +66,7 @@ func (e *Engine) snapshotDiskQuery(
 	}
 	sharedSelection := withIdentity || !countOnly || len(r.Matchers) > 0
 	if sharedSelection {
-		if err := p.selectSharedDiskParts(ctx, r, selected, withIdentity, needStats); err != nil {
+		if err := p.selectSharedDiskParts(ctx, r, selected, withIdentity); err != nil {
 			p.releaseParts()
 			return nil, err
 		}

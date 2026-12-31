@@ -201,7 +201,7 @@ func (e *Engine) aggregateWindowSeq(
 			_, planSpan = e.cfg.Obs.Tracer.Start(ctx, "engine.aggregateWindow.plan")
 		}
 
-		ids, plan, err := e.planAggregate(ctx, r)
+		plan, push, err := e.planAggregate(ctx, r, spec.aggregateGrid())
 
 		if planSpan != nil {
 			planSpan.End()
@@ -214,7 +214,8 @@ func (e *Engine) aggregateWindowSeq(
 			return
 		}
 
-		w = newWindower(plan, spec)
+		ids := plan.ids
+		w = newWindower(plan, spec, push)
 
 		defer plan.releaseParts()
 
@@ -288,18 +289,22 @@ type windower struct {
 	decodeDur, foldDur time.Duration
 }
 
-func newWindower(plan *enginePlan, spec WindowSpec) *windower {
-	w := &windower{step: spec.Step, window: spec.window(), phase: spec.phase()}
-	if w.window%w.step != 0 {
+func (w WindowSpec) aggregateGrid() *stepGrid {
+	if w.window()%w.Step != 0 {
 		// No fine grid at all: a window edge can fall inside a bucket, so nothing is foldable from
 		// the sidecars regardless of how the parts are laid out.
-		w.push = pushdownDecision{reason: pushdownGridUnusable}
+		return nil
+	}
+	return &stepGrid{step: w.Step, phase: w.phase(), openLeft: true}
+}
 
+func newWindower(plan *enginePlan, spec WindowSpec, push pushdownDecision) *windower {
+	w := &windower{step: spec.Step, window: spec.window(), phase: spec.phase(), push: push}
+	if push.reason == pushdownGridUnusable {
 		return w
 	}
 
 	w.grid = newWindowGrid(plan, w.step, w.phase)
-	w.push = aggPushdownCheck(plan)
 	w.safe = w.push.safe()
 
 	return w

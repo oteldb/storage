@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"hash/crc32"
-	"math"
 
 	"github.com/go-faster/errors"
 
@@ -125,31 +124,83 @@ func (p *part) decodePartStats(ctx context.Context, raw []byte) (map[signal.Seri
 	default:
 		return decodeSeriesStats(raw)
 	}
-	n := p.index.seriesCount()
-	body, err := sidecar.OrdinalBody(raw, p.ordinalMetadataBinding(), n)
-	if err != nil || n > len(body)/25 {
-		return nil, errStatsCorrupt
+	body, err := p.ordinalStatsBody(raw)
+	if err != nil {
+		return nil, err
 	}
+	n := p.index.seriesCount()
 	out := make(map[signal.SeriesID]SeriesAgg, n)
 	ids := p.diskRowIDs(ctx)
 	for ids.Next() {
-		rows, used := binary.Varint(body)
-		if used <= 0 || len(body)-used < 24 {
-			return nil, errStatsCorrupt
+		var stat SeriesAgg
+		body, stat, err = nextSeriesStat(body)
+		if err != nil {
+			return nil, err
 		}
-		body = body[used:]
-		out[ids.At()] = SeriesAgg{
-			Count: float64(rows), Rows: rows,
-			Sum: math.Float64frombits(binary.BigEndian.Uint64(body)),
-			Min: math.Float64frombits(binary.BigEndian.Uint64(body[8:])),
-			Max: math.Float64frombits(binary.BigEndian.Uint64(body[16:])),
-		}
-		body = body[24:]
+		out[ids.At()] = stat
 	}
 	if err := ids.Err(); err != nil {
 		return nil, err
 	}
 	if len(body) != 0 || len(out) != n {
+		return nil, errStatsCorrupt
+	}
+	return out, nil
+}
+
+func (p *part) ordinalStatsBody(raw []byte) ([]byte, error) {
+	n := p.index.seriesCount()
+	body, err := sidecar.OrdinalBody(raw, p.ordinalMetadataBinding(), n)
+	if err != nil || n > len(body)/25 {
+		return nil, errStatsCorrupt
+	}
+	return body, nil
+}
+
+// selectedOrdinalStats walks the checksummed record stream in SIDX order. Only selected
+// IDs need index lookups and map entries. The counts are variable-width, so retain no offsets.
+func (p *part) selectedOrdinalStats(ctx context.Context, raw []byte, ids []signal.SeriesID) (map[signal.SeriesID]SeriesAgg, error) {
+	body, err := p.ordinalStatsBody(raw)
+	if err != nil {
+		return nil, err
+	}
+	n := p.index.seriesCount()
+	out := make(map[signal.SeriesID]SeriesAgg, min(n, len(ids)))
+	var cursor sidxPositionCursor
+	next := 0
+	for _, id := range ids {
+		pos, found, err := cursor.position(ctx, p.index, id)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		if pos < next || pos >= n {
+			return nil, errStatsCorrupt
+		}
+		for next < pos {
+			body = skipSeriesStat(body)
+			if body == nil {
+				return nil, errStatsCorrupt
+			}
+			next++
+		}
+		var stat SeriesAgg
+		body, stat, err = nextSeriesStat(body)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = stat
+		next++
+	}
+	for ; next < n; next++ {
+		body = skipSeriesStat(body)
+		if body == nil {
+			return nil, errStatsCorrupt
+		}
+	}
+	if len(body) != 0 {
 		return nil, errStatsCorrupt
 	}
 	return out, nil

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"math"
+	"slices"
 
 	"github.com/go-faster/errors"
 
@@ -149,6 +150,10 @@ func encodeSeriesStatsEntries(count int, idAt func(int) chunk.U128, stats []Seri
 // never panics, returning [errStatsCorrupt] on any malformed input so a reader can fall back to
 // decoding the value column.
 func decodeSeriesStats(data []byte) (map[signal.SeriesID]SeriesAgg, error) {
+	return decodeSelectedSeriesStats(data, nil)
+}
+
+func decodeSelectedSeriesStats(data []byte, selected []signal.SeriesID) (map[signal.SeriesID]SeriesAgg, error) {
 	if len(data) < 8 {
 		return nil, errStatsCorrupt
 	}
@@ -173,7 +178,14 @@ func decodeSeriesStats(data []byte) (map[signal.SeriesID]SeriesAgg, error) {
 	}
 	rest = rest[m:]
 
-	out := make(map[signal.SeriesID]SeriesAgg, n)
+	if n > uint64(len(rest)/41) {
+		return nil, errStatsCorrupt
+	}
+	capacity := int(n)
+	if selected != nil {
+		capacity = min(capacity, len(selected))
+	}
+	out := make(map[signal.SeriesID]SeriesAgg, capacity)
 	for range n {
 		if len(rest) < 16 {
 			return nil, errors.Wrap(errStatsCorrupt, "id")
@@ -181,24 +193,45 @@ func decodeSeriesStats(data []byte) (map[signal.SeriesID]SeriesAgg, error) {
 		id := signal.SeriesID{Hi: binary.BigEndian.Uint64(rest[:8]), Lo: binary.BigEndian.Uint64(rest[8:16])}
 		rest = rest[16:]
 
-		count, mm := binary.Varint(rest)
-		if mm <= 0 {
-			return nil, errors.Wrap(errStatsCorrupt, "series count")
+		if selected != nil {
+			if _, found := slices.BinarySearchFunc(selected, id, signal.SeriesID.Compare); !found {
+				rest = skipSeriesStat(rest)
+				if rest == nil {
+					return nil, errStatsCorrupt
+				}
+				continue
+			}
 		}
-		rest = rest[mm:]
-
-		if len(rest) < 24 {
-			return nil, errors.Wrap(errStatsCorrupt, "sum/min/max")
+		var stat SeriesAgg
+		var err error
+		rest, stat, err = nextSeriesStat(rest)
+		if err != nil {
+			return nil, err
 		}
-		out[id] = SeriesAgg{
-			Count: float64(count),
-			Rows:  count,
-			Sum:   math.Float64frombits(binary.BigEndian.Uint64(rest[:8])),
-			Min:   math.Float64frombits(binary.BigEndian.Uint64(rest[8:16])),
-			Max:   math.Float64frombits(binary.BigEndian.Uint64(rest[16:24])),
-		}
-		rest = rest[24:]
+		out[id] = stat
 	}
 
 	return out, nil
+}
+
+func skipSeriesStat(body []byte) []byte {
+	_, used := binary.Varint(body)
+	if used <= 0 || len(body)-used < 24 {
+		return nil
+	}
+	return body[used+24:]
+}
+
+func nextSeriesStat(body []byte) ([]byte, SeriesAgg, error) {
+	rows, used := binary.Varint(body)
+	if used <= 0 || len(body)-used < 24 {
+		return nil, SeriesAgg{}, errStatsCorrupt
+	}
+	body = body[used:]
+	return body[24:], SeriesAgg{
+		Count: float64(rows), Rows: rows,
+		Sum: math.Float64frombits(binary.BigEndian.Uint64(body)),
+		Min: math.Float64frombits(binary.BigEndian.Uint64(body[8:])),
+		Max: math.Float64frombits(binary.BigEndian.Uint64(body[16:])),
+	}, nil
 }
