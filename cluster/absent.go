@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-faster/errors"
 
+	"github.com/oteldb/storage/internal/retry"
 	"github.com/oteldb/storage/query/fetch"
 	"github.com/oteldb/storage/readbudget"
 )
@@ -95,6 +96,21 @@ func writeRPCError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), code)
 }
 
+// RetryableRead reports whether another attempt may serve a read. A query that exceeds its
+// budget will fail at every owner, even when the limit was reached reading the response locally.
+func RetryableRead(err error) bool {
+	return !errors.Is(err, readbudget.ErrExceeded) && retry.TransientOrUnknown(err)
+}
+
+type rpcStatusError struct {
+	error
+
+	code int
+}
+
+func (e *rpcStatusError) HTTPStatusCode() int { return e.code }
+func (e *rpcStatusError) Unwrap() error       { return e.error }
+
 // statusError turns a non-200 RPC response into an error, preserving the sentinels a caller
 // branches on: absence, so it fails over, and budget exhaustion, so it reports a client error
 // rather than a server fault.
@@ -117,5 +133,8 @@ func statusError(addr, what string, code int, body []byte) error {
 		return errors.Wrapf(fetch.ErrLabelsUnsupported, "%q %s", addr, what)
 	}
 
-	return errors.Errorf("cluster: %q %s returned %d: %s", addr, what, code, bytes.TrimSpace(body))
+	return &rpcStatusError{
+		error: errors.Errorf("cluster: %q %s returned %d: %s", addr, what, code, bytes.TrimSpace(body)),
+		code:  code,
+	}
 }

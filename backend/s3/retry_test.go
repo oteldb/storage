@@ -2,6 +2,7 @@ package s3_test
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync"
@@ -30,7 +31,8 @@ type faultStore struct {
 	getN     atomic.Int32
 	casN     atomic.Int32
 	getDelay time.Duration // applied on the first GET only
-	getFails int           // first N GETs fail transiently
+	getFails int           // first N GETs fail
+	getErr   error         // nil uses errFault
 	notFound bool          // every GET reports not-found
 	casErr   error         // error returned by every PutObjectIfAbsent
 }
@@ -49,6 +51,9 @@ func (f *faultStore) GetObject(ctx context.Context, key string) ([]byte, error) 
 	}
 
 	if int(n) <= f.getFails {
+		if f.getErr != nil {
+			return nil, f.getErr
+		}
 		return nil, errFault
 	}
 
@@ -156,6 +161,61 @@ func TestS3GetRetriesTransient(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("v"), got)
 	assert.Equal(t, int32(3), fs.getN.Load())
+}
+
+func TestS3GetRetryHTTPStatus(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		status   int
+		attempts int32
+	}{
+		{http.StatusBadRequest, 1},
+		{http.StatusForbidden, 1},
+		{http.StatusTooManyRequests, 2},
+		{http.StatusServiceUnavailable, 2},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+
+			fs := newFaultStore()
+			fs.objs["oteldb/k"] = []byte("v")
+			fs.getFails = 1
+			fs.getErr = errors.Wrap(responseErr(tc.status, "GetObject"), "get")
+			b := s3.New(fs, "oteldb/", s3.WithRetry(reliability.RetryConfig{MaxAttempts: 3, PerTryTimeout: time.Second}))
+
+			got, err := b.Read(context.Background(), "k")
+			assert.Equal(t, tc.attempts, fs.getN.Load())
+
+			if tc.attempts == 1 {
+				require.ErrorIs(t, err, fs.getErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []byte("v"), got)
+		})
+	}
+}
+
+type missingSizeStore struct {
+	*faultStore
+
+	calls atomic.Int32
+}
+
+func (s *missingSizeStore) ObjectSize(context.Context, string) (int64, error) {
+	s.calls.Add(1)
+	return 0, errors.Wrap(s3.ErrObjectNotFound, "head")
+}
+
+func TestS3SizeNotFoundNotRetried(t *testing.T) {
+	t.Parallel()
+
+	store := &missingSizeStore{faultStore: newFaultStore()}
+	b := s3.New(store, "oteldb/", s3.WithRetry(reliability.RetryConfig{MaxAttempts: 3}))
+	_, _, err := b.NativeSize(t.Context(), "missing")
+	require.ErrorIs(t, err, backend.ErrNotExist)
+	assert.Equal(t, int32(1), store.calls.Load())
 }
 
 // TestS3GetNotFoundNotRetried: a genuine not-found is permanent — it must not be retried.

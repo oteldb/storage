@@ -142,4 +142,5 @@ func TestRemoteAggregatorWindowFailsOnBucketOnlyPeer(t *testing.T) {
 	_, err := cluster.NewRemoteAggregator(strings.TrimPrefix(srv.URL, "http://"), nil, nil).
 		AggregateWindow(context.Background(), "acme", 0, 100, engine.WindowSpec{Step: 10, Window: 50}, nil)
 	require.Error(t, err)
+	assert.True(t, cluster.RetryableRead(err), "a newer owner can serve the request")
 }

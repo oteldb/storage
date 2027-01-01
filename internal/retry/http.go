@@ -9,20 +9,33 @@ import (
 	"syscall"
 )
 
-// Transient reports whether err is worth retrying for an *idempotent* call: transport failures
-// (dial/connection errors, resets, timeouts), a per-attempt deadline, and unexpected EOFs. A
-// parent-context cancellation is never retried (the caller gave up). Unknown non-nil errors are
-// treated as transient, since an idempotent call is safe to repeat — pair this only with calls that
-// truly are idempotent.
+// Transient reports whether an idempotent call failed with a retryable
+// HTTP status or a known transport error.
 func Transient(err error) bool {
-	if err == nil {
+	return transient(err, false)
+}
+
+// TransientOrUnknown also retries unclassified errors from idempotent
+// operations whose implementations may return opaque transport errors.
+func TransientOrUnknown(err error) bool {
+	return transient(err, true)
+}
+
+type httpStatusError interface {
+	error
+	HTTPStatusCode() int
+}
+
+func transient(err error, retryUnknown bool) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 
-	// The parent gave up (canceled). A per-attempt deadline (DeadlineExceeded) IS retryable: the
-	// next attempt gets a fresh per-try budget; the outer loop still stops once the parent is done.
-	if errors.Is(err, context.Canceled) {
-		return false
+	if response, ok := errors.AsType[httpStatusError](err); ok {
+		// A body read may fail after a successful response. Some SDK errors have no response (code zero).
+		if code := response.HTTPStatusCode(); code >= http.StatusMultipleChoices {
+			return RetryableStatus(code)
+		}
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) ||
@@ -31,11 +44,8 @@ func Transient(err error) bool {
 		return true
 	}
 
-	if _, ok := errors.AsType[net.Error](err); ok {
-		return true
-	}
-
-	return true
+	_, ok := errors.AsType[net.Error](err)
+	return ok || retryUnknown
 }
 
 // ConnFailure reports whether err means the request never reached the server — a dial failure or a

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/oteldb/storage/internal/retry"
 	"github.com/oteldb/storage/readbudget"
 )
 
@@ -29,6 +30,7 @@ func TestBudgetSentinelCrossesTheWire(t *testing.T) {
 		"a budget refusal from a peer is still a budget refusal")
 	require.NotErrorIs(t, remote, ErrShardAbsent,
 		"and must not read as absence, which would fail over to an owner that refuses identically")
+	assert.False(t, RetryableRead(remote))
 	assert.Contains(t, remote.Error(), "holding 0 of 966367641",
 		"the peer's numbers reach the operator, not just the sentinel")
 }
@@ -66,5 +68,15 @@ func TestRPCErrorStatusesAreDistinct(t *testing.T) {
 
 			assert.ErrorIs(t, got, tt.is)
 		})
+	}
+}
+
+func TestRPCStatusRetry(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway} {
+		err := statusError("peer", "fetch", code, []byte("response"))
+		assert.Equal(t, retry.RetryableStatus(code), retry.Transient(errors.Wrap(err, "read")), "status %d", code)
+		assert.Equal(t, retry.RetryableStatus(code), RetryableRead(err), "status %d", code)
 	}
 }

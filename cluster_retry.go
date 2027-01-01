@@ -62,7 +62,7 @@ func (s *Storage) readPolicy(ctx context.Context, op string) retry.Policy {
 		BaseBackoff:   c.BaseBackoff,
 		MaxBackoff:    c.MaxBackoff,
 		HedgeDelay:    c.HedgeDelay,
-		Retryable:     retry.Transient,
+		Retryable:     cluster.RetryableRead,
 	}
 	s.bindPolicyObs(ctx, op, &p)
 
@@ -178,7 +178,7 @@ func (h hedgedFetcher) Fetch(ctx context.Context, r fetch.Request) (fetch.Iterat
 		p := h.store.readPolicy(ctx, h.op)
 		// The lone owner's "I don't hold this shard" is final — retrying it only burns the budget.
 		p.Retryable = func(err error) bool {
-			return !errors.Is(err, cluster.ErrShardAbsent) && retry.Transient(err)
+			return !errors.Is(err, cluster.ErrShardAbsent) && cluster.RetryableRead(err)
 		}
 
 		it, err = retry.Do(ctx, p, attempt(h.remotes[0]))

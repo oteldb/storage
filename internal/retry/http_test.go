@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
 	"syscall"
 	"testing"
 
@@ -27,7 +28,28 @@ func TestTransient(t *testing.T) {
 	assert.True(t, retry.Transient(io.ErrUnexpectedEOF))
 	assert.True(t, retry.Transient(syscall.ECONNRESET))
 	assert.True(t, retry.Transient(&net.OpError{Op: "read", Err: errInner}))
-	assert.True(t, retry.Transient(errOther))
+	assert.False(t, retry.Transient(errOther))
+	assert.True(t, retry.TransientOrUnknown(errOther))
+	assert.False(t, retry.TransientOrUnknown(nil))
+	assert.False(t, retry.TransientOrUnknown(errors.Wrap(context.Canceled, "request")))
+}
+
+type statusError int
+
+func (e statusError) Error() string       { return http.StatusText(int(e)) }
+func (e statusError) HTTPStatusCode() int { return int(e) }
+
+func TestTransientHTTPStatus(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, retry.Transient(errors.Join(statusError(http.StatusPartialContent), io.ErrUnexpectedEOF)))
+	refused := &net.OpError{Op: "read", Err: statusError(http.StatusForbidden)}
+	assert.False(t, retry.Transient(refused))
+	assert.False(t, retry.TransientOrUnknown(refused))
+	assert.True(t, retry.Transient(errors.Wrap(statusError(http.StatusTooManyRequests), "read")))
+	assert.False(t, retry.Transient(statusError(0)))
+	assert.True(t, retry.TransientOrUnknown(statusError(0)))
+	assert.True(t, retry.Transient(&net.OpError{Op: "read", Err: statusError(0)}))
 }
 
 func TestConnFailure(t *testing.T) {

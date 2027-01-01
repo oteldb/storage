@@ -127,7 +127,9 @@ a demonstration.
   on a successful conditional put is rejected outright, since an empty token is indistinguishable
   from `VersionAbsent` and would wedge the committer's next write forever. `NewAWS` adapts aws-sdk-go-v2 — **the only package importing
   the AWS SDK**. An always-on integration test runs the suite over a real S3 protocol server
-  (embeddable `go-faster/fs` on `httptest`, no Docker).
+  (embeddable `go-faster/fs` on `httptest`, no Docker). With `WithRetry`, idempotent operations
+  retry HTTP 429 and 5xx responses exposed by the SDK. Stores that return opaque errors keep the
+  existing retry policy. Conditional puts still retry only on a proven connection failure.
 - **`backend.Cached(inner, maxBytes)`** — byte-bounded read cache for the cold tier. Correct by
   construction: part objects are write-once immutable, so a hit is never stale; a write/delete of
   the same key invalidates the entry. Only reads populate it: eagerly cloning written objects

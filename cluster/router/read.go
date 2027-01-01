@@ -151,7 +151,7 @@ func (h hedgedFetcher) Fetch(ctx context.Context, r fetch.Request) (_ fetch.Iter
 	if len(h.remotes) == 1 {
 		// The lone owner's "I do not hold this shard" is final — retrying it only burns the budget.
 		policy.Retryable = func(err error) bool {
-			return !errors.Is(err, cluster.ErrShardAbsent) && retry.Transient(err)
+			return !errors.Is(err, cluster.ErrShardAbsent) && cluster.RetryableRead(err)
 		}
 	}
 
@@ -179,6 +179,6 @@ func (r *Router) readPolicy() retry.Policy {
 		BaseBackoff:   r.retry.BaseBackoff,
 		MaxBackoff:    r.retry.MaxBackoff,
 		HedgeDelay:    r.retry.HedgeDelay,
-		Retryable:     retry.Transient,
+		Retryable:     cluster.RetryableRead,
 	}
 }
