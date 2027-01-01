@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/oteldb/storage/cluster/etcd/etcdtest"
 	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
+	"github.com/oteldb/storage/readbudget"
 	"github.com/oteldb/storage/reliability"
 	"github.com/oteldb/storage/signal"
 	"github.com/oteldb/storage/signal/profile"
@@ -118,6 +121,37 @@ func TestHedgedFetcherSingleOwnerRetries(t *testing.T) {
 	won := wonByID(t, it, err)
 	assert.Equal(t, uint64(5), won)
 	assert.Equal(t, int32(2), flaky.calls.Load(), "retried once after the transient failure")
+}
+
+func TestHedgedFetcherBudgetRefusalStopsFailover(t *testing.T) {
+	t.Parallel()
+
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "read budget exceeded", http.StatusUnprocessableEntity)
+	}))
+	t.Cleanup(peer.Close)
+
+	first := cluster.NewRemoteFetcher(signal.Metric, peer.Listener.Addr().String(), peer.Client())
+	second := &fakeFetcher{id: 2}
+	s := hedgeTestStore(reliability.RetryConfig{MaxAttempts: 2})
+	h := hedgedFetcher{store: s, op: "read", remotes: []fetch.Fetcher{first, second}}
+
+	_, err := h.Fetch(context.Background(), fetch.Request{Tenant: "acme"})
+	require.ErrorIs(t, err, readbudget.ErrExceeded)
+	assert.Zero(t, second.calls.Load())
+}
+
+func TestHedgedFetcherLocalBudgetRefusalStopsFailover(t *testing.T) {
+	t.Parallel()
+
+	first := &fakeFetcher{err: errors.Wrap(readbudget.ErrExceeded, "read body")}
+	second := &fakeFetcher{id: 2}
+	s := hedgeTestStore(reliability.RetryConfig{MaxAttempts: 2})
+	h := hedgedFetcher{store: s, op: "read", remotes: []fetch.Fetcher{first, second}}
+
+	_, err := h.Fetch(t.Context(), fetch.Request{})
+	require.ErrorIs(t, err, readbudget.ErrExceeded)
+	assert.Zero(t, second.calls.Load())
 }
 
 func TestHedgedFetcherAllOwnersDown(t *testing.T) {

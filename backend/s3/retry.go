@@ -111,13 +111,15 @@ func newRetryStore(
 
 	read := base
 	read.HedgeDelay = c.HedgeDelay
-	read.Retryable = func(err error) bool { return !errors.Is(err, ErrObjectNotFound) && retry.Transient(err) }
+	read.Retryable = func(err error) bool { return !errors.Is(err, ErrObjectNotFound) && retry.TransientOrUnknown(err) }
 
 	list := base
-	list.Retryable = retry.Transient
+	list.Retryable = func(err error) bool {
+		return !errors.Is(err, errSizeUnavailable) && read.Retryable(err)
+	}
 
 	write := base
-	write.Retryable = retry.Transient
+	write.Retryable = retry.TransientOrUnknown
 
 	cas := base
 	cas.Retryable = retry.ConnFailure

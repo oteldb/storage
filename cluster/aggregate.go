@@ -390,6 +390,10 @@ func (a *RemoteAggregator) post(ctx context.Context, path string, payload []byte
 		return nil, errors.Wrap(err, "read response")
 	}
 
+	// A bucket-only peer has no window endpoint. Another owner may be newer.
+	if path == AggregateWindowPath && resp.StatusCode == http.StatusNotFound {
+		return nil, errors.Errorf("cluster: %q %s returned 404: %s", a.addr, what, bytes.TrimSpace(body))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, statusError(a.addr, what, resp.StatusCode, body)
 	}

@@ -233,8 +233,11 @@ route signals that the caller should fall back to the projected read.
 
 
 An owner serves locally with full matcher pushdown. A non-owner fans out to owners, **hedged**
-(first owner immediately, a second raced once it is slow or errors — a single owner's copy is
-complete).
+(first owner immediately, a second raced once it is slow or returns a retryable error). A peer's
+HTTP status survives wrapping. A 429 or 5xx permits another attempt. A 422 stops the read because
+every owner would refuse the same over-budget query. A shard disclaimer or a 404 from an older
+owner missing the window aggregation endpoint still allows failover. The read policy also permits
+another attempt for transport errors without a status.
 
 Ownership alone is not enough to serve: the ring and the data can disagree — a node promoted into
 the owner set by a rebalance holds nothing until it backfills, and a node whose membership view lags
