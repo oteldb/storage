@@ -3,17 +3,43 @@ package router
 import (
 	"context"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/oteldb/storage/cluster"
+	"github.com/oteldb/storage/internal/obs"
 	"github.com/oteldb/storage/query/fetch"
+	"github.com/oteldb/storage/readbudget"
 	"github.com/oteldb/storage/signal"
 )
+
+func TestRouterFetchStopsOnBudgetRefusal(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(w, "read budget exceeded", http.StatusUnprocessableEntity)
+	}))
+	t.Cleanup(srv.Close)
+
+	remote := cluster.NewRemoteFetcher(signal.Metric, srv.Listener.Addr().String(), srv.Client())
+	h := hedgedFetcher{obs: obs.NewNop(), sig: signal.Metric, policy: (&Router{}).readPolicy()}
+	for owners := 1; owners <= 2; owners++ {
+		calls.Store(0)
+		h.remotes = append(h.remotes, remote)
+		_, err := h.Fetch(t.Context(), fetch.Request{Tenant: "acme"})
+		require.ErrorIs(t, err, readbudget.ErrExceeded)
+		assert.Equal(t, int32(1), calls.Load(), "owners=%d", owners)
+	}
+}
 
 func TestOpenFetchStreamOutlivesOwnerAttempt(t *testing.T) {
 	t.Parallel()
